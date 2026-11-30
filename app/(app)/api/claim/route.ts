@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClaim, marketReady } from "@/lib/market";
 import { limited } from "@/lib/rate-limit";
+import { publishedEntry } from "@/lib/published-entry";
 
 // «Это мой бизнес»: заявка от вошедшего посетителя на опубликованную запись.
 // Подтверждает персонал звонком (см. lib/market-ddl.ts). Тело: { entryId }.
@@ -29,8 +30,12 @@ export async function POST(request: Request) {
     return bad("Слишком много заявок подряд — попробуйте позже.", 429);
   }
 
-  const found = await payload.find({ collection: "entries", where: { id: { equals: entryId } }, limit: 1, depth: 0, overrideAccess: false });
-  const entry = found.docs[0];
+  // Карточка — теми же access-правилами, что и для всего мира: только опубликованная.
+  // ⚠️ Раньше здесь стояла своя копия того же запроса (`payload.find` с `overrideAccess:
+  // false`, `depth: 0`) — а модуль `lib/published-entry.ts` создан ровно для того, чтобы
+  // копия была одна: правило «опубликовано» живёт в access-правиле коллекции, и вторая
+  // его копия опаснее всего там, где её никто не видит.
+  const entry = await publishedEntry(entryId);
   if (!entry) return bad("Номер не найден.", 404);
   if (entry.owner) return bad("У этой карточки уже есть владелец.", 409);
 

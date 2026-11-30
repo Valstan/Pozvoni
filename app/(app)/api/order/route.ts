@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createRequest, marketReady } from "@/lib/market";
 import { limited } from "@/lib/rate-limit";
+import { publishedEntry } from "@/lib/published-entry";
 
 // Вызов из приложения с адресом (спринт 8, п.3): «звонит и сразу свой адрес вводил».
 // Тело: { entryId, address, lat?, lng?, phone, note? }. Входа не требует — клиент бизнеса
@@ -31,17 +32,19 @@ export async function POST(request: Request) {
   if (limited(`order:${entryId}`, 20)) return bad("Слишком много вызовов подряд — позвоните по номеру.", 429);
   if (!(await marketReady())) return bad("Вызовы пока недоступны.", 503);
 
-  const { getPayload } = await import("payload");
-  const { default: config } = await import("@payload-config");
-  const payload = await getPayload({ config });
-  const found = await payload.find({ collection: "entries", where: { id: { equals: entryId } }, limit: 1, depth: 0, overrideAccess: false });
-  const entry = found.docs[0];
+  // Опубликованность — теми же access-правилами, что и для всего мира. Своя копия этого
+  // запроса здесь была третьей копией одного и того же чтения; модуль `lib/published-entry.ts`
+  // существует ровно для того, чтобы копия была одна.
+  const entry = await publishedEntry(entryId);
   if (!entry) return bad("Номер не найден.", 404);
   // Вызов имеет смысл только туда, где его увидят: у карточки должен быть владелец.
   if (!entry.owner) return bad("Этот бизнес пока не принимает вызовы из приложения — позвоните.", 409);
 
   let customerUserId: number | null = null;
   try {
+    const { getPayload } = await import("payload");
+    const { default: config } = await import("@payload-config");
+    const payload = await getPayload({ config });
     const { user } = await payload.auth({ headers: request.headers });
     if (user) customerUserId = Number(user.id);
   } catch { /* гость */ }

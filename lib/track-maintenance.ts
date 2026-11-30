@@ -7,6 +7,7 @@ import {
 // и обычным node из scripts/check-track.mjs, а тот про алиасы tsconfig ничего не знает.
 } from "./track-crypto.ts";
 import { readTripPoints } from "./track-points.ts";
+import { utcDay } from "./day.ts"; // общий примитив календарной даты (единственный экземпляр)
 
 // Регламент горячего и холодного слоёв: партиции вперёд, свёртка, автозакрытие, удаление
 // по возрасту. Разбор решений — docs/TRIP_SCHEMA.md, требования — M0.A §3.
@@ -41,8 +42,17 @@ export function partitionStart(d: Date): Date {
   return u;
 }
 
-const iso = (d: Date) => d.toISOString().slice(0, 10);
-const partName = (from: Date) => `point_${iso(from).replace(/-/g, "")}`;
+/**
+ * Имя партиции — от понедельника, которым партиция начинается.
+ *
+ * ⚠️ Раньше здесь стоял свой `iso = (d) => d.toISOString().slice(0, 10)` — копия `utcDay`
+ * из `lib/day.ts`. Копия была не случайной, но и не нужной: модуль и так живёт под тем же
+ * правилом «один экземпляр общего примитива», что и все остальные, а `lib/day.ts` прямо
+ * заявлял, что он «единственный экземпляр в продукте». Это было неправдой: правка
+ * календаря в одном модуле разошлась бы с остальными молча — ровно тот класс, который
+ * линза называет «правка в одном ломает другой, а по diff'у это не видно».
+ */
+const partName = (from: Date) => `point_${utcDay(from).replace(/-/g, "")}`;
 
 async function logRun(c: PoolClient, job: string, ok: boolean, detail: unknown) {
   await c.query(
@@ -74,7 +84,7 @@ export async function ensurePartitions(
       const name = partName(from);
       await c.query(
         `CREATE TABLE IF NOT EXISTS track.${name}
-         PARTITION OF track.point FOR VALUES FROM ($1) TO ($2)`.replace("$1", `'${iso(from)}'`).replace("$2", `'${iso(to)}'`),
+         PARTITION OF track.point FOR VALUES FROM ($1) TO ($2)`.replace("$1", `'${utcDay(from)}'`).replace("$2", `'${utcDay(to)}'`),
       );
       made.push(name);
       from = to;
@@ -399,7 +409,7 @@ export async function dropAgedPartitions(pool: Pool, now: Date): Promise<string[
       await c.query(
         `INSERT INTO track.erasure_log (action, basis, target, rows_est, detail)
          VALUES ('drop_partition', 'retention_30d', $1, $2, $3)`,
-        [p.name, Number(est.rows[0].n), JSON.stringify({ upper: p.upper, cutoff: iso(cutoff) })],
+        [p.name, Number(est.rows[0].n), JSON.stringify({ upper: p.upper, cutoff: utcDay(cutoff) })],
       );
       await c.query(`ALTER TABLE track.point DETACH PARTITION track.${p.name} CONCURRENTLY`);
       await c.query(`DROP TABLE track.${p.name}`);
@@ -428,7 +438,7 @@ export async function pruneFolded(pool: Pool, now: Date): Promise<number> {
       await c.query(
         `INSERT INTO track.erasure_log (action, basis, target, detail)
          VALUES ('prune_folded', 'retention_6m', $1, $2)`,
-        [String(row.id), JSON.stringify({ cutoff: iso(cutoff) })],
+        [String(row.id), JSON.stringify({ cutoff: utcDay(cutoff) })],
       );
     }
     await logRun(c, "prune_folded", true, { pruned: r.rowCount });
