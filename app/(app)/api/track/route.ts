@@ -124,12 +124,9 @@ export async function POST(request: Request) {
   }
 
   if (action === "shares") {
-    const shares = await listShares(tripId, writeToken);
-    if (!shares) return bad("Поездка не найдена.", 404);
-    const { rows } = await (await import("@/lib/track-db")).trackPool().query<{ live_share: boolean }>(
-      `SELECT live_share FROM track.trip WHERE id = $1`, [tripId],
-    );
-    return NextResponse.json({ ok: true, shares, live: rows[0]?.live_share ?? false });
+    const r = await listShares(tripId, writeToken);
+    if (!r) return bad("Поездка не найдена.", 404);
+    return NextResponse.json({ ok: true, shares: r.shares, live: r.live });
   }
 
   if (action === "revoke") {

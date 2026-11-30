@@ -4,6 +4,7 @@ import config from "@payload-config";
 import { acceptablePhone, createEntryEdit, entryEditsReady } from "@/lib/entry-edits";
 import { nameKey } from "@/lib/org-search";
 import { phoneKey } from "@/lib/phone-key";
+import { limited } from "@/lib/rate-limit";
 import { CATEGORIES, type EntryCategory } from "@/lib/sites";
 
 // Приём предложений в справочник от посетителей.
@@ -36,18 +37,6 @@ const WINDOW_MS = 60 * 60 * 1000;
 const MAX_PER_WINDOW = 30;
 /** Номеров за одно предложение — у одной службы бывает несколько, но не десяток. */
 const MAX_PHONES = 3;
-let windowStart = 0;
-let windowCount = 0;
-
-function overLimit(): boolean {
-  const now = Date.now();
-  if (now - windowStart > WINDOW_MS) {
-    windowStart = now;
-    windowCount = 0;
-  }
-  windowCount += 1;
-  return windowCount > MAX_PER_WINDOW;
-}
 
 const clamp = (value: unknown, max: number): string =>
   typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -56,7 +45,12 @@ const clamp = (value: unknown, max: number): string =>
 const done = () => NextResponse.json({ ok: true });
 
 export async function POST(request: Request) {
-  if (overLimit()) {
+  // Потолок — общим счётчиком (`lib/rate-limit.ts`), как у остальных эндпоинтов.
+  // ⚠️ Прежде здесь стояла СВОЯ копия того же счётчика (окно + счётчик в двух переменных
+  // модуля): правка потолка в одном месте не доходила до другого, а инвариант проекта
+  // требует один экземпляр общего примитива. Поведение прежнее — 30 предложений в час
+  // на весь сайт, счёт общий, ключ — ресурс, а не клиент.
+  if (limited("suggest:all", MAX_PER_WINDOW, WINDOW_MS)) {
     return NextResponse.json(
       { error: "Слишком много предложений подряд — попробуйте позже." },
       { status: 429 },

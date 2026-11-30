@@ -862,7 +862,7 @@ try {
 
   // --- свёртка на T+48 ч
   const afterFold = new Date(startedAt.getTime() + 60 * 3600000);
-  eq(await maint.foldDueTrips(pool, afterFold), 1, "свёрнуто поездок");
+  eq((await maint.foldDueTrips(pool, afterFold)).folded, 1, "свёрнуто поездок");
   const { rows: [f] } = await pool.query(
     `SELECT folded_vertices, folded_track, rolled_at FROM track.trip WHERE id=$1`, [trip.id]);
   f.rolled_at ? ok("отметка свёртки поставлена") : fail("rolled_at не проставлен");
@@ -871,6 +871,65 @@ try {
     : fail(`прореживание дало ${f.folded_vertices} вершин из ${N}`);
   const unpacked = crypto.openTripField(tripKey, "folded", trip.id, startedAt.getTime(), f.folded_track);
   unpacked.length > 0 ? ok("свёрнутая трасса расшифровывается") : fail("свёрнутая трасса пуста");
+
+  // --- свёртка: повреждённая точка и негодная поездка не роняют регламент
+  //
+  // ⚠️ Прежде точки поездки расшифровывались одним `map` без защиты, и одна битая точка
+  // бросала исключение из всего прогона. Свёртка стоит в НАЧАЛЕ регламента, а падение на
+  // ней отменяло удаление сырья по возрасту, погашение свёрнутых трасс и ВСЕ прочие
+  // чистки: одна строка в одной таблице выключала обещание срока хранения целиком.
+  // Правило «повреждённое пропускаем, а не роняем» теперь одно на все чтения точек
+  // (`lib/track-points.ts`), и отказ одной поездки не отменяет остальные.
+  {
+    const mkFoldTrip = async (install) => {
+      const { rows: [t] } = await pool.query(
+        `INSERT INTO track.trip (install_ref, lookup_id, started_at, day, trip_key_wrapped, key_epoch, state, ended_at)
+         VALUES ($1,$2,$3,$4,$5,$6,1,$7) RETURNING id`,
+        [crypto.installRef(install), randomBytes(16), startedAt, DAY, Buffer.alloc(0), epoch, startedAt],
+      );
+      const key = crypto.newTripKey();
+      await pool.query(`UPDATE track.trip SET trip_key_wrapped = $2 WHERE id = $1`,
+        [t.id, crypto.wrapTripKey(key, t.id, epoch)]);
+      return { id: t.id, key };
+    };
+
+    // Поездка, у которой одна точка повреждена (правка байта шифротекста).
+    const good = await mkFoldTrip("install-повреждённая");
+    for (let i = 0; i < 20; i++) {
+      const boxed = crypto.sealPoint(good.key, good.id, i, startedAt.getTime(), mkPoint(i));
+      const pt = i === 7 ? (() => { const b = Buffer.from(boxed); b[20] ^= 1; return b; })() : boxed;
+      await pool.query(`INSERT INTO track.point (day, trip_id, seq, pt) VALUES ($1,$2,$3,$4)`,
+        [DAY, good.id, i, pt]);
+    }
+    // Поездка, ключ которой нечитаем: её свёрка невозможна вовсе.
+    const broken = await mkFoldTrip("install-негодная");
+    await pool.query(`UPDATE track.trip SET trip_key_wrapped = $2 WHERE id = $1`,
+      [broken.id, Buffer.alloc(0)]);
+
+    const res = await maint.foldDueTrips(pool, afterFold);
+    eq(res.folded, 1, "свёрнута здоровая поездка — сломанная не отменила прогон");
+    eq(res.failed, 1, "сломанная поездка посчитана отказом, а не молчанием");
+    eq(res.damaged, 1, "повреждённая точка пропущена, а не сорвала свёртку");
+
+    const { rows: [gf] } = await pool.query(
+      `SELECT rolled_at, folded_vertices FROM track.trip WHERE id = $1`, [good.id]);
+    gf.rolled_at ? ok("поездка с повреждённой точкой свёрнута и помечена") : fail("поездка не свёрнута");
+    (gf.folded_vertices > 0 && gf.folded_vertices < 20)
+      ? ok(`трасса собрана из живых точек: ${gf.folded_vertices} вершин из 20`)
+      : fail(`вершин после прореживания: ${gf.folded_vertices}`);
+
+    const { rows: [bf] } = await pool.query(
+      `SELECT rolled_at FROM track.trip WHERE id = $1`, [broken.id]);
+    bf.rolled_at === null ? ok("негодная поездка не помечена свёрнутой") : fail("негодная поездка помечена свёрнутой");
+
+    const { rows: [fl] } = await pool.query(
+      `SELECT count(*)::int n FROM track.maintenance_run WHERE job = 'fold' AND ok = false`);
+    fl.n > 0 ? ok("отказ свёртки записан в журнал прогонов (громко, а не тихо)") : fail("отказ свёртки нигде не записан");
+
+    // Убираем за собой: эти поездки не должны мешать проверке удаления партиций ниже.
+    await pool.query(`DELETE FROM track.point WHERE trip_id = ANY($1)`, [[good.id, broken.id]]);
+    await pool.query(`DELETE FROM track.trip WHERE id = ANY($1)`, [[good.id, broken.id]]);
+  }
 
   // --- удаление по возрасту: инвариант «не уносить несвёрнутое»
   await pool.query(`UPDATE track.trip SET rolled_at = NULL WHERE id = $1`, [trip.id]);

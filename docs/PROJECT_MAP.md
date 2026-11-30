@@ -60,7 +60,7 @@ Host → lib/sites.ts (какое лицо) → app/(app)/page.tsx (главна
 | Схема | Что в ней | Модули |
 |---|---|---|
 | коллекции Payload (`public.entries`, `public.users`) | сам справочник и люди | `collections/Entries.ts`, `collections/Users.ts` |
-| `track` | поездки, точки, эпохи ключей | `lib/track-trips.ts`, `lib/track-crypto.ts`, `lib/track-ddl.ts` |
+| `track` | поездки, точки, эпохи ключей | `lib/track-trips.ts`, `lib/track-crypto.ts`, `lib/track-points.ts`, `lib/track-ddl.ts` |
 | `crowd` | краудсигналы и карма (без ПДн по построению) | `lib/crowd-signals.ts`, `lib/karma.ts`, `lib/crowd-ddl.ts` |
 | `market` | кабинеты бизнесов, работники, звёзды | `lib/market.ts`, `lib/ratings.ts`, `lib/market-ddl.ts` |
 
@@ -151,6 +151,7 @@ Host → lib/sites.ts (какое лицо) → app/(app)/page.tsx (главна
 | `lib/account-retention.ts` | ретеншн аккаунтов, точка уборки данных | приватность |
 | `lib/track-db.ts` | пул подключения к схеме `track` | поездки |
 | `lib/track-crypto.ts` | шифрование точек, мастер-ключ, эпохи | поездки |
+| `lib/track-points.ts` | чтение и расшифровка точек поездки (повреждённые пропускаются) | поездки |
 | `lib/track-ddl.ts` | DDL схемы `track` (секции по дню) | поездки |
 | `lib/track-trips.ts` | старт/приём/завершение поездки | поездки |
 | `lib/track-sampling.ts` | политика записи точек (разреженная, без разогдва) | поездки |

@@ -1,13 +1,12 @@
 import type { Pool, PoolClient } from "pg";
 import {
   currentEpoch,
-  openPoint,
   sealTripField,
-  unwrapTripKey,
   type TrackPoint,
 // Импорт относительный, а не через алиас `@/`: этот модуль запускается не только Next, но
 // и обычным node из scripts/check-track.mjs, а тот про алиасы tsconfig ничего не знает.
 } from "./track-crypto.ts";
+import { readTripPoints } from "./track-points.ts";
 
 // Регламент горячего и холодного слоёв: партиции вперёд, свёртка, автозакрытие, удаление
 // по возрасту. Разбор решений — docs/TRIP_SCHEMA.md, требования — M0.A §3.
@@ -212,16 +211,39 @@ export function packTrack(pts: TrackPoint[]): Buffer {
   return Buffer.from(out);
 }
 
+/** Итог свёртки: сколько поездок свёрнуто, сколько не вышло и сколько точек не читается. */
+export type FoldResult = {
+  /** Свёрнуто поездок. */
+  folded: number;
+  /** Поездок, которые не удалось свернуть — о них в журнале прогонов и в журнале службы. */
+  failed: number;
+  /** Точек, которые не расшифровались: пропущены, а не сорвали свёртку. */
+  damaged: number;
+};
+
 /**
  * Свёртка на T+48 ч: расшифровать сырьё, прорядить, упаковать, зашифровать обратно.
  * Сырьё при этом НЕ удаляется — оно уходит вместе с партицией по возрасту (M0.A §3.1).
  *
  * Читает точки с явным `day` из строки поездки: в PostgreSQL 17 нет index skip scan, и
  * запрос без `day` дал бы Seq Scan по каждой партиции.
+ *
+ * ⚠️ Поездка свёртывается ПО ОДНОЙ, и ошибка одной не отменяет остальные. Прежде точки
+ * расшифровывались одним `map` без защиты, и одна повреждённая точка бросала исключение
+ * из всего прогона. Свёртка стоит в начале регламента, а падение на ней отменяло удаление
+ * сырья по возрасту, погашение свёрнутых трасс и ВСЕ прочие чистки (чат, вызовы, рейтинги,
+ * карма, комментарии, аккаунты): одна битая строка в одной таблице выключала обещание
+ * срока хранения целиком. Теперь такая поездка пропускается, её отказ пишется в журнал
+ * прогонов, а остальные сворачиваются.
+ *
+ * Повреждённые ТОЧКИ внутри поездки пропускаются — правило одно на все чтения точек
+ * (`lib/track-points.ts`).
  */
-export async function foldDueTrips(pool: Pool, now: Date, limit = 50): Promise<number> {
+export async function foldDueTrips(pool: Pool, now: Date, limit = 50): Promise<FoldResult> {
   const c = await pool.connect();
   let folded = 0;
+  let failed = 0;
+  let damaged = 0;
   try {
     const due = await c.query(
       `SELECT id, day, started_at, trip_key_wrapped, key_epoch
@@ -232,15 +254,19 @@ export async function foldDueTrips(pool: Pool, now: Date, limit = 50): Promise<n
     );
 
     for (const t of due.rows) {
+      let problem: string | null = null;
       await c.query("SELECT pg_advisory_lock($1, $2)", [TRIP_LOCK_CLASS, t.id]);
       try {
-        const raw = await c.query<{ seq: number; pt: Buffer }>(
-          `SELECT seq, pt FROM track.point WHERE day = $1 AND trip_id = $2 ORDER BY seq`,
-          [t.day, t.id],
-        );
-        const key = unwrapTripKey(t.trip_key_wrapped, t.id, t.key_epoch);
+        const read = await readTripPoints(c, {
+          id: t.id,
+          day: t.day,
+          started_at: t.started_at,
+          trip_key_wrapped: t.trip_key_wrapped,
+          key_epoch: t.key_epoch,
+        });
+        damaged += read.damaged;
+        const pts = read.points;
         const startedMs = new Date(t.started_at).getTime();
-        const pts = raw.rows.map((r) => openPoint(key, t.id, r.seq, startedMs, r.pt));
 
         // Число оставленных вершин — из того же прореживания, а не из второго прогона
         // того же алгоритма: повторный Douglas–Peucker по всей трассе стоил второго
@@ -253,7 +279,7 @@ export async function foldDueTrips(pool: Pool, now: Date, limit = 50): Promise<n
           const keepIdx = douglasPeucker(pts, DP_EPS_E7);
           const kept = keepIdx.map((i) => pts[i]);
           vertices = kept.length;
-          const blob = sealTripField(key, "folded", t.id, startedMs, packTrack(kept));
+          const blob = sealTripField(read.key, "folded", t.id, startedMs, packTrack(kept));
           await c.query(
             `UPDATE track.trip SET folded_track = $2, folded_vertices = $3, rolled_at = now() WHERE id = $1`,
             [t.id, blob, kept.length],
@@ -262,15 +288,28 @@ export async function foldDueTrips(pool: Pool, now: Date, limit = 50): Promise<n
         await c.query(
           `INSERT INTO track.erasure_log (action, basis, target, rows_est, detail)
            VALUES ('fold', 'retention_30d', $1, $2, $3)`,
-          [String(t.id), pts.length, JSON.stringify({ vertices })],
+          [String(t.id), pts.length, JSON.stringify({ vertices, damaged: read.damaged })],
         );
         folded++;
+      } catch (e) {
+        // Отказ одной поездки — не отказ всего прогона. Громко: строка в журнале прогонов.
+        problem = e instanceof Error ? e.message : String(e);
       } finally {
-        await c.query("SELECT pg_advisory_unlock($1, $2)", [TRIP_LOCK_CLASS, t.id]);
+        try {
+          await c.query("SELECT pg_advisory_unlock($1, $2)", [TRIP_LOCK_CLASS, t.id]);
+        } catch (e) {
+          // Замок держится на сессии: если освободить его не удалось, соединение всё равно
+          // вернётся в пул, и предупреждение об этом честнее, чем молчаливый отказ.
+          problem ??= `замок не отпущен: ${e instanceof Error ? e.message : String(e)}`;
+        }
+      }
+      if (problem !== null) {
+        failed++;
+        await logRun(c, "fold", false, { trip: t.id, error: problem }).catch(() => {});
       }
     }
-    await logRun(c, "fold", true, { folded, due: due.rowCount });
-    return folded;
+    await logRun(c, "fold", true, { folded, due: due.rowCount, failed, damaged });
+    return { folded, failed, damaged };
   } finally {
     c.release();
   }
@@ -403,9 +442,21 @@ export async function pruneFolded(pool: Pool, now: Date): Promise<number> {
 export async function runMaintenance(pool: Pool, now = new Date()) {
   const partitions = await ensurePartitions(pool, now);
   const closed = await closeAbandoned(pool, now);
-  const folded = await foldDueTrips(pool, now);
+  const fold = await foldDueTrips(pool, now);
   const dropped = await dropAgedPartitions(pool, now);
   const pruned = await pruneFolded(pool, now);
   const runway = await partitionRunwayDays(pool, now);
-  return { partitions: partitions.length, ...closed, folded, dropped, pruned, runway, epoch: currentEpoch() };
+  return {
+    partitions: partitions.length,
+    ...closed,
+    folded: fold.folded,
+    /** Поездок, которые не свернулись: их сырьё ждёт следующего прогона. */
+    foldFailed: fold.failed,
+    /** Пропущенных при расшифровке точек — поездка свёрнута, но трасса неполна. */
+    foldDamaged: fold.damaged,
+    dropped,
+    pruned,
+    runway,
+    epoch: currentEpoch(),
+  };
 }
