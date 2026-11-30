@@ -4,6 +4,7 @@ import config from "@payload-config";
 import { acceptablePhone, createEntryEdit, entryEditsReady } from "@/lib/entry-edits";
 import { nameKey } from "@/lib/org-search";
 import { phoneKey } from "@/lib/phone-key";
+import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
 import { CATEGORIES, type EntryCategory } from "@/lib/sites";
 
@@ -98,14 +99,11 @@ export async function POST(request: Request) {
   const pickedId =
     typeof body.entryId === "number" && Number.isInteger(body.entryId) ? body.entryId : null;
   if (pickedId !== null) {
-    const found = await payload.find({
-      collection: "entries",
-      where: { id: { equals: pickedId } },
-      limit: 1,
-      depth: 0,
-      overrideAccess: false,
-    });
-    target = found.docs[0]?.id ?? null;
+    // Опубликованность — теми же access-правилами, что и для всего мира, и тем же
+    // модулем `lib/published-entry.ts`, что и остальные роуты: своя копия этого чтения
+    // была третьей копией одного и того же.
+    const picked = await publishedEntry(pickedId);
+    target = picked ? picked.id : null;
   }
 
   // 2. Не выбрал (или выбранную тем временем сняли с публикации) — сверяем название по
