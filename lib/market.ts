@@ -104,7 +104,7 @@ export async function pendingClaims(payload: Payload): Promise<Claim[]> {
   return rows.map((r) => ({
     id: r.id,
     entryId: r.entry_id,
-    entryName: e.get(r.entry_id)?.name ?? `#${r.entry_id}`,
+    entryName: e.get(r.entry_id)?.name ?? `#${r.entry_id} (запись удалена)`,
     entryPhones: (e.get(r.entry_id)?.phones ?? []).map((p) => p.number),
     userId: r.user_id,
     userLabel: u.get(r.user_id)?.name?.trim() || u.get(r.user_id)?.username || `#${r.user_id}`,
@@ -126,8 +126,20 @@ export async function pendingClaims(payload: Payload): Promise<Claim[]> {
  * решения; владельца могли поставить руками в админке или перенести при привязке ЕСА. Теперь
  * сверка есть и здесь, а конфликт решается отказом, а не тихим переносом кабинета и
  * работников от прежнего владельца к новому.
+ *
+ * ⚠️ Третье: заявка может вести на УДАЛЁННУЮ запись справочника — внешнего ключа на
+ * `public.entries` у `market.claim` нет намеренно (сироты подметает регламент), а персонал
+ * видит такую заявку в очереди как «#<id>». Раньше `payload.find` отдавал пустой список,
+ * проверка владельца проходила, и `payload.update` бросал `NotFound` необработанно:
+ * персонал получал 500 вместо ответа. Теперь исход отдельный — «запись удалена», — и заявка
+ * гаснет автоматом (статус 3), а не отказом персонала: человек, который её подавал, не
+ * выносил решения, и приписывать ему отказ нельзя. Ровно так же ведёт себя очередь правок
+ * (`lib/entry-edits.ts`, `approveEntryEdit`).
  */
-export async function approveClaim(payload: Payload, claimId: number): Promise<"ok" | "no_claim" | "taken"> {
+export async function approveClaim(
+  payload: Payload,
+  claimId: number,
+): Promise<"ok" | "no_claim" | "taken" | "gone"> {
   const pool = trackPool();
   // Кто и на что претендует — читаем, не меняя статус.
   const { rows: [claim] } = await pool.query<{ entry_id: number; user_id: number }>(
@@ -138,7 +150,13 @@ export async function approveClaim(payload: Payload, claimId: number): Promise<"
   const current = await payload.find({
     collection: "entries", where: { id: { equals: claim.entry_id } }, limit: 1, depth: 0, overrideAccess: true,
   });
-  if (current.docs[0]?.owner) return "taken";
+  // Записи нет — подтверждать нечего. Гасим заявку автоматом (3 = истекла, а не отказ
+  // персонала) и отвечаем словами.
+  if (!current.docs[0]) {
+    await pool.query(`UPDATE market.claim SET status = 3 WHERE id = $1 AND status = 0`, [claimId]);
+    return "gone";
+  }
+  if (current.docs[0].owner) return "taken";
 
   // Запись идёт первой: если она падает, заявка остаётся в очереди и её можно подтвердить
   // повторно. Обратный порядок терял заявку навсегда.
@@ -247,7 +265,6 @@ export async function requestsForOwner(payload: Payload, userId: number, limit =
   }));
 }
 
-/** Сколько непросмотренных вызовов у владельца — для шапки («кабинет (3)»). */
 /**
  * Число непросмотренных вызовов для шапки — одной строкой и без Payload в сигнатуре.
  *

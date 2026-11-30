@@ -13,6 +13,7 @@
 
 import { CATEGORIES, SITES, siteHref, type EntryCategory, type Site } from "./sites.ts";
 import { CATEGORY_LABELS } from "./category-labels.ts";
+import { pluralIndex } from "./plural.ts"; // общее правило множественного числа, единственный экземпляр
 
 // Подписи категорий живут в `lib/category-labels.ts`: их читает и клиентская выпадашка
 // подсказок, а этот модуль тянет Payload. Отсюда они реэкспортируются, чтобы серверным
@@ -114,8 +115,9 @@ export function shelfHref(from: Site, shelf: Shelf, count: number): string {
 export function shelfCount(count: number): string {
   if (count === 0) return "Собираем — добавьте первый номер";
   if (count > 500) return "500+ номеров";
-  const tail = count % 100 >= 11 && count % 100 <= 14 ? 2 : [2, 0, 1, 1, 1, 2][Math.min(count % 10, 5)];
-  return `${count} ${["номер", "номера", "номеров"][tail]}`;
+  // Форма слова — общим правилом (`lib/plural.ts`), а не своей таблицей хвостов: правило
+  // «одна / две-четыре / много» было написано здесь вторым экземпляром.
+  return `${count} ${["номер", "номера", "номеров"][pluralIndex(count)]}`;
 }
 
 // Полки обязаны покрывать все категории: номер в непокрытой категории не был бы виден с
