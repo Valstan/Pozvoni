@@ -19,6 +19,7 @@
 
 import type { EntryCategory } from "./sites.ts";
 import { phoneKey } from "./phone-key.ts";
+import { utcDay } from "./day.ts"; // общий примитив календарной даты (витрина крутится по тем же суткам)
 import type { EntryReach } from "./crowd-signals.ts";
 import type { EntryKarma } from "./karma.ts";
 
@@ -45,8 +46,6 @@ export type HotRow = {
   category: EntryCategory;
   phone: HotPhone;
 };
-
-const utcDay = (d: Date) => d.toISOString().slice(0, 10);
 
 /**
  * Детерминированная перемешка. Не `Math.random`: список обязан быть одинаковым у всех, кто

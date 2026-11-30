@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { trackPool } from "./track-db.ts";
 import { ensurePartitions } from "./track-maintenance.ts";
+import { utcDay } from "./day.ts"; // общий примитив календарной даты (`day` всех точек поездки)
 import {
   currentEpoch,
   installRef,
@@ -27,11 +28,6 @@ export type TripHandle = {
 };
 
 const tokenHash = (t: string) => createHash("sha256").update(t, "utf8").digest();
-
-/** Дата старта в UTC — она же `day` всех точек поездки (см. lib/track-ddl.ts). */
-function utcDay(d: Date): string {
-  return d.toISOString().slice(0, 10);
-}
 
 /**
  * Начать поездку.

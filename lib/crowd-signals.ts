@@ -9,6 +9,7 @@
 import { createHmac } from "node:crypto";
 import type { Pool } from "pg";
 import { trackPool } from "./track-db.ts";
+import { utcDay } from "./day.ts"; // общий примитив календарной даты, единственный экземпляр
 
 /** Окно агрегата — «за месяц» на карточке. */
 export const WINDOW_DAYS = 30;
@@ -28,8 +29,6 @@ export function deviceRef(installId: string): Buffer {
   if (!key) throw new Error("PAYLOAD_SECRET не задан — псевдоним устройства не построить");
   return createHmac("sha256", key).update(`crowd:${installId}`).digest();
 }
-
-const utcDay = (d: Date) => d.toISOString().slice(0, 10);
 
 /** Звонок по номеру: строка на сегодня появляется (или остаётся) с outcome «неизвестно». */
 export async function recordCall(entryId: number, installId: string, now = new Date()): Promise<void> {
