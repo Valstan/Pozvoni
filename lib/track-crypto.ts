@@ -1,6 +1,7 @@
 import {
   createCipheriv,
   createDecipheriv,
+  createHash,
   createHmac,
   hkdfSync,
   randomBytes,
@@ -280,6 +281,18 @@ export function installRef(installId: string): Buffer {
 /** Сравнение секретов без утечки по времени — для токенов доступа спринта 4. */
 export function equalSecret(a: Buffer, b: Buffer): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/**
+ * SHA-256 от секрета — и токена записи поездки, и verifier'а ссылки.
+ *
+ * Один экземпляр на оба секрета, потому что в базе лежит хэш, и сравнивать его надо с
+ * хэшем же. Две реализации этого хэша разъехались бы тихо: одна посчитала бы «своё» и
+ * сверяла бы с чужим — верный ключ отвергался бы, и человек не смог бы открыть свою же
+ * поездку. Проверка `check-track` сверяет оба пути с одним и тем же эталоном.
+ */
+export function secretHash(secret: string): Buffer {
+  return createHash("sha256").update(secret, "utf8").digest();
 }
 
 /** Тестовый доступ: сбросить кэш ключей после подмены переменной окружения. */

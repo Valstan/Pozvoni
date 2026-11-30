@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { exchangeCode, oidcConfig, publicOrigin, randomToken, type Identity } from "@/lib/oidc";
 import { esaLinkAllowed } from "@/lib/esa-link-rule";
-import { FLOW_COOKIE, flowCookieOptions, parseFlow } from "@/lib/oidc-flow";
+import { FLOW_COOKIE, decodeFlowCookie, flowCookieOptions, parseFlow } from "@/lib/oidc-flow";
 import { issuePayloadSession } from "@/lib/oidc-session";
 import { SESSION_COOKIE_OPTIONS } from "@/lib/session-cookie";
 import type { User } from "@/payload-types";
@@ -46,7 +46,7 @@ export async function GET(request: Request) {
     .map((c) => c.trim())
     .find((c) => c.startsWith(`${FLOW_COOKIE}=`))
     ?.slice(FLOW_COOKIE.length + 1);
-  const flow = parseFlow(rawFlow ? decodeURIComponent(rawFlow) : undefined);
+  const flow = parseFlow(decodeFlowCookie(rawFlow));
 
   // Кука прохода одноразовая: что бы ни случилось дальше, второй раз она не сработает.
   const clear = (res: NextResponse) => {

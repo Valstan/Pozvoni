@@ -41,6 +41,7 @@
 
 import type { Pool, PoolClient } from "pg";
 import { trackPool } from "./track-db.ts";
+import { relationsExist } from "./schema-ready.ts";
 import { CLAIM_GRACE_DAYS } from "./market.ts";
 
 /** Решение владельца 2026-09-03. Одно место, где живёт число. */
@@ -64,13 +65,12 @@ export interface AccountPruneResult {
  * Прежняя версия ловила его в `false` — и прогон продолжался по ОСЛАБЛЕННОМУ предикату,
  * без исключения по заявкам и без уборки ссылок. Чистка, которая при недоступности своей
  * схемы не пропускает прогон, а удаляет по неполному условию, опаснее не работающей.
+ *
+ * Отличие от обычной готовности (`lib/schema-ready.ts`) — в этом выборе, и он сделан
+ * один раз здесь: этот модуль зовёт строгую проверку, остальные — мягкую.
  */
 export async function accountRetentionReady(pool: Pool = trackPool()): Promise<boolean> {
-  const { rows } = await pool.query<{ yes: boolean }>(
-    `SELECT to_regclass('market.claim') IS NOT NULL
-        AND to_regclass('market.request') IS NOT NULL AS yes`,
-  );
-  return rows[0]?.yes === true;
+  return relationsExist(pool, ["market.claim", "market.request"]);
 }
 
 // Условие «кого можно удалять» — один экземпляр текста на выборку и на перепроверку.

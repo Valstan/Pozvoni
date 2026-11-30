@@ -37,3 +37,27 @@ export const currentUser = cache(async function currentUser(): Promise<SessionUs
     return null;
   }
 });
+
+/**
+ * Id вошедшего — для путей, где сессия нужна точечно, а не «для всей страницы».
+ *
+ * Отдельная от `currentUser` функция по двум причинам. Первая: `currentUser` берёт
+ * заголовки из контекста запроса Next и дедуплицируется `cache()`, а здесь нужен явный
+ * `headers` — роут получает их своим аргументом, и это другой вход. Вторая: нужен не
+ * человек, а число — правилам доступа нужен id, а имя и роль здесь лишние.
+ *
+ * ⚠️ Ошибка разбора куки — это «гость», а не «ошибка сервера». Сломанная сессия не должна
+ * ронять страницу, и уж тем более отменять анонимное действие: голос без входа и раньше
+ * был разрешён.
+ */
+export async function sessionUserId(requestHeaders: Headers): Promise<number | null> {
+  try {
+    const { getPayload } = await import("payload");
+    const { default: config } = await import("@payload-config");
+    const payload = await getPayload({ config });
+    const { user } = await payload.auth({ headers: requestHeaders });
+    return user ? Number(user.id) : null;
+  } catch {
+    return null;
+  }
+}

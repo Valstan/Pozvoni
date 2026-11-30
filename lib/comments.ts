@@ -26,6 +26,7 @@
 import type { Pool } from "pg";
 import type { Payload } from "payload";
 import { trackPool } from "./track-db.ts";
+import { relationsExist, relationsReady } from "./schema-ready.ts";
 import { deviceRef } from "./crowd-signals.ts";
 import { ORG_KEY, phoneKey } from "./phone-key.ts";
 
@@ -452,10 +453,7 @@ export async function pruneComments(
  * нет вовсе, и запрос без гейта уронил бы и проверку, и часовой тик регламента.
  */
 export async function pruneOrphanComments(pool: Pool = trackPool()): Promise<number> {
-  const { rows: [t] } = await pool.query<{ yes: boolean }>(
-    `SELECT to_regclass('public.entries') IS NOT NULL AS yes`,
-  );
-  if (!t?.yes) return 0;
+  if (!(await relationsExist(pool, ["public.entries"]))) return 0;
   const r = await pool.query(
     `DELETE FROM market.comment c
       WHERE NOT EXISTS (SELECT 1 FROM public.entries e WHERE e.id = c.entry_id)`,
@@ -464,12 +462,5 @@ export async function pruneOrphanComments(pool: Pool = trackPool()): Promise<num
 }
 
 export async function commentsReady(pool: Pool = trackPool()): Promise<boolean> {
-  try {
-    const { rows } = await pool.query<{ yes: boolean }>(
-      `SELECT to_regclass('market.comment') IS NOT NULL AS yes`,
-    );
-    return rows[0]?.yes === true;
-  } catch {
-    return false;
-  }
+  return relationsReady(pool, ["market.comment"]);
 }

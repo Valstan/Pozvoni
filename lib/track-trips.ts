@@ -1,11 +1,13 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { trackPool } from "./track-db.ts";
 import { ensurePartitions } from "./track-maintenance.ts";
 import { utcDay } from "./day.ts"; // общий примитив календарной даты (`day` всех точек поездки)
 import {
   currentEpoch,
+  equalSecret,
   installRef,
   newTripKey,
+  secretHash,
   sealPoint,
   unwrapTripKey,
   wrapTripKey,
@@ -26,8 +28,6 @@ export type TripHandle = {
   startedAt: string;
   writeToken: string;
 };
-
-const tokenHash = (t: string) => createHash("sha256").update(t, "utf8").digest();
 
 /**
  * Начать поездку.
@@ -64,7 +64,7 @@ export async function startTrip(installId: string, now = new Date()): Promise<Tr
          (install_ref, lookup_id, started_at, day, trip_key_wrapped, key_epoch, write_token_hash)
        VALUES ($1, $2, $3, $4, '\\x'::bytea, $5, $6)
        RETURNING id`,
-      [installRef(installId), randomBytes(16), now, day, epoch, tokenHash(writeToken)],
+      [installRef(installId), randomBytes(16), now, day, epoch, secretHash(writeToken)],
     );
     await c.query(`UPDATE track.trip SET trip_key_wrapped = $2 WHERE id = $1`, [
       row.id,
@@ -90,6 +90,13 @@ type TripRow = {
   write_token_hash: Buffer | null;
 };
 
+/**
+ * Право записи поездки — предъявленный токен.
+ *
+ * Токен записи — единственный способ опереться на пассажира, когда сессии нет: поездка
+ * живёт часами, а сессия может истечь по дороге. В базе лежит не токен, а его SHA-256
+ * (`secretHash` — общий примитив с verifier'ом ссылки).
+ */
 async function authorize(tripId: number, writeToken: string): Promise<TripRow | null> {
   const { rows } = await trackPool().query<TripRow>(
     `SELECT id, day, started_at, state, trip_key_wrapped, key_epoch, write_token_hash
@@ -98,10 +105,18 @@ async function authorize(tripId: number, writeToken: string): Promise<TripRow | 
   );
   const t = rows[0];
   if (!t?.write_token_hash) return null;
-  const presented = tokenHash(writeToken);
-  // Длины равны по построению (оба SHA-256), но проверка дешевле, чем исключение.
-  if (presented.length !== t.write_token_hash.length) return null;
-  return timingSafeEqual(presented, t.write_token_hash) ? t : null;
+  // Сравнение без утечки по времени — `equalSecret` (общий примитив с verifier'ом ссылки).
+  return equalSecret(secretHash(writeToken), t.write_token_hash) ? t : null;
+}
+
+/**
+ * То же право, но только «да/нет» — для ссылок, чата и номера для связи.
+ *
+ * Отдельная функция не из-за другой логики, а потому что строка поездки нужна не всем:
+ * половине путей достаточно ответа. Логика проверки при этом одна — `authorize` выше.
+ */
+export async function authorizeWrite(tripId: number, writeToken: string): Promise<boolean> {
+  return (await authorize(tripId, writeToken)) !== null;
 }
 
 export type IngestResult =

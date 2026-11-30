@@ -15,10 +15,12 @@
 // читает location.hash и шлёт verifier телом POST. В базе — SHA-256 verifier'а, не он сам.
 // Токен не одноразовый: превью-бот мессенджера открыл бы ссылку первым и сжёг её.
 
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { Pool } from "pg";
 import { trackPool } from "./track-db.ts";
-import { openPoint, unwrapTripKey, type TrackPoint } from "./track-crypto.ts";
+import { openPoint, secretHash, unwrapTripKey, type TrackPoint } from "./track-crypto.ts";
+import { authorizeWrite } from "./track-trips.ts";
+import { judgeShareAccess } from "./track-access.ts";
 import { listMessages, readContactPhone, type ChatMessage } from "./track-chat.ts";
 
 // --- пороги «мёртвой руки» ---------------------------------------------------------
@@ -37,24 +39,12 @@ export const ALARM = {
 } as const;
 
 const b64 = (b: Buffer) => b.toString("base64url");
-const sha = (s: string) => createHash("sha256").update(s, "utf8").digest();
 
 /** Разбор lookup из пути: 16 байт base64url, иначе null. */
 export function parseLookup(raw: string): Buffer | null {
   if (!/^[A-Za-z0-9_-]{22}$/.test(raw)) return null;
   const b = Buffer.from(raw, "base64url");
   return b.length === 16 ? b : null;
-}
-
-export async function authorizeWrite(tripId: number, writeToken: string): Promise<boolean> {
-  const { rows } = await trackPool().query<{ h: Buffer | null }>(
-    `SELECT write_token_hash AS h FROM track.trip WHERE id = $1`,
-    [tripId],
-  );
-  const h = rows[0]?.h;
-  if (!h) return false;
-  const p = sha(writeToken);
-  return p.length === h.length && timingSafeEqual(p, h);
 }
 
 export type ShareInfo = {
@@ -85,7 +75,7 @@ export async function createShare(
   const { rows: [r] } = await trackPool().query<{ id: number; created_at: Date }>(
     `INSERT INTO track.share (trip_id, lookup_id, verifier_hash, label)
      VALUES ($1, $2, $3, $4) RETURNING id, created_at`,
-    [tripId, lookup, sha(verifier), clean],
+    [tripId, lookup, secretHash(verifier), clean],
   );
   return {
     ok: true,
@@ -261,34 +251,23 @@ type ShareRow = {
   all_ok_at: Date | null; live_share: boolean; rolled_at: Date | null;
 };
 
-export type ShareAccess =
-  | { ok: true; shareId: number; tripId: number }
-  | { ok: false; reason: "not_found" | "revoked" | "forbidden" };
-
 /**
- * Проверка права по ссылке без учёта просмотра — для чата и любых действий контакта.
- * Та же логика, что у просмотра: verifier из фрагмента либо привязанная сессия.
+ * Статус поездки для человека — ОДНО правило на страницу ссылки и на список «поездки
+ * знакомых» (`sharedWithUser`).
+ *
+ * ⚠️ Раньше это выражение было написано дважды, и разъезд был бы тихим: список знакомых
+ * показал бы «поездка идёт», а страница ссылки — «тревога», и человек решал бы, кому
+ * верить. Порядок веток значим: раскрытие важнее состояния, тревога важнее «идёт».
  */
-export async function checkShareAccess(
-  lookup: Buffer,
-  verifier: string | null,
-  viewerUserId: number | null,
-): Promise<ShareAccess> {
-  const { rows } = await trackPool().query<{ id: number; trip_id: number; verifier_hash: Buffer; revoked_at: Date | null; viewer_user_id: number | null }>(
-    `SELECT id, trip_id, verifier_hash, revoked_at, viewer_user_id FROM track.share WHERE lookup_id = $1`,
-    [lookup],
-  );
-  const r = rows[0];
-  if (!r) return { ok: false, reason: "not_found" };
-  let byVerifier = false;
-  if (verifier) {
-    const p = sha(verifier);
-    byVerifier = p.length === r.verifier_hash.length && timingSafeEqual(p, r.verifier_hash);
-  }
-  const bySession = viewerUserId !== null && r.viewer_user_id === viewerUserId;
-  if (!byVerifier && !bySession) return { ok: false, reason: "forbidden" };
-  if (r.revoked_at) return { ok: false, reason: "revoked" };
-  return { ok: true, shareId: r.id, tripId: r.trip_id };
+export function tripStatus(t: {
+  disclosed_at: Date | null;
+  state: number;
+  alarm_at: Date | null;
+  finish_reason: string | null;
+}): TripStatus {
+  if (t.disclosed_at) return "disclosed";
+  if (t.state === 0) return t.alarm_at ? "silent" : "recording";
+  return t.finish_reason === "abandoned" ? "abandoned" : "finished";
 }
 
 /**
@@ -316,14 +295,10 @@ export async function resolveShare(
   const r = rows[0];
   if (!r) return { ok: false, reason: "not_found" };
 
-  let byVerifier = false;
-  if (verifier) {
-    const p = sha(verifier);
-    byVerifier = p.length === r.verifier_hash.length && timingSafeEqual(p, r.verifier_hash);
-  }
-  const bySession = viewerUserId !== null && r.viewer_user_id === viewerUserId;
-  if (!byVerifier && !bySession) return { ok: false, reason: "forbidden" };
-  if (r.revoked_at) return { ok: false, reason: "revoked" };
+  // Право — то же правило, что у чата (`lib/track-access.ts`): один экземпляр.
+  const access = judgeShareAccess(r, verifier, viewerUserId);
+  if (!access.ok) return { ok: false, reason: access.reason };
+  const byVerifier = access.byVerifier;
 
   // Привязка к вошедшему знакомому — один раз, по первому открытию с verifier'ом.
   const bind = byVerifier && viewerUserId !== null && r.viewer_user_id === null;
@@ -337,11 +312,7 @@ export async function resolveShare(
     [r.share_id, now, bind ? viewerUserId : null],
   );
 
-  const status: TripStatus =
-    r.disclosed_at ? "disclosed"
-    : r.state === 0 ? (r.alarm_at ? "silent" : "recording")
-    : r.finish_reason === "abandoned" ? "abandoned"
-    : "finished";
+  const status: TripStatus = tripStatus(r);
 
   const trackVisible = r.disclosed_at !== null || r.live_share;
   let track: ViewPoint[] = [];
@@ -429,9 +400,8 @@ export async function sharedWithUser(userId: number): Promise<SharedTripSummary[
   return rows.map((r) => ({
     lookup: b64(r.lookup_id),
     label: r.label,
-    status: r.disclosed_at ? "disclosed"
-      : r.state === 0 ? (r.alarm_at ? "silent" : "recording")
-      : r.finish_reason === "abandoned" ? "abandoned" : "finished",
+    // Тот же расчёт статуса, что и на странице ссылки (`tripStatus`).
+    status: tripStatus(r),
     startedAt: r.started_at.toISOString(),
     lastViewedAt: r.last_viewed_at?.toISOString() ?? null,
   }));

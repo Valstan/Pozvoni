@@ -242,12 +242,17 @@ export async function foldDueTrips(pool: Pool, now: Date, limit = 50): Promise<n
         const startedMs = new Date(t.started_at).getTime();
         const pts = raw.rows.map((r) => openPoint(key, t.id, r.seq, startedMs, r.pt));
 
+        // Число оставленных вершин — из того же прореживания, а не из второго прогона
+        // того же алгоритма: повторный Douglas–Peucker по всей трассе стоил второго
+        // полного прохода, а результат был тот же — функция чистая.
+        let vertices = 0;
         if (pts.length === 0) {
           // Свернуть нечего, но и висеть вечно нельзя: помечаем свёрнутой пустой.
           await c.query(`UPDATE track.trip SET rolled_at = now(), folded_vertices = 0 WHERE id = $1`, [t.id]);
         } else {
           const keepIdx = douglasPeucker(pts, DP_EPS_E7);
           const kept = keepIdx.map((i) => pts[i]);
+          vertices = kept.length;
           const blob = sealTripField(key, "folded", t.id, startedMs, packTrack(kept));
           await c.query(
             `UPDATE track.trip SET folded_track = $2, folded_vertices = $3, rolled_at = now() WHERE id = $1`,
@@ -257,7 +262,7 @@ export async function foldDueTrips(pool: Pool, now: Date, limit = 50): Promise<n
         await c.query(
           `INSERT INTO track.erasure_log (action, basis, target, rows_est, detail)
            VALUES ('fold', 'retention_30d', $1, $2, $3)`,
-          [String(t.id), pts.length, JSON.stringify({ vertices: pts.length ? douglasPeucker(pts, DP_EPS_E7).length : 0 })],
+          [String(t.id), pts.length, JSON.stringify({ vertices })],
         );
         folded++;
       } finally {
@@ -269,6 +274,26 @@ export async function foldDueTrips(pool: Pool, now: Date, limit = 50): Promise<n
   } finally {
     c.release();
   }
+}
+
+/**
+ * Пора ли партиции уходить по возрасту.
+ *
+ * ⚠️ Граница партиции читается регуляркой из `pg_get_expr`, и на границе, которую регулярка
+ * не разобрала, она возвращает NULL. Прежде код считал `new Date("nullT00:00:00Z")` — это
+ * Invalid Date, а сравнение Invalid Date с чем угодно даёт false, то есть «не пора».
+ * Удаление при этом ПРОДОЛЖАЛОСЬ: условие «верхняя граница позже отсечки» было ложным,
+ * значит партиция считалась старой и уходила в DROP вместе с сырьём, которое ещё не
+ * отслужило срок.
+ *
+ * Теперь такая партиция пропускается: срок не вычислился — значит удалять нельзя. Правило
+ * строгое: удалять можно только то, про что известно, что оно старое.
+ */
+export function partitionAged(upper: string | null, cutoff: Date): boolean {
+  if (!upper) return false;
+  const t = new Date(`${upper}T00:00:00Z`).getTime();
+  if (Number.isNaN(t)) return false;
+  return t <= cutoff.getTime();
 }
 
 /**
@@ -288,7 +313,7 @@ export async function dropAgedPartitions(pool: Pool, now: Date): Promise<string[
   const dropped: string[] = [];
   const c = await pool.connect();
   try {
-    const parts = await c.query<{ name: string; upper: string }>(
+    const parts = await c.query<{ name: string; upper: string | null }>(
       `SELECT c.relname AS name,
               (regexp_match(pg_get_expr(c.relpartbound, c.oid), 'TO \\(''([0-9-]+)''\\)'))[1] AS upper
          FROM pg_class c
@@ -302,7 +327,19 @@ export async function dropAgedPartitions(pool: Pool, now: Date): Promise<string[
       // Партиция удаляется, когда САМАЯ НОВАЯ строка в ней старше срока — то есть когда
       // верхняя граница диапазона уже за горизонтом. Иначе удалили бы точки, которым ещё
       // нет месяца (M0.A §3.4).
-      if (new Date(p.upper + "T00:00:00Z") > cutoff) continue;
+      //
+      // Граница, которую не удалось прочитать, — это тоже «не пора»: срок не вычислился,
+      // значит удалять нельзя (см. `partitionAged`).
+      if (!partitionAged(p.upper, cutoff)) {
+        if (!p.upper) {
+          // Молча пропустить нельзя: молчание выглядело бы как «партиций нет, удалять нечего».
+          await logRun(c, "drop_partition", false, {
+            skipped: p.name,
+            reason: "верхняя граница партиции не прочитана — срок не вычислился",
+          });
+        }
+        continue;
+      }
 
       const guard = await c.query<{ n: string }>(
         `SELECT count(*)::text AS n

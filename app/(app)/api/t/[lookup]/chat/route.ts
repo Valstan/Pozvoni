@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { contactSend, MAX_TEXT } from "@/lib/track-chat";
 import { parseLookup } from "@/lib/track-share";
+import { sessionUserId } from "@/lib/session";
 import { limited } from "@/lib/rate-limit";
 
 // Сообщение от контакта на странице поездки (спринт 6). Право — то же, что на просмотр:
@@ -31,14 +32,8 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
     return NextResponse.json({ error: "bad_text", max: MAX_TEXT }, { status: 400, headers });
   }
 
-  let viewerUserId: number | null = null;
-  try {
-    const { getPayload } = await import("payload");
-    const { default: config } = await import("@payload-config");
-    const payload = await getPayload({ config });
-    const { user } = await payload.auth({ headers: request.headers });
-    if (user) viewerUserId = Number(user.id);
-  } catch { /* гость */ }
+  // Вошедший знакомый — по сессии; гость — по ключу из фрагмента.
+  const viewerUserId = await sessionUserId(request.headers);
 
   const r = await contactSend(lookup, verifier, viewerUserId, text);
   if (!r.ok) {

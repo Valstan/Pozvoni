@@ -21,6 +21,7 @@
 
 import type { Pool } from "pg";
 import { trackPool } from "./track-db.ts";
+import { relationsReady } from "./schema-ready.ts";
 import { deviceRef } from "./crowd-signals.ts";
 import { ORG_KEY, phoneKey } from "./phone-key.ts";
 
@@ -136,14 +137,7 @@ export async function pruneKarma(pool: Pool, now = new Date()): Promise<number> 
 }
 
 export async function karmaReady(pool: Pool = trackPool()): Promise<boolean> {
-  try {
-    const { rows } = await pool.query<{ yes: boolean }>(
-      `SELECT to_regclass('crowd.karma') IS NOT NULL AS yes`,
-    );
-    return rows[0]?.yes === true;
-  } catch {
-    return false;
-  }
+  return relationsReady(pool, ["crowd.karma"]);
 }
 
 /** «+4 −1» или null, если не голосовал никто. */

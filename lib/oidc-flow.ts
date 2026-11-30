@@ -4,8 +4,8 @@
 // тому браузеру, который его начал. Кука ограничена путём роутов входа, чтобы не
 // ездить с каждым запросом к сайту.
 
-import { publicOrigin } from "./oidc";
-import { safeNext } from "./safe-next";
+import { publicOrigin } from "./oidc.ts";
+import { safeNext } from "./safe-next.ts";
 
 export const FLOW_COOKIE = "oidc-flow";
 
@@ -60,5 +60,25 @@ export function parseFlow(raw: string | undefined): FlowState | null {
     };
   } catch {
     return null;
+  }
+}
+
+/**
+ * Значение куки прохода — без процентов.
+ *
+ * ⚠️ `decodeURIComponent` БРОСАЕТ `URIError` на битой последовательности (`%`, `%E0%A4%A`).
+ * Куку прохода кладёт браузер, но значение может оказаться испорченным: обрезанным
+ * заголовком, чужой кукой с тем же именем, ручной правкой. Прежде такая кука роняла весь
+ * возврат из ЕСА необработанным исключением — человек видел «ошибка сервера» вместо
+ * внятного «сеанс входа не найден, начните заново».
+ *
+ * Теперь битое значение — это «сеанса нет»: тот же отказ словами, без пятисотой.
+ */
+export function decodeFlowCookie(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return undefined;
   }
 }

@@ -16,6 +16,7 @@
 
 import type { Pool } from "pg";
 import { trackPool } from "./track-db.ts";
+import { relationsReady } from "./schema-ready.ts";
 import { deviceRef } from "./crowd-signals.ts";
 import { utcDay } from "./day.ts";
 
@@ -118,12 +119,7 @@ export async function pruneRatings(pool: Pool, now = new Date()): Promise<number
 }
 
 export async function ratingsReady(pool: Pool = trackPool()): Promise<boolean> {
-  try {
-    const { rows } = await pool.query<{ yes: boolean }>(`SELECT to_regclass('market.rating') IS NOT NULL AS yes`);
-    return rows[0]?.yes === true;
-  } catch {
-    return false;
-  }
+  return relationsReady(pool, ["market.rating"]);
 }
 
 /** «★ 4,6 (12)» или null, если голосов нет. */
