@@ -33,6 +33,21 @@ import { ORG_KEY, phoneKey } from "./phone-key.ts";
 export const MIN_LEN = 10;
 export const MAX_LEN = 400;
 
+/** Три жалобы с разных устройств — комментарий скрывается до проверки. */
+export const REPORTS_TO_HIDE = 3;
+export const PER_DEVICE_PER_ENTRY_DAY = 3;
+export const PER_DEVICE_DAY = 10;
+/** Видимый комментарий живёт год — как окно рейтингов и кармы. */
+export const COMMENT_RETENTION_DAYS = 365;
+/** Скрытый — месяц, включая нерассмотренный: скрытое навсегда было бы тихим удалением. */
+export const HIDDEN_RETENTION_DAYS = 30;
+export const PAGE_FIRST = 3;
+export const PAGE_MORE = 10;
+
+/** 0 виден, 1 скрыт до проверки, 2 скрыт персоналом, 3 возвращён персоналом. */
+export type CommentState = 0 | 1 | 2 | 3;
+export type BadText = "short" | "long" | "link" | "phone";
+
 /**
  * Длина текста в СИМВОЛАХ — так, как её считает PostgreSQL (`char_length`).
  *
@@ -65,20 +80,6 @@ function charLength(s: string): number {
   }
   return n;
 }
-/** Три жалобы с разных устройств — комментарий скрывается до проверки. */
-export const REPORTS_TO_HIDE = 3;
-export const PER_DEVICE_PER_ENTRY_DAY = 3;
-export const PER_DEVICE_DAY = 10;
-/** Видимый комментарий живёт год — как окно рейтингов и кармы. */
-export const COMMENT_RETENTION_DAYS = 365;
-/** Скрытый — месяц, включая нерассмотренный: скрытое навсегда было бы тихим удалением. */
-export const HIDDEN_RETENTION_DAYS = 30;
-export const PAGE_FIRST = 3;
-export const PAGE_MORE = 10;
-
-/** 0 виден, 1 скрыт до проверки, 2 скрыт персоналом, 3 возвращён персоналом. */
-export type CommentState = 0 | 1 | 2 | 3;
-export type BadText = "short" | "long" | "link" | "phone";
 
 /**
  * Текст до проверки: NFKC (полноширинные цифры становятся обычными — иначе фильтр телефонов
