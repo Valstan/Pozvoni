@@ -64,8 +64,14 @@ export async function POST(request: Request) {
         const w = await addWorker(id, typeof body.name === "string" ? body.name : "");
         return w ? NextResponse.json({ ok: true, worker: w }) : bad("Имя от 2 символов, не больше 30 работников.");
       }
-      const wid = typeof body.workerId === "number" ? body.workerId : NaN;
-      const ok = await removeWorker(id, wid);
+      // ⚠️ Идентификатор работника проверяется по форме, а не «как придёт». Нецелое
+      // значение в `integer`-параметре — это ошибка разбора базы («неверный синтаксис для
+      // типа integer: "NaN"»), а не «такого работника нет». Раньше здесь стоял `NaN` для
+      // любого не-числа, и запрос падал необработанно: вместо 404 человек получал 500.
+      if (typeof body.workerId !== "number" || !Number.isInteger(body.workerId)) {
+        return bad("Работник не найден.", 404);
+      }
+      const ok = await removeWorker(id, body.workerId);
       return ok ? NextResponse.json({ ok: true }) : bad("Работник не найден.", 404);
     }
     case "approve":
@@ -76,13 +82,19 @@ export async function POST(request: Request) {
         const done = await rejectClaim(id);
         return done ? NextResponse.json({ ok: true }) : bad("Заявка не найдена.", 404);
       }
-      // Три исхода, и их нельзя сливать в один: «не найдена» — это пустая очередь,
+      // Четыре исхода, и их нельзя сливать в один: «не найдена» — это пустая очередь,
       // «у карточки уже есть владелец» — это отказ по существу, и сказать «заявка не
-      // найдена» значило бы отправить персонала искать несуществующее.
+      // найдена» значило бы отправить персонала искать несуществующее, а «запись удалена»
+      // — это запись справочника, которой больше нет.
       const r = await approveClaim(payload, id);
       if (r === "no_claim") return bad("Заявка не найдена.", 404);
       if (r === "taken") {
         return bad("У этой карточки уже есть владелец — заявку подтвердить нельзя.", 409);
+      }
+      // Запись справочника удалена, а заявка на неё осталась (внешнего ключа нет).
+      // Отдельный исход: иначе персонал увидел бы 500 и подумал, что сайт сломан.
+      if (r === "gone") {
+        return bad("Запись справочника удалена — заявка погашена.", 409);
       }
       return NextResponse.json({ ok: true });
     }

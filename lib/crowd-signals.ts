@@ -11,6 +11,7 @@ import type { Pool } from "pg";
 import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
 import { utcDay } from "./day.ts"; // общий примитив календарной даты, единственный экземпляр
+import { plural } from "./plural.ts"; // общее правило множественного числа, единственный экземпляр
 
 /** Окно агрегата — «за месяц» на карточке. */
 export const WINDOW_DAYS = 30;
@@ -71,7 +72,20 @@ export type EntryStats = {
   priceMismatch: number;
 };
 
-/** Агрегат за окно для набора записей. Ключ — entry_id. Отсутствие в карте = нулей. */
+/**
+ * Агрегат за окно для набора записей. Ключ — entry_id. Отсутствие в карте = нулей.
+ *
+ * ⚠️ «Цена не совпала» считается ПО УСТРОЙСТВАМ, а не по строкам. Строка уникальна по
+ * `(entry_id, device_ref, day)`, поэтому одно и то же устройство, отметившее «цена не
+ * совпала» в трёх разных днях, давало три строки — и подпись на карточке обещала трём
+ * разным людям, что «цена не совпала у 3». На деле это был один человек с одним
+ * телефоном, и правда была «у 1».
+ *
+ * Считать надо было `count(DISTINCT device_ref) FILTER (WHERE price_mismatch)` — ровно так,
+ * как это уже сделано в `entryReach` рядом, где разница между строками и устройствами
+ * расписана. Звонки и «не ответили» остаются строками: это подмножества «звонков», и
+ * слово «из них» в подписи означает именно строки.
+ */
 export async function entryStats(
   entryIds: number[],
   now = new Date(),
@@ -84,7 +98,7 @@ export async function entryStats(
     `SELECT entry_id,
             count(*)::text AS calls,
             count(*) FILTER (WHERE outcome = 2)::text AS no_answer,
-            count(*) FILTER (WHERE price_mismatch)::text AS price
+            count(DISTINCT device_ref) FILTER (WHERE price_mismatch)::text AS price
        FROM crowd.signal
       WHERE entry_id = ANY($1) AND day >= $2
       GROUP BY entry_id`,
@@ -164,11 +178,4 @@ export function statsLine(s: EntryStats | undefined): string | null {
   if (s.noAnswer > 0) parts.push(`${s.noAnswer} без ответа`);
   if (s.priceMismatch > 0) parts.push(`цена не совпала у ${s.priceMismatch}`);
   return `за месяц: ${parts.join(", ")}`;
-}
-
-function plural(n: number, one: string, few: string, many: string): string {
-  const m10 = n % 10, m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return one;
-  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
-  return many;
 }

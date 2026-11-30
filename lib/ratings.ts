@@ -39,8 +39,19 @@ export async function addWorker(entryId: number, name: string): Promise<Worker |
   return { id: w.id, name: clean, active: true };
 }
 
-/** Убрать — не удалить: голоса за него остаются в общем рейтинге, имя со страницы уходит. */
+/**
+ * Убрать — не удалить: голоса за него остаются в общем рейтинге, имя со страницы уходит.
+ *
+ * ⚠️ Идентификатор проверяется ЗДЕСЬ, а не только в роуте, и это не двойная проверка, а
+ * разные обязанности: роут отвечает за ответ человеку, модуль — за запрос к базе. `NaN`
+ * (или дробное число) в параметре типа `integer` — это не «такого работника нет», а ошибка
+ * разбора базы: `неверный синтаксис для типа integer: "NaN"`. Она летела из модуля
+ * необработанной, и `/api/cabinet` отвечал бы человеку 500 вместо «работник не найден».
+ *
+ * Модуль, который пишет в базу, не строит запрос из значения, которое база не примет.
+ */
 export async function removeWorker(entryId: number, workerId: number): Promise<boolean> {
+  if (!Number.isInteger(entryId) || !Number.isInteger(workerId)) return false;
   const r = await trackPool().query(
     `UPDATE market.worker SET active = false WHERE id = $1 AND entry_id = $2 AND active`, [workerId, entryId],
   );
