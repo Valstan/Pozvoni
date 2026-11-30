@@ -1,0 +1,311 @@
+// Связность мозга проекта: линза ↔ код ↔ реестр ↔ разборы.
+//
+// Зачем отдельный гейт: три из четырёх частей мозга — документы, и документ расходится с
+// кодом тихо. Модуль появился в `lib/` — линза про него молчит, и новая сессия читает
+// карту, которой уже нет. Роль выпала из реестра — совет зовёт человека, которого
+// проекту нечем оплатить. Разбор не заполнен — следующий разбор начинает с нуля.
+//
+// Проверка дешёвая и строгая: она читает файлы и сравнивает. Ничего не «почти проверяет»
+// — проверка, которая не может провалиться, хуже отсутствующей (урок из разбора
+// 2026-09-20, письмо brain от 2026-09-20).
+//
+// Запуск: npm run check:brain   (база не нужна)
+
+import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const rel = (p) => path.relative(ROOT, p).split(path.sep).join("/");
+
+let failed = 0;
+const ok = (m) => console.log(`✓ ${m}`);
+const fail = (m) => {
+  console.error(`✗ ${m}`);
+  failed += 1;
+};
+
+const read = (p) => readFileSync(path.join(ROOT, p), "utf8");
+
+function walk(dir, out = []) {
+  for (const name of readdirSync(dir)) {
+    const full = path.join(dir, name);
+    if (statSync(full).isDirectory()) walk(full, out);
+    else out.push(full);
+  }
+  return out;
+}
+
+/**
+ * Тело раздела: от заголовка (первой строкой) до следующего заголовка.
+ * Смещение считается по первой строке, а не по символу: заголовок начинается с «#»,
+ * и поиск «следующего заголовка» после сдвига на один символ нашёл бы его самого.
+ */
+function sectionBody(text, headingRe) {
+  const start = text.search(headingRe);
+  if (start === -1) return null;
+  const lineEnd = text.indexOf("\n", start);
+  const rest = lineEnd === -1 ? "" : text.slice(lineEnd + 1);
+  const next = rest.search(/^#{1,3}\s/m);
+  return next === -1 ? rest : rest.slice(0, next);
+}
+
+// ── 1. Части мозга на месте ─────────────────────────────────────────────────────────────
+
+const PARTS = [
+  ["AGENTS.md", "конституция проекта"],
+  ["docs/PROJECT_MAP.md", "линза проекта"],
+  ["docs/EXPERTS.md", "реестр экспертов и порядок приёма"],
+  ["docs/EXPERT_RUN_TEMPLATE.md", "форма разбора"],
+];
+
+const texts = new Map();
+for (const [file, what] of PARTS) {
+  if (!existsSync(path.join(ROOT, file))) {
+    fail(`${what}: нет файла ${file}`);
+    continue;
+  }
+  texts.set(file, read(file));
+  ok(`${what}: ${file}`);
+}
+if (failed > 0) {
+  console.error("\nМозг не собран: нет обязательной части. Проверка остановлена.");
+  process.exit(1);
+}
+
+const constitution = texts.get("AGENTS.md");
+const lens = texts.get("docs/PROJECT_MAP.md");
+const registry = texts.get("docs/EXPERTS.md");
+
+// ── 2. Конституция зовёт мозг проекта ───────────────────────────────────────────────────
+//
+// Правило «изменился проект — обнови линзу и реестр» должно быть в правилах проекта,
+// а не в голове у одного агента. Поэтому проверяем именно текст правил.
+
+const constitutionNeeds = [
+  [/^#{1,3}\s.*Мозг проекта/m, "раздел «Мозг проекта»"],
+  [/docs\/PROJECT_MAP\.md/, "ссылку на линзу (docs/PROJECT_MAP.md)"],
+  [/docs\/EXPERTS\.md/, "ссылку на реестр (docs/EXPERTS.md)"],
+  [/линз/i, "правило про линзу"],
+  [/реестр/i, "правило про реестр"],
+  [/check:brain/, "гейт check:brain"],
+];
+for (const [re, what] of constitutionNeeds) {
+  if (re.test(constitution)) ok(`конституция: ${what}`);
+  else fail(`конституция (AGENTS.md): нет ${what}`);
+}
+
+// ── 3. Реестр: каждая роль заведена один раз и имеет проверяемый выход ──────────────────
+
+const ROLES = [
+  "Координатор",
+  "Программист",
+  "Разведчик",
+  "Критик",
+  "Тестер",
+  "Эксперт по антропогенезу",
+  "Шут",
+  "Эксперт по эффективности и дублям",
+  "Эксперт по нужности",
+  "Совет экспертов",
+];
+
+for (const role of ROLES) {
+  // Заголовок раздела роли: `### 2.N <роль> …`
+  const head = new RegExp(`^#{3}\\s+\\d+\\.\\d+\\s+.*${role}`, "m");
+  const m = head.exec(registry);
+  if (!m) {
+    fail(`реестр: нет раздела роли «${role}»`);
+    continue;
+  }
+  const body = sectionBody(registry, head) ?? "";
+  const missing = ["Делает:", "Запускает:", "Отдаёт:", "Проверяемый выход:"].filter(
+    (label) => !body.includes(label),
+  );
+  if (missing.length === 0) ok(`реестр: роль «${role}» — есть выход, запуск и приём`);
+  else fail(`реестр: у роли «${role}» нет: ${missing.join(", ")}`);
+}
+
+// Порядок приёма описан один раз и обе ветки (простая задача / совет) различимы.
+for (const [re, what] of [
+  [/простая задача/i, "ветку «простая задача → программист»"],
+  [/совет/i, "ветку «сложная задача → совет»"],
+  [/кто отвечает за саму систему/i, "владельца самой системы"],
+  [/Куда пишется опыт/i, "правило хранения опыта"],
+  [/Правило обновления реестра/i, "правило обновления реестра"],
+]) {
+  if (re.test(registry)) ok(`реестр: описано ${what}`);
+  else fail(`реестр: не описано ${what}`);
+}
+
+// ── 4. Линза не расходится с кодом ──────────────────────────────────────────────────────
+//
+// Правило охвата линзы: каждый модуль назван в карте. Появился новый файл — линза
+// обязана его назвать, иначе новая сессия читает карту, которой уже нет.
+
+const CODE_DIRS = ["lib", "collections", "components"];
+const inventory = [];
+for (const dir of CODE_DIRS) {
+  const full = path.join(ROOT, dir);
+  if (!existsSync(full)) {
+    fail(`линза: нет каталога ${dir}`);
+    continue;
+  }
+  for (const f of walk(full)) {
+    if (/\.(ts|tsx)$/.test(f)) inventory.push(rel(f));
+  }
+}
+
+const missingFromLens = inventory.filter((p) => !lens.includes(p));
+if (missingFromLens.length === 0) {
+  ok(`линза: все ${inventory.length} модулей (lib, collections, components) названы`);
+} else {
+  fail(
+    `линза: не названы модули (${missingFromLens.length}): ${missingFromLens.slice(0, 12).join(", ")}` +
+      (missingFromLens.length > 12 ? " …" : ""),
+  );
+}
+
+// Маршруты: каждый каталог с `page.tsx` или `route.ts` тоже должен быть назван.
+const routeDirs = new Set();
+const appRoot = path.join(ROOT, "app");
+if (existsSync(appRoot)) {
+  for (const f of walk(appRoot)) {
+    const name = path.basename(f);
+    if (name !== "page.tsx" && name !== "route.ts") continue;
+    const dir = path.dirname(f);
+    routeDirs.add(rel(dir) === "" ? "app" : rel(dir));
+  }
+}
+const missingRoutes = [...routeDirs].filter((p) => !lens.includes(p));
+if (missingRoutes.length === 0) {
+  ok(`линза: все ${routeDirs.size} маршрутов названы`);
+} else {
+  fail(`линза: не названы маршруты (${missingRoutes.length}): ${missingRoutes.join(", ")}`);
+}
+
+// Стенд и гейты: карта обязана называть гейты, которые реально есть.
+const GATES = ["check:assets", "check:track", "check:sampling", "check:authz", "check:brain"];
+for (const gate of GATES) {
+  if (!existsSync(path.join(ROOT, "scripts", `${gate.replace(":", "-")}.mjs`))) {
+    fail(`линза: гейт ${gate} назван, но скрипта нет`);
+  } else if (!lens.includes(gate)) {
+    fail(`линза: гейт ${gate} есть в проекте, но не назван в карте`);
+  } else {
+    ok(`линза: гейт ${gate} назван и есть на месте`);
+  }
+}
+
+// ── 5. Ссылки в линзе и реестре ведут в живые файлы ────────────────────────────────────
+
+for (const file of ["docs/PROJECT_MAP.md", "docs/EXPERTS.md", "docs/EXPERT_RUN_TEMPLATE.md"]) {
+  const text = texts.get(file) ?? read(file);
+  const dir = path.dirname(path.join(ROOT, file));
+  const links = [...text.matchAll(/\]\(([^)]+)\)/g)].map((m) => m[1]);
+  const broken = links.filter((href) => {
+    if (/^(https?:|mailto:|#)/.test(href)) return false;
+    const clean = href.split("#")[0];
+    if (!clean) return false;
+    return !existsSync(path.resolve(dir, clean));
+  });
+  if (broken.length === 0) ok(`${file}: все ${links.length} ссылок ведут в живые файлы`);
+  else fail(`${file}: битые ссылки: ${broken.join(", ")}`);
+}
+
+// ── 6. Разборы: форма заполнена, обе ветки работы проверены ─────────────────────────────
+
+const runsDir = path.join(ROOT, "docs", "expert-runs");
+const runFiles = existsSync(runsDir)
+  ? readdirSync(runsDir).filter((n) => n.endsWith(".md")).sort()
+  : [];
+
+if (runFiles.length === 0) {
+  fail("разборы: в docs/expert-runs/ нет ни одного разбора — опыт не копится");
+} else {
+  ok(`разборы: ${runFiles.length} записей в docs/expert-runs/`);
+
+  const SECTIONS = [
+    "Задание",
+    "Кого позвали",
+    "Что решил совет",
+    "Что сделал программист",
+    "Что сказал критик",
+    "Что показал стенд",
+    "Что записали в опыт",
+  ];
+
+  let councilRuns = 0;
+  let simpleRuns = 0;
+
+  for (const name of runFiles) {
+    const text = read(path.join("docs", "expert-runs", name));
+    const heads = [...text.matchAll(/^#{2}\s+(?:\d+\.\s*)?(.+)$/gm)].map((m) => m[1].trim());
+    const missing = SECTIONS.filter((s) => !heads.some((h) => h.startsWith(s)));
+    if (missing.length > 0) {
+      fail(`разбор ${name}: нет разделов: ${missing.join(", ")}`);
+      continue;
+    }
+
+    // Обязательные разделы не должны быть пустыми: «посмотрел и сказал» — не разбор.
+    const empty = [];
+    for (const s of SECTIONS) {
+      const body = (sectionBody(text, new RegExp(`^#{2}\\s+(?:\\d+\\.\\s*)?${s}`, "m")) ?? "").trim();
+      if (body.length < 30) empty.push(s);
+    }
+    if (empty.length > 0) {
+      fail(`разбор ${name}: пустые или слишком короткие разделы: ${empty.join(", ")}`);
+      continue;
+    }
+
+    // Стенд: у разбора должно быть чем-то подтверждено, что модули запускали.
+    const standBody = sectionBody(text, /^#{2}\s+(?:\d+\.\s*)?Что показал стенд/m) ?? "";
+    const evidence = /npm run|node |curl|git |http|PG|pnpm|npx/i.test(standBody);
+    if (!evidence) {
+      fail(`разбор ${name}: в разделе «Что показал стенд» нет ни команды, ни признака проверки`);
+      continue;
+    }
+
+    // Обе ветки приёма должны быть опробованы: совет и простая задача.
+    const councilBody = sectionBody(text, /^#{2}\s+(?:\d+\.\s*)?Что решил совет/m) ?? "";
+    if (/не созывался/i.test(councilBody)) simpleRuns += 1;
+    else councilRuns += 1;
+
+    ok(`разбор ${name}: форма заполнена, стенд подтверждён`);
+  }
+
+  if (councilRuns === 0) fail("разборы: ни одного разбора через совет");
+  else ok(`разборы: совет отработал в ${councilRuns} записях`);
+  if (simpleRuns === 0) fail("разборы: простая задача (путь «координатор → программист») не опробована");
+  else ok(`разборы: простой путь опробован в ${simpleRuns} записях`);
+}
+
+// ── 7. Скиллы проекта: у каждого есть имя и описание ───────────────────────────────────
+
+const skillsDir = path.join(ROOT, ".claude", "skills");
+const skills = existsSync(skillsDir)
+  ? readdirSync(skillsDir).filter((n) => existsSync(path.join(skillsDir, n, "SKILL.md")))
+  : [];
+if (skills.length === 0) {
+  fail("скиллы: в .claude/skills/ нет ни одного SKILL.md — программисту нечего взять кроме общего");
+} else {
+  for (const name of skills) {
+    const text = read(path.join(".claude", "skills", name, "SKILL.md"));
+    const fm = /^---\n([\s\S]*?)\n---/.exec(text);
+    if (!fm) {
+      fail(`скилл ${name}: нет YAML-шапки`);
+      continue;
+    }
+    const hasName = /^name:\s*\S/m.test(fm[1]);
+    const hasDesc = /^description:\s*\S/m.test(fm[1]);
+    if (hasName && hasDesc) ok(`скилл ${name}: шапка с именем и описанием`);
+    else fail(`скилл ${name}: в шапке нет ${!hasName ? "name" : "description"}`);
+  }
+}
+
+// ── итог ────────────────────────────────────────────────────────────────────────────────
+
+if (failed > 0) {
+  console.error(`\nМозг проекта: ${failed} расхождений. Линза, реестр и код разошлись.`);
+  process.exit(1);
+}
+console.log("\nМозг проекта: связен. Линза ↔ код ↔ реестр ↔ разборы.");

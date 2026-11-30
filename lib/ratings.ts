@@ -17,11 +17,10 @@
 import type { Pool } from "pg";
 import { trackPool } from "./track-db.ts";
 import { deviceRef } from "./crowd-signals.ts";
+import { utcDay } from "./day.ts";
 
 export const RATING_WINDOW_DAYS = 365;
 export const MAX_WORKERS = 30;
-
-const utcDay = (d: Date) => d.toISOString().slice(0, 10);
 
 export type Worker = { id: number; name: string; active: boolean };
 
