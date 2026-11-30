@@ -18,8 +18,9 @@
 import { randomBytes } from "node:crypto";
 import type { Pool } from "pg";
 import { trackPool } from "./track-db.ts";
-import { openPoint, secretHash, unwrapTripKey, type TrackPoint } from "./track-crypto.ts";
-import { authorizeWrite } from "./track-trips.ts";
+import { secretHash } from "./track-crypto.ts";
+import { readTripPoints } from "./track-points.ts";
+import { authorizeTrip, authorizeWrite } from "./track-trips.ts";
 import { judgeShareAccess } from "./track-access.ts";
 import { listMessages, readContactPhone, type ChatMessage } from "./track-chat.ts";
 
@@ -93,8 +94,20 @@ export async function createShare(
   };
 }
 
-export async function listShares(tripId: number, writeToken: string): Promise<ShareInfo[] | null> {
-  if (!(await authorizeWrite(tripId, writeToken))) return null;
+/**
+ * Ссылки поездки и признак живого показа — ОДНА выборка строки поездки.
+ *
+ * ⚠️ Раньше роут спрашивал `live_share` отдельным запросом: строка поездки читалась
+ * дважды (здесь — на проверке права, и ещё раз — на свойстве), и второе чтение было
+ * вторым экземпляром одного и того же. Теперь право и свойство приходят из одной
+ * проверки (`authorizeTrip`), а список ссылок — из одного запроса.
+ */
+export async function listShares(
+  tripId: number,
+  writeToken: string,
+): Promise<{ shares: ShareInfo[]; live: boolean } | null> {
+  const t = await authorizeTrip(tripId, writeToken);
+  if (!t) return null;
   const { rows } = await trackPool().query<{
     id: number; label: string | null; created_at: Date; revoked_at: Date | null;
     view_count: number; last_viewed_at: Date | null; viewer_user_id: number | null;
@@ -103,16 +116,19 @@ export async function listShares(tripId: number, writeToken: string): Promise<Sh
        FROM track.share WHERE trip_id = $1 ORDER BY id`,
     [tripId],
   );
-  return rows.map((r) => ({
-    id: r.id,
-    label: r.label,
-    path: null,
-    createdAt: r.created_at.toISOString(),
-    revokedAt: r.revoked_at?.toISOString() ?? null,
-    viewCount: r.view_count,
-    lastViewedAt: r.last_viewed_at?.toISOString() ?? null,
-    boundToViewer: r.viewer_user_id !== null,
-  }));
+  return {
+    live: t.live_share,
+    shares: rows.map((r) => ({
+      id: r.id,
+      label: r.label,
+      path: null,
+      createdAt: r.created_at.toISOString(),
+      revokedAt: r.revoked_at?.toISOString() ?? null,
+      viewCount: r.view_count,
+      lastViewedAt: r.last_viewed_at?.toISOString() ?? null,
+      boundToViewer: r.viewer_user_id !== null,
+    })),
+  };
 }
 
 export async function revokeShare(tripId: number, writeToken: string, shareId: number): Promise<boolean> {
@@ -356,23 +372,16 @@ export async function resolveShare(
 
 /** Расшифровать точки поездки в памяти; координаты наружу — только по этому пути. */
 async function loadTrack(pool: Pool, t: ShareRow): Promise<ViewPoint[]> {
-  const key = unwrapTripKey(t.trip_key_wrapped, t.trip_id, t.key_epoch);
-  const startedMs = t.started_at.getTime();
-  const { rows } = await pool.query<{ seq: number; pt: Buffer }>(
-    `SELECT seq, pt FROM track.point WHERE day = $1 AND trip_id = $2 ORDER BY seq`,
-    [t.day, t.trip_id],
-  );
-  const out: ViewPoint[] = [];
-  for (const row of rows) {
-    let p: TrackPoint;
-    try {
-      p = openPoint(key, t.trip_id, row.seq, startedMs, row.pt);
-    } catch {
-      continue; // повреждённая точка — пропускаем, не роняем страницу
-    }
-    out.push({ lat: p.latE7 / 1e7, lng: p.lngE7 / 1e7, tMs: p.tMs, flags: p.flags });
-  }
-  return out;
+  // Чтение точек — один экземпляр (`lib/track-points.ts`): там же и правило «повреждённая
+  // точка пропускается, а не роняет чтение».
+  const { points } = await readTripPoints(pool, {
+    id: t.trip_id,
+    day: t.day,
+    started_at: t.started_at,
+    trip_key_wrapped: t.trip_key_wrapped,
+    key_epoch: t.key_epoch,
+  });
+  return points.map((p) => ({ lat: p.latE7 / 1e7, lng: p.lngE7 / 1e7, tMs: p.tMs, flags: p.flags }));
 }
 
 // --- «поездки знакомых» для вошедшего -------------------------------------------------

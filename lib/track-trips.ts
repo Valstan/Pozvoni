@@ -80,7 +80,7 @@ export async function startTrip(installId: string, now = new Date()): Promise<Tr
   }
 }
 
-type TripRow = {
+export type TripRow = {
   id: number;
   day: string;
   started_at: Date;
@@ -88,6 +88,8 @@ type TripRow = {
   trip_key_wrapped: Buffer;
   key_epoch: number;
   write_token_hash: Buffer | null;
+  /** Живой показ трассы — включает сам пассажир (§5.2). */
+  live_share: boolean;
 };
 
 /**
@@ -96,10 +98,14 @@ type TripRow = {
  * Токен записи — единственный способ опереться на пассажира, когда сессии нет: поездка
  * живёт часами, а сессия может истечь по дороге. В базе лежит не токен, а его SHA-256
  * (`secretHash` — общий примитив с verifier'ом ссылки).
+ *
+ * Возвращает саму строку поездки, а не «да/нет»: читателю этой строки нужны и её свойства
+ * (например, включён ли живой показ), и второй запрос за той же строкой был бы вторым
+ * экземпляром одного и того же чтения.
  */
-async function authorize(tripId: number, writeToken: string): Promise<TripRow | null> {
+export async function authorizeTrip(tripId: number, writeToken: string): Promise<TripRow | null> {
   const { rows } = await trackPool().query<TripRow>(
-    `SELECT id, day, started_at, state, trip_key_wrapped, key_epoch, write_token_hash
+    `SELECT id, day, started_at, state, trip_key_wrapped, key_epoch, write_token_hash, live_share
        FROM track.trip WHERE id = $1`,
     [tripId],
   );
@@ -113,10 +119,10 @@ async function authorize(tripId: number, writeToken: string): Promise<TripRow | 
  * То же право, но только «да/нет» — для ссылок, чата и номера для связи.
  *
  * Отдельная функция не из-за другой логики, а потому что строка поездки нужна не всем:
- * половине путей достаточно ответа. Логика проверки при этом одна — `authorize` выше.
+ * половине путей достаточно ответа. Логика проверки при этом одна — `authorizeTrip` выше.
  */
 export async function authorizeWrite(tripId: number, writeToken: string): Promise<boolean> {
-  return (await authorize(tripId, writeToken)) !== null;
+  return (await authorizeTrip(tripId, writeToken)) !== null;
 }
 
 export type IngestResult =
@@ -140,7 +146,7 @@ export async function ingestPoints(
   if (points.length === 0) return { ok: true, accepted: 0, total: 0 };
   if (points.length > MAX_BATCH) return { ok: false, reason: "too_many" };
 
-  const t = await authorize(tripId, writeToken);
+  const t = await authorizeTrip(tripId, writeToken);
   if (!t) return { ok: false, reason: "not_found" };
   // В закрытую поездку не дописывают: окно досылки закрывается вместе со свёрткой, и
   // точка, приехавшая после неё, не попала бы в холодный слой и исчезла бы с партицией.
@@ -204,7 +210,7 @@ export async function finishTrip(
   reason: FinishReason = "user",
   now = new Date(),
 ): Promise<{ ok: boolean }> {
-  const t = await authorize(tripId, writeToken);
+  const t = await authorizeTrip(tripId, writeToken);
   if (!t) return { ok: false };
   await trackPool().query(
     `UPDATE track.trip SET state = 1, ended_at = $2, finish_reason = $3
