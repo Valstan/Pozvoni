@@ -9,6 +9,7 @@
 import { createHmac } from "node:crypto";
 import type { Pool } from "pg";
 import { trackPool } from "./track-db.ts";
+import { relationsReady } from "./schema-ready.ts";
 import { utcDay } from "./day.ts"; // общий примитив календарной даты, единственный экземпляр
 
 /** Окно агрегата — «за месяц» на карточке. */
@@ -153,12 +154,7 @@ export async function pruneCrowdSignals(pool: Pool, now = new Date()): Promise<n
 
 /** Есть ли схема (миграция могла ещё не примениться, страница не должна падать). */
 export async function crowdReady(pool: Pool = trackPool()): Promise<boolean> {
-  try {
-    const { rows } = await pool.query<{ yes: boolean }>(`SELECT to_regclass('crowd.signal') IS NOT NULL AS yes`);
-    return rows[0]?.yes === true;
-  } catch {
-    return false;
-  }
+  return relationsReady(pool, ["crowd.signal"]);
 }
 
 /** Человеческая строка для карточки; null — показывать нечего. */

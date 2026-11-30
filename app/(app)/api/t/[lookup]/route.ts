@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { parseLookup, resolveShare } from "@/lib/track-share";
+import { sessionUserId } from "@/lib/session";
 import { limited } from "@/lib/rate-limit";
 
 // Данные поездки для страницы просмотра по ссылке. POST, не GET: verifier приходит телом,
@@ -38,16 +39,8 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
     /* тела нет — возможно, вошедший знакомый без ключа */
   }
 
-  let viewerUserId: number | null = null;
-  try {
-    const { getPayload } = await import("payload");
-    const { default: config } = await import("@payload-config");
-    const payload = await getPayload({ config });
-    const { user } = await payload.auth({ headers: request.headers });
-    if (user) viewerUserId = Number(user.id);
-  } catch {
-    /* гость */
-  }
+  // Вошедший знакомый — по сессии; гость — по ключу из фрагмента.
+  const viewerUserId = await sessionUserId(request.headers);
 
   const r = await resolveShare(lookup, verifier, viewerUserId);
   if (!r.ok) {

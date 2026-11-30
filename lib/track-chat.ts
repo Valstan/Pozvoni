@@ -14,7 +14,8 @@
 import type { Pool } from "pg";
 import { trackPool } from "./track-db.ts";
 import { openMessage, openTripField, sealMessage, sealTripField, unwrapTripKey } from "./track-crypto.ts";
-import { authorizeWrite, checkShareAccess } from "./track-share.ts";
+import { authorizeWrite } from "./track-trips.ts";
+import { checkShareAccess } from "./track-access.ts";
 
 export const MAX_TEXT = 500;
 export const MAX_PER_TRIP = 300;

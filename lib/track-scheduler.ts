@@ -1,4 +1,5 @@
 import { trackPool } from "./track-db.ts";
+import { relationsReady } from "./schema-ready.ts";
 import { partitionRunwayDays, runMaintenance } from "./track-maintenance.ts";
 import { escalateTrips } from "./track-share.ts";
 import { crowdReady, pruneCrowdSignals } from "./crowd-signals.ts";
@@ -46,14 +47,7 @@ let started = false;
 type Logger = { info: (m: string) => void; error: (m: string) => void };
 
 async function schemaReady(): Promise<boolean> {
-  try {
-    const { rows } = await trackPool().query<{ yes: boolean }>(
-      `SELECT to_regclass('track.point') IS NOT NULL AS yes`,
-    );
-    return rows[0]?.yes === true;
-  } catch {
-    return false;
-  }
+  return relationsReady(trackPool(), ["track.point"]);
 }
 
 /** M0.A §3.4: отсутствие строки аудита за 25 часов — алерт. */

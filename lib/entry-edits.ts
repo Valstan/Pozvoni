@@ -10,6 +10,7 @@
 import type { Pool } from "pg";
 import type { Payload } from "payload";
 import { trackPool } from "./track-db.ts";
+import { relationsReady } from "./schema-ready.ts";
 import { phoneKey } from "./phone-key.ts";
 
 /** Сколько правка ждёт персонал, прежде чем погаснуть автоматом. */
@@ -195,12 +196,5 @@ export async function pruneEntryEdits(
 }
 
 export async function entryEditsReady(pool: Pool = trackPool()): Promise<boolean> {
-  try {
-    const { rows } = await pool.query<{ yes: boolean }>(
-      `SELECT to_regclass('market.entry_edit') IS NOT NULL AS yes`,
-    );
-    return rows[0]?.yes === true;
-  } catch {
-    return false;
-  }
+  return relationsReady(pool, ["market.entry_edit"]);
 }

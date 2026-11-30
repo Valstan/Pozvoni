@@ -156,10 +156,13 @@ Host → lib/sites.ts (какое лицо) → app/(app)/page.tsx (главна
 | `lib/track-sampling.ts` | политика записи точек (разреженная, без разогдва) | поездки |
 | `lib/track-gate.ts` | гейт записи поездки (согласия, лимиты) | поездки |
 | `lib/track-share.ts` | ссылки контакту, «мёртвая рука», лестница напоминаний | поездки |
+| `lib/track-access.ts` | право по ссылке на поездку: verifier или привязанная сессия | поездки |
 | `lib/track-chat.ts` | чат поездки | поездки |
 | `lib/track-maintenance.ts` | партиции, регламент, удаление по возрасту | поездки |
 | `lib/track-scheduler.ts` | расписание регламентов (партиции, поездки, сигналы) | поездки |
-| `lib/session.ts` | сессия: `getCurrentUser`, `ensureUser` | вход |
+| `lib/schema-ready.ts` | готовность схемы: «есть ли в базе то, о чём спрашивает модуль» | ядро |
+| `lib/published-entry.ts` | опубликованная карточка по id (одни access-правила для всех) | справочник |
+| `lib/session.ts` | сессия: `currentUser`, `sessionUserId` | вход |
 | `lib/session-cookie.ts` | сессионная кука `__Host-payload-token` | вход |
 | `lib/oidc.ts` | клиент ЕСА (конфиг, токены) | вход |
 | `lib/oidc-session.ts` | сессия ЕСА: `sub` ↔ учётка | вход |

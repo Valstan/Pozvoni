@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { rate, ratingsReady } from "@/lib/ratings";
+import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
 import { isOwnCard } from "@/lib/rating-self-vote";
+import { sessionUserId } from "@/lib/session";
 
 // Звёзды бизнесу или его работнику (спринт 9). Тело: { entryId, workerId?, stars, installId }.
 // Анонимно — решение владельца 2026-09-10; один голос на устройство в день — первичный ключ.
@@ -28,11 +30,7 @@ export async function POST(request: Request) {
 
   if (!(await ratingsReady())) return bad("Оценки пока недоступны.", 503);
 
-  const { getPayload } = await import("payload");
-  const { default: config } = await import("@payload-config");
-  const payload = await getPayload({ config });
-  const found = await payload.find({ collection: "entries", where: { id: { equals: entryId } }, limit: 1, depth: 0, overrideAccess: false });
-  const entry = found.docs[0];
+  const entry = await publishedEntry(entryId);
   if (!entry) return bad("Номер не найден.", 404);
   if (!entry.owner) return bad("Оценивать можно только бизнес с кабинетом.", 409);
 
@@ -44,14 +42,8 @@ export async function POST(request: Request) {
   // подписи куки; посторонний (без куки) платит ноль, и это правильно: он голосует как и раньше.
   // Ошибка разбора куки означает «сессии нет» — анонимный голосование не отменяет, и новой
   // дыры тут не появляется: анонимный голос и раньше был разрешён.
-  let sessionUserId: unknown = null;
-  try {
-    const { user } = await payload.auth({ headers: request.headers });
-    sessionUserId = (user as { id?: unknown } | null)?.id ?? null;
-  } catch {
-    sessionUserId = null;
-  }
-  if (isOwnCard(entry.owner, sessionUserId)) {
+  const viewerId = await sessionUserId(request.headers);
+  if (isOwnCard(entry.owner, viewerId)) {
     return bad("Свою карточку и своих работников оценить нельзя.", 409);
   }
 

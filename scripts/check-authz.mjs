@@ -17,6 +17,7 @@ import { isOwnCard } from "../lib/rating-self-vote.ts";
 import { judgeOrigin } from "../lib/request-origin.ts";
 import { SITES } from "../lib/sites.ts";
 import { safeNext } from "../lib/safe-next.ts";
+import { decodeFlowCookie, flowCookieOptions, parseFlow } from "../lib/oidc-flow.ts";
 import { acceptablePhone } from "../lib/entry-edits.ts";
 import {
   clearSessionCookies,
@@ -268,10 +269,10 @@ eq(safeNext("/" + "a".repeat(512)), undefined, "путь возврата: дл�
 eq(safeNext("/" + "a".repeat(511)), "/" + "a".repeat(511), "путь возврата: ровно 512 символов принимается");
 
 // Кука прохода входа несёт `state`, `nonce`, PKCE-верификатор и путь возврата — она секрет
-// по содержанию. Атрибуты задаются в `lib/oidc-flow.ts` (`flowCookieOptions`), и **проверить их
-// здесь нельзя**: модуль тянет `publicOrigin`, а тот — `./sites` без расширения, то есть
-// поднимается только сборщиком. Поэтому атрибуты куки прохода названы в `docs/WRITE_AUTHZ.md`
-// как непроверенные гейтом, а не выданы за закрытые.
+// по содержанию. Атрибуты задаются в `lib/oidc-flow.ts` (`flowCookieOptions`); раньше они
+// были объявлены здесь как непроверенные гейтом («модуль тянет `publicOrigin`, а тот —
+// `./sites` без расширения, то есть поднимается только сборщиком»). Теперь цепочка
+// импортов с расширениями, и атрибуты проверяются в §14.
 
 // ── 10. Номер в очередь правок — это номер ─────────────────────────────────────────────
 //
@@ -406,6 +407,37 @@ eq(acceptablePhone(""), false, "номер в очередь правок: пу�
     eq(text.includes("owner"), true, "entries.read: посетителю — свои карточки видны");
     eq(text.includes("draft"), false, "entries.read: черновики посетителю не видны");
   }
+}
+
+// ── 14. Кука прохода входа: битое значение — «сеанса нет», а не пятисота ──────────────────
+//
+// `decodeURIComponent` бросает `URIError` на битой последовательности. Значение кладёт
+// браузер, но заголовок может прийти обрезанным или с чужой кукой того же имени — и
+// прежде весь возврат из ЕСА падал необработанным исключением: человек видел «ошибка
+// сервера» вместо внятного «сеанс входа не найден, начните заново». Теперь битое значение
+// равно «сеанса нет» — тот же отказ словами.
+//
+// Побочный плюс: цепочку импортов (`oidc-flow` → `oidc` → `sites`) удалось сделать
+// поднимаемой обычным node — и атрибуты куки прохода (§9) теперь проверяются гейтом,
+// а не остаются «непроверенными».
+
+{
+  const flow = { state: "s", nonce: "n", verifier: "v", mode: "login", next: "/kabinet" };
+  const encoded = encodeURIComponent(JSON.stringify(flow));
+  eq(decodeFlowCookie(encoded) !== undefined, true, "кука прохода: целая читается");
+  eq(parseFlow(decodeFlowCookie(encoded))?.state, "s", "кука прохода: состояние разбирается");
+  eq(decodeFlowCookie("%E0%A4%A"), undefined, "кука прохода: битая последовательность — не исключение");
+  eq(decodeFlowCookie("%"), undefined, "кука прохода: одинокий знак процента — не исключение");
+  eq(decodeFlowCookie(""), undefined, "кука прохода: пустое значение — не исключение");
+  eq(decodeFlowCookie(undefined), undefined, "кука прохода: куки нет — не исключение");
+  eq(parseFlow(decodeFlowCookie("%E0%A4%A")), null, "кука прохода: битая кука — сеанса нет");
+
+  const opts = flowCookieOptions(new Request("https://x/api/auth/oidc/callback"));
+  eq(opts.httpOnly, true, "кука прохода: httpOnly");
+  eq(opts.sameSite, "lax", "кука прохода: SameSite=Lax");
+  eq(opts.secure, true, "кука прохода: Secure всегда");
+  eq(opts.path, "/api/auth/oidc", "кука прохода: путь ограничен роутами входа");
+  eq(opts.maxAge > 0, true, "кука прохода: срок есть");
 }
 
 if (failed > 0) {

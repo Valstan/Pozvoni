@@ -9,6 +9,7 @@ import { cache } from "react";
 import type { Pool } from "pg";
 import type { Payload } from "payload";
 import { trackPool } from "./track-db.ts";
+import { relationsReady } from "./schema-ready.ts";
 import type { Entry } from "../payload-types.ts";
 
 export const REQUEST_RETENTION_DAYS = 30;
@@ -297,10 +298,5 @@ export async function pruneRequests(pool: Pool, now = new Date()): Promise<numbe
 }
 
 export async function marketReady(pool: Pool = trackPool()): Promise<boolean> {
-  try {
-    const { rows } = await pool.query<{ yes: boolean }>(`SELECT to_regclass('market.request') IS NOT NULL AS yes`);
-    return rows[0]?.yes === true;
-  } catch {
-    return false;
-  }
+  return relationsReady(pool, ["market.request"]);
 }

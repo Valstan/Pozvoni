@@ -17,7 +17,7 @@
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 import pg from "pg";
 
 // DATABASE_URI из окружения имеет приоритет: в CI никакого .env.local нет.
@@ -320,6 +320,31 @@ try {
     await pool.query(`UPDATE track.share SET revoked_at = now() WHERE lookup_id = $1`, [lookup]);
     const rv = await share.resolveShare(lookup, verifier, null);
     eq(!rv.ok && rv.reason, "revoked", "отозванная ссылка → revoked");
+
+    // --- статус поездки: одно правило на страницу ссылки и на список «поездки знакомых»
+    //
+    // Раньше это выражение было написано дважды, и разъезд был бы тихим: список знакомых
+    // показал бы «поездка идёт», а страница ссылки — «тревога», и человек решал бы, кому
+    // верить. Теперь правило одно (`tripStatus`), и порядок веток зафиксирован здесь.
+    eq(share.tripStatus({ disclosed_at: new Date(), state: 0, alarm_at: null, finish_reason: null }),
+      "disclosed", "статус поездки: раскрытие важнее прочего");
+    eq(share.tripStatus({ disclosed_at: null, state: 0, alarm_at: new Date(), finish_reason: null }),
+      "silent", "статус поездки: тревога — идёт, но данных нет");
+    eq(share.tripStatus({ disclosed_at: null, state: 0, alarm_at: null, finish_reason: null }),
+      "recording", "статус поездки: идёт");
+    eq(share.tripStatus({ disclosed_at: null, state: 1, alarm_at: null, finish_reason: "abandoned" }),
+      "abandoned", "статус поездки: заброшена сервером");
+    eq(share.tripStatus({ disclosed_at: null, state: 1, alarm_at: null, finish_reason: "user" }),
+      "finished", "статус поездки: завершена человеком");
+
+    // --- один хэш на токен записи и на verifier ссылки
+    //
+    // Раньше хэш считался в двух модулях двумя копиями. Теперь примитив один, и гейт
+    // сверяет его с эталоном: сама проверка пишет в базу `createHash("sha256")` — если
+    // примитив разойдётся с эталоном, ключ перестанет подходить.
+    eq(crypto.secretHash("проверка-секрета").toString("hex"),
+      createHash("sha256").update("проверка-секрета", "utf8").digest("hex"),
+      "хэш секрета: один и тот же SHA-256 у токена записи и verifier'а");
 
     // --- спринт 8: заявки и вызовы (без Payload: только SQL-часть)
     {
@@ -877,6 +902,22 @@ try {
   // --- холодный слой по сроку
   eq(await maint.pruneFolded(pool, new Date(startedAt.getTime() + 200 * 86400000)), 1, "свёрнутых трасс погашено по сроку");
 
+  // --- срок партиции: считается только там, где он вычислился
+  //
+  // Верхняя граница партиции читается регуляркой из `pg_get_expr`, и на границе, которую
+  // регулярка не разобрала, она возвращает NULL. Прежде код считал `new Date("nullT…")` —
+  // это Invalid Date, а сравнение Invalid Date с чем угодно даёт false, то есть «не пора».
+  // Удаление при этом ПРОДОЛЖАЛОСЬ: партиция без прочитанной границы уходила в DROP
+  // вместе с сырьём, которое ещё не отслужило срок.
+  {
+    const cutoff = new Date("2026-09-07T00:00:00Z");
+    eq(maint.partitionAged("2026-08-31", cutoff), true, "партиция: граница до отсечки — пора удалять");
+    eq(maint.partitionAged("2026-09-07", cutoff), true, "партиция: граница ровно на отсечке — пора");
+    eq(maint.partitionAged("2026-09-14", cutoff), false, "партиция: граница после отсечки — не пора");
+    eq(maint.partitionAged(null, cutoff), false, "партиция: граница не прочитана — не пора (и не удаляем)");
+    eq(maint.partitionAged("не-дата", cutoff), false, "партиция: граница не разобралась — не пора");
+  }
+
   // --- ретеншн аккаунтов посетителей: 12 месяцев без входа (решение владельца 2026-09-03)
   //
   // Таблиц Payload у этой проверки нет: в CI она идёт против отдельной базы. А в базе
@@ -918,6 +959,26 @@ try {
         `SELECT to_regclass('users') = to_regclass('${SH}.users') AS yes`);
       eq(shadowed.yes, true, "теневая схема подменила users");
       await pool.query(MARKET_DDL_DOWN);
+      await pool.query(MARKET_DDL_UP);
+
+      // ⚠️ Готовность ретеншна ошибку базы НЕ глотает — в отличие от обычной готовности
+      // (`relationsReady`). Причина записана в самом модуле: чистка, которая при
+      // недоступности своей схемы не пропускает прогон, а удаляет по неполному условию,
+      // опаснее не работающей. Различие вынесено в общий модуль готовности схем, и
+      // поэтому его надо держать гейтом — иначе «не глотает» останется только комментарием.
+      eq(await retention.accountRetentionReady(pool), true, "ретеншн: схема market на месте — готовы");
+      await pool.query(MARKET_DDL_DOWN);
+      eq(await retention.accountRetentionReady(pool), false, "ретеншн: схемы нет — не готовы");
+      {
+        // А вот настоящая ошибка базы — не «не готовы», а отказ: исключение доходит наружу.
+        let threw = false;
+        try {
+          await retention.accountRetentionReady({
+            query: async () => { throw new Error("база упала"); },
+          });
+        } catch { threw = true; }
+        eq(threw, true, "ретеншн: сбой базы не глотается — прогон не идёт по неполному условию");
+      }
       await pool.query(MARKET_DDL_UP);
 
       const long = new Date(Date.now() - 400 * 86_400_000);  // заведомо больше 12 месяцев

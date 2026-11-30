@@ -11,6 +11,7 @@ import {
   type BadText,
 } from "@/lib/comments";
 import { ORG_KEY, phoneKey } from "@/lib/phone-key";
+import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
 
 // Комментарии под номерами справочника (решение владельца 2026-09-10). Логика —
@@ -42,21 +43,6 @@ const SAID: Record<BadText | "too_many", string> = {
     "проверки. Предложите его формой «Предложить номер».",
   too_many: "С одного устройства — не больше 3 комментариев к карточке и 10 всего за сутки.",
 };
-
-/** Запись — только опубликованная, по тем же правилам, что и для всего мира. */
-async function publishedEntry(entryId: number) {
-  const { getPayload } = await import("payload");
-  const { default: config } = await import("@payload-config");
-  const payload = await getPayload({ config });
-  const found = await payload.find({
-    collection: "entries",
-    where: { id: { equals: entryId } },
-    limit: 1,
-    depth: 0,
-    overrideAccess: false,
-  });
-  return found.docs[0] ?? null;
-}
 
 const intOf = (v: unknown): number =>
   typeof v === "number" && Number.isInteger(v) ? v : NaN;

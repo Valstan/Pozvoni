@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { crowdReady, recordAnswer, recordCall, type Outcome } from "@/lib/crowd-signals";
+import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
 
 // Краудсигналы: { action: "call" | "answer", entryId, installId, outcome?, priceMismatch? }
@@ -38,16 +39,7 @@ export async function POST(request: Request) {
   if (!(await crowdReady())) return bad("Сигналы пока недоступны.", 503);
 
   // Опубликованность проверяется теми же access-правилами, что и для всего мира.
-  const { getPayload } = await import("payload");
-  const { default: config } = await import("@payload-config");
-  const payload = await getPayload({ config });
-  const found = await payload.find({
-    collection: "entries",
-    where: { id: { equals: entryId } },
-    limit: 1,
-    overrideAccess: false,
-  });
-  if (found.docs.length === 0) return bad("Номер не найден.", 404);
+  if (!(await publishedEntry(entryId))) return bad("Номер не найден.", 404);
 
   if (body.action === "call") {
     await recordCall(entryId, installId);

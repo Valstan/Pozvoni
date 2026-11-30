@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { karmaReady, vote, type Vote } from "@/lib/karma";
+import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
 import { ORG_KEY, phoneKey } from "@/lib/phone-key";
 import { phoneKeysOf } from "@/lib/comments";
@@ -51,17 +52,7 @@ export async function POST(request: Request) {
   }
   if (!(await karmaReady())) return bad("Оценки пока недоступны.", 503);
 
-  const { getPayload } = await import("payload");
-  const { default: config } = await import("@payload-config");
-  const payload = await getPayload({ config });
-  const found = await payload.find({
-    collection: "entries",
-    where: { id: { equals: entryId } },
-    limit: 1,
-    depth: 0,
-    overrideAccess: false,
-  });
-  const entry = found.docs[0];
+  const entry = await publishedEntry(entryId);
   if (!entry) return bad("Номер не найден.", 404);
 
   // Ключ номера приходит из тела, а раньше только нормализовался: любую строку с цифрой

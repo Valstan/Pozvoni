@@ -38,8 +38,6 @@ export type SamplerState = {
   lastRecordTMs: number | null;
   /** Курс последнего записанного отрезка, градусы; null пока отрезка нет. */
   lastHeading: number | null;
-  /** Время последнего фикса вообще — для живости и heartbeat. */
-  lastFixTMs: number | null;
   /** Когда скорость упала ниже порога стоянки; null — не стоим. */
   stopSince: number | null;
   /** Когда последний раз записали точку стоянки. */
@@ -81,7 +79,6 @@ export function newSamplerState(): SamplerState {
     last: null,
     lastRecordTMs: null,
     lastHeading: null,
-    lastFixTMs: null,
     stopSince: null,
     lastStopEmit: null,
     segmentPending: true,
@@ -134,8 +131,6 @@ const NO: Decision = { record: false, reason: "none", flags: 0, stopS: 0 };
  */
 export function decide(state: SamplerState, fix: Fix): Decision {
   const poor = fix.accuracyM > POLICY.maxAccuracyM;
-  const sinceFix = state.lastFixTMs === null ? Infinity : fix.tMs - state.lastFixTMs;
-  state.lastFixTMs = fix.tMs;
 
   const commit = (d: Decision): Decision => {
     if (!d.record) return d;
@@ -225,9 +220,9 @@ export function decide(state: SamplerState, fix: Fix): Decision {
     return commit({ record: true, reason: "liveness", flags: 0, stopS: 0 });
   }
 
-  // sinceFix участвует только в диагностике разрывов: если фиксы перестали приходить,
-  // это видно снаружи по heartbeat, а не по этому значению.
-  void sinceFix;
+  // Разрывы фиксов видны снаружи по heartbeat: молчание не записанной точки означает, что
+  // приложение было открыто и было вот здесь. Отдельного счётчика фиксов в состоянии нет —
+  // он ничего не решал и только занимал место.
   return NO;
 }
 

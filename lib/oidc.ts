@@ -17,7 +17,9 @@
 
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { DEFAULT_ISSUER } from "./esa-issuer.mjs";
-import { ROOT_SITE } from "./sites";
+// С расширением: модуль тянет `lib/oidc-flow.ts`, а тот — проверяется гейтом обычным node,
+// и без расширения цепочка не поднимается вне сборщика (то же, что в `lib/request-origin.ts`).
+import { ROOT_SITE } from "./sites.ts";
 
 // Адрес ЕСА лежит в `lib/esa-issuer.mjs`, потому что он нужен ещё и конфигу Next (CSP
 // `form-action`), а тот TypeScript не импортирует. Здесь — привычная точка входа для кода.
