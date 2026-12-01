@@ -477,6 +477,71 @@ try {
         await pool.query(`DELETE FROM market.claim WHERE entry_id = 5`);
       }
 
+      // ⚠️ Решение по заявке принимается ОДИН раз.
+      //
+      // Advisory-замок карточки держит ДВЕ приёмки одной карточки, а решение по самой заявке
+      // он не держит: `rejectClaim` (персонал) и `expireStaleClaims` (регламент) правят строку
+      // заявки напрямую. Заявка читалась ДО транзакции, а пометка в конце шла без условия
+      // `status = 0` — то есть решение заявки переписывалось ВХОДЯЩИМ.
+      //
+      // Чем это оборачивалось: персонал отклонил заявку, а параллельное подтверждение всё
+      // равно выдавало кабинет — владелец записывался, а статус заявки снова становился
+      // «подтверждена». Отказ персонала затирался, и человек узнавал о нём только из того,
+      // что карточка оказалась не его.
+      //
+      // Теперь строка заявки блокируется (`FOR UPDATE`) в той же транзакции, что и запись
+      // владельца, и пометка идёт с тем же условием `status = 0`. Проверка НЕ гонка двух
+      // запросов: она проверяет, что решение, пришедшее СО СТОРОНЫ, вообще не может пройти,
+      // пока идёт подтверждение, — то есть что строка заблокирована.
+      {
+        await market.createClaim(6, 31);
+        const c31 = await claimIdOf(6, 31);
+        let reached = false;
+        let release;
+        const hold = new Promise((r) => { release = r; });
+        const stuck = {
+          find: async () => ({ docs: [{ id: 6, owner: null }] }),
+          // Запись владельца — последний шаг перед пометкой: блокировка строки заявки к этому
+          // моменту уже взята, и именно это проверяется.
+          update: async () => { reached = true; await hold; },
+        };
+        const approving = market.approveClaim(stuck, c31);
+        // Ждём не «немного времени», а самого момента: подтверждение дошло до чтения карточки
+        // и держит блокировку строки заявки.
+        for (let i = 0; i < 200 && !reached; i += 1) await new Promise((r) => setTimeout(r, 20));
+        eq(reached, true, "подтверждение дошло до чтения карточки");
+
+        const other = await pool.connect();
+        let blocked = false;
+        try {
+          await other.query(`SET lock_timeout = '400ms'`);
+          await other.query(
+            `UPDATE market.claim SET status = 2 WHERE id = $1 AND status = 0`, [c31]);
+        } catch (e) {
+          // Код ошибки — надёжнее текста: сообщение PostgreSQL переводится под локаль сервера
+          // (на этой машине оно русское), а код от таймаута блокировки всегда 55P03.
+          blocked = e?.code === "55P03" || /lock timeout|тайм-аута блокировки/i.test(String(e?.message ?? e));
+        } finally {
+          await other.query(`RESET lock_timeout`).catch(() => {});
+          other.release();
+        }
+        eq(blocked, true,
+          "заявку нельзя отклонить, пока идёт подтверждение: решение принимается один раз");
+
+        release();
+        // Ответ подтверждения ловим мягко: на сломанном коде модуль честно кричит, что
+        // решение не записалось, — и это тоже результат проверки, а не падение гейта.
+        let res = null;
+        let crashed = null;
+        try { res = await approving; } catch (e) { crashed = String(e?.message ?? e); }
+        eq(crashed, null, "подтверждение прошло без исключения");
+        eq(res, "ok", "подтверждение прошло");
+        const { rows: [fin] } = await pool.query(
+          `SELECT status FROM market.claim WHERE id = $1`, [c31]);
+        eq(fin.status, 1, "заявка подтверждена — отказ, пришедший следом, отпал");
+        await pool.query(`DELETE FROM market.claim WHERE entry_id = 6`);
+      }
+
       // ⚠️ Заявка на УДАЛЁННУЮ запись справочника. Внешнего ключа на `public.entries` у
       // `market.claim` нет намеренно (сироты подметает регламент), а персонал видит такую
       // заявку в очереди как «#<id>». Раньше `payload.find` отдавал пустой список, проверка
@@ -946,6 +1011,70 @@ try {
 
         // Убираем за собой: дальше идут счётчики по всей очереди, а не по нашей карточке.
         await pool.query(`DELETE FROM market.entry_edit WHERE entry_id = 6`);
+      }
+
+      // ⚠️ Решение по правке принимается ОДИН раз.
+      //
+      // Advisory-замок карточки держит ДВЕ приёмки одной карточки, а решение по самой правке
+      // он не держит: `rejectEntryEdit` (персонал) и `expireStaleEntryEdits` (регламент)
+      // правят строку очереди напрямую. Правка читалась ДО транзакции, а `decide()` в конце
+      // смотрел на `status = 0` уже ПОСЛЕ записи — и его результат никто не проверял.
+      //
+      // Чем это оборачивалось: персонал отклонил правку (или регламент погасил её как
+      // просроченную), а параллельная приёмка всё равно дописывала номер в ОПУБЛИКОВАННУЮ
+      // карточку — и правка при этом оставалась отклонённой, то есть карточка и очередь
+      // говорили разное. Публиковался номер, которого персонал не принимал.
+      //
+      // Теперь строка правки блокируется (`FOR UPDATE`) до того, как что-то записано, и
+      // отклонение, пришедшее со стороны, упирается в блокировку и после нашего COMMIT
+      // отпадает. Проверка — не гонка двух запросов, а проверка блокировки: решение, пришедшее
+      // СО СТОРОНЫ, вообще не может пройти, пока идёт приёмка.
+      {
+        await edits.createEntryEdit(7, "+7 933 000-00-01", null, pool);
+        const { rows: [q7] } = await pool.query(
+          `SELECT id FROM market.entry_edit WHERE entry_id = 7 AND status = 0`);
+        let reached = false;
+        let release;
+        const hold = new Promise((r) => { release = r; });
+        const stuck = {
+          findByID: async () => ({ id: 7, phones: [] }),
+          // Запись номера — последний шаг перед пометкой: блокировка строки правки к этому
+          // моменту уже взята, и именно это проверяется.
+          update: async () => { reached = true; await hold; },
+        };
+        const approving = edits.approveEntryEdit(stuck, q7.id, pool);
+        for (let i = 0; i < 200 && !reached; i += 1) await new Promise((r) => setTimeout(r, 20));
+        eq(reached, true, "приёмка дошла до чтения карточки");
+
+        const other = await pool.connect();
+        let blocked = false;
+        try {
+          await other.query(`SET lock_timeout = '400ms'`);
+          await other.query(
+            `UPDATE market.entry_edit SET status = 2 WHERE id = $1 AND status = 0`, [q7.id]);
+        } catch (e) {
+          // Код ошибки — надёжнее текста: сообщение PostgreSQL переводится под локаль сервера
+          // (на этой машине оно русское), а код от таймаута блокировки всегда 55P03.
+          blocked = e?.code === "55P03" || /lock timeout|тайм-аута блокировки/i.test(String(e?.message ?? e));
+        } finally {
+          await other.query(`RESET lock_timeout`).catch(() => {});
+          other.release();
+        }
+        eq(blocked, true,
+          "правку нельзя отклонить, пока идёт приёмка: решение принимается один раз");
+
+        release();
+        // Ответ приёмки ловим мягко: на сломанном коде модуль честно кричит, что решение
+        // не записалось, — и это тоже результат проверки, а не падение гейта.
+        let res = null;
+        let crashed = null;
+        try { res = await approving; } catch (e) { crashed = String(e?.message ?? e); }
+        eq(crashed, null, "приёмка прошла без исключения");
+        eq(res, "added", "приёмка прошла");
+        const { rows: [fin] } = await pool.query(
+          `SELECT status FROM market.entry_edit WHERE id = $1`, [q7.id]);
+        eq(fin.status, 1, "правка принята — отказ, пришедший следом, отпал");
+        await pool.query(`DELETE FROM market.entry_edit WHERE entry_id = 7`);
       }
 
       const old = new Date(Date.now() - (edits.EDIT_GRACE_DAYS + 1) * 86_400_000);

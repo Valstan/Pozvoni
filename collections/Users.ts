@@ -1,4 +1,5 @@
 import type { CollectionConfig } from "payload";
+import { ERASURE_CONTEXT_KEY } from "../lib/account-retention.ts";
 
 // Пользователи. Две роли:
 //  - `superadmin` — владелец/персонал: админка, модерация, запись поездок этапа A;
@@ -44,7 +45,14 @@ export const Users: CollectionConfig = {
     // не убирает за собой вовсе», и первое честнее.
     afterDelete: [
       async ({ req, id, doc }) => {
-        if (req.context?.erasureBasis) return; // уборка уже на вызывающем
+        // ⚠️ Ключ метки — КАНОНИЧЕСКАЯ константа (`ERASURE_CONTEXT_KEY`, `lib/account-retention.ts`),
+        // а не литерал. Прежде здесь стояло `req.context?.erasureBasis`, то есть имя ключа было
+        // написано в двух видах: константой в модуле и строкой здесь. Правка одного места
+        // ничего не сказала бы второму — и хук перестал бы видеть метку, то есть уборка
+        // выполнилась бы ВТОРОЙ раз: по два ряда в журнале уничтожения на одного человека.
+        // Ровно тот класс, который линза называет «правка в одном месте ничего не скажет
+        // остальным» — и потому проверяется гейтом, а не дисциплиной.
+        if (req.context?.[ERASURE_CONTEXT_KEY]) return; // уборка уже на вызывающем
         try {
           const { accountRetentionReady, recordUserErasure } = await import(
             "../lib/account-retention.ts"
