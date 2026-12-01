@@ -4,7 +4,13 @@ import { useState } from "react";
 import Link from "next/link";
 import { installId } from "@/lib/install-id";
 import { phoneKey } from "@/lib/phone-key";
-import { cleanText } from "@/lib/comment-text";
+import {
+  checkText,
+  cleanText,
+  COMMENT_TEXT_MESSAGES,
+  MAX_LEN,
+  MIN_LEN,
+} from "@/lib/comment-text";
 
 // Комментарии под номерами карточки — решение владельца 2026-09-10: «чтобы люди могли под
 // ними оставить комменты: неправильный номер, трубку не берут, или молодцы — классно катают».
@@ -122,6 +128,22 @@ export default function EntryComments({
 
   async function send(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    // ⚠️ Текст проверяется ТЕМ ЖЕ правилом и той же меркой, что на сервере
+    // (`lib/comment-text.ts`).
+    //
+    // Раньше форма мерила длину атрибутом `minlength`, то есть в кодовых единицах UTF-16,
+    // а сервер — в символах, как база (`char_length`). Пять эмодзи — это десять кодовых
+    // единиц и пять символов: браузер такой текст пропускал, а сервер отвечал «слишком
+    // коротко». Одно и то же правило было записано дважды — и разошлось ровно там, где
+    // человек его проверяет.
+    //
+    // Слова отказа — тоже общие (`COMMENT_TEXT_MESSAGES`): их показывает и сервер, и
+    // форма, и копия этих строк в двух местах разошлась бы при первой правке.
+    const bad = checkText(cleanText(text));
+    if (bad) {
+      setMsg(COMMENT_TEXT_MESSAGES[bad]);
+      return;
+    }
     const website = String(new FormData(e.currentTarget).get("website") ?? "");
     setSending(true);
     setMsg(null);
@@ -246,8 +268,8 @@ export default function EntryComments({
               value={text}
               onChange={(e) => setText(e.target.value)}
               required
-              minLength={10}
-              maxLength={400}
+              minLength={MIN_LEN}
+              maxLength={MAX_LEN}
               rows={3}
               aria-label="Ваш комментарий"
               placeholder="Например: трубку берут сразу, приехали за 10 минут, цена как указана"
