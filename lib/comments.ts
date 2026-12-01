@@ -162,21 +162,51 @@ export async function addComment(
   // человеку словами «за сутки», обнулялся не в полночь, а через сутки после первого
   // комментария. Замер расхождения — docs/sessions/2026-12-01-maintenance-468.md.
   const since = utcDayStart(now);
-  const { rows: [c] } = await pool.query<{ n_all: number; n_here: number }>(
-    `SELECT count(*)::int AS n_all, count(*) FILTER (WHERE entry_id = $2)::int AS n_here
-       FROM market.comment WHERE device_ref = $1 AND at >= $3`,
-    [ref, entryId, since],
-  );
-  if (c.n_here >= PER_DEVICE_PER_ENTRY_DAY || c.n_all >= PER_DEVICE_DAY) {
-    return { ok: false, reason: "too_many" };
-  }
 
-  const { rows: [r] } = await pool.query<{ id: number }>(
-    `INSERT INTO market.comment (entry_id, phone_key, body, device_ref, at)
-     VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-    [entryId, key, body, ref, now],
-  );
-  return { ok: true, id: r.id };
+  // ⚠️ Проверка лимита и вставка — В ОДНОЙ ТРАНЗАКЦИИ, под блокировкой по устройству.
+  //
+  // Раньше это были два отдельных запроса: счёт, потом вставка. Между ними — окно, в
+  // которое лимит ещё не помечен израсходованным, и это окно обходилось ПАРАЛЛЕЛЬНЫМИ
+  // запросами: четыре одновременных запроса с одного устройства видели одно и то же
+  // число и все четыре вставляли. Потолок, обещанный человеку словами «не больше 3
+  // комментариев к карточке и 10 всего за сутки», тем самым не держался — а лимит и есть
+  // единственный барьер без IP (адресов посетителей у приложения нет, см. `lib/rate-limit.ts`),
+  // то есть параллельными запросами он обходился целиком.
+  //
+  // Живой пример, а не абстракция: человек жмёт «Опубликовать» на медленной сети, не
+  // видит ответа и жмёт ещё раз — и в ленте появляется два одинаковых комментария.
+  //
+  // Блокировка — advisory, по псевдониму устройства: ждёт только то устройство, чей
+  // лимит проверяется, а разные устройства не мешают друг другу. Ключ — `hashtextextended`
+  // от hex псевдонима: 64-символьная строка в ключ не годится, а хеш берёт база.
+  // Блокировка держится до конца транзакции, то есть до COMMIT/ROLLBACK — утечки нет.
+  const c = await pool.connect();
+  try {
+    await c.query("BEGIN");
+    await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [ref.toString("hex")]);
+    const { rows: [cnt] } = await c.query<{ n_all: number; n_here: number }>(
+      `SELECT count(*)::int AS n_all, count(*) FILTER (WHERE entry_id = $2)::int AS n_here
+         FROM market.comment WHERE device_ref = $1 AND at >= $3`,
+      [ref, entryId, since],
+    );
+    if (cnt.n_here >= PER_DEVICE_PER_ENTRY_DAY || cnt.n_all >= PER_DEVICE_DAY) {
+      await c.query("ROLLBACK");
+      return { ok: false, reason: "too_many" };
+    }
+
+    const { rows: [r] } = await c.query<{ id: number }>(
+      `INSERT INTO market.comment (entry_id, phone_key, body, device_ref, at)
+       VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [entryId, key, body, ref, now],
+    );
+    await c.query("COMMIT");
+    return { ok: true, id: r.id };
+  } catch (e) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    c.release();
+  }
 }
 
 export type CommentItem = { id: number; phoneKey: string; text: string | null; at: string };

@@ -265,6 +265,25 @@ const PRIMITIVES = [
     // которого в базе нет.
     copies: [["components/EntryComments.tsx", /\.replace\(\/\\s\+\/g/]],
   },
+  {
+    // «Целое» и «целое, которое примет база» — разные вещи: колонки идентификаторов
+    // у нас `integer` (int4), а `Number.isInteger(2147483648)` — истина. Правило одно на
+    // продукт, и свой экземпляр стоял в `lib/ratings.ts` (уже закрыт) и в
+    // `lib/rating-self-vote.ts` (закрыт этой сессией).
+    what: "идентификатор, который примет база",
+    owner: "lib/request-input.ts",
+    def: "export function isDbInt",
+    users: [
+      ["lib/ratings.ts", /from "\.\/request-input\.ts"/],
+      ["lib/rating-self-vote.ts", /from "\.\/request-input\.ts"/],
+      ["lib/published-entry.ts", /from "\.\/request-input\.ts"/],
+      ["lib/track-trips.ts", /from "\.\/request-input\.ts"/],
+    ],
+    // Своя проверка «целое» в модуле, который решает, чья это карточка: «свой экземпляр
+    // правила» — это ровно тот класс, который линза называет «правка в одном месте
+    // ничего не скажет остальным».
+    copies: [["lib/rating-self-vote.ts", /Number\.isInteger/]],
+  },
 ];
 
 for (const p of PRIMITIVES) {
@@ -288,6 +307,53 @@ for (const p of PRIMITIVES) {
     if (re.test(code)) fail(`примитив: ${p.what} — в ${file} своя копия правила`);
     else ok(`примитив: ${p.what} — в ${file} своей копии правила нет`);
   }
+}
+
+// ── 5.1 Линза: функция названа у своего модуля ───────────────────────────────────────
+//
+// Линза — карта проекта, и она обязана быть правдивой не только про ФАЙЛЫ, но и про то,
+// что в них живёт. Гейт выше проверял, что модуль НАЗВАН в карте, — но не проверял, что
+// названная в его строке функция действительно его. Расхождение было и молчало: строка
+// `lib/sites.ts` приписывала ему `publicOrigin()`, а функция живёт в `lib/oidc.ts`
+// (это видно и по `docs/AUTH_ESA.md`, который говорил верно). Читатель карты искал
+// адрес возврата после входа там, где его нет, — а «линза не лжёт» (AGENTS.md,
+// постулат 3) держалось на честности автора, а не на гейте.
+//
+// ⚠️ Форма записи строгая и однозначная: функция названа в строке инвентаря как `имя(` —
+// скобка ВНУТРИ кавычек. Такая запись однозначно означает «эта функция этого модуля».
+// Другие формы (`имя` без скобок, `имя`/`имя2`) — упоминание, а не атрибуция, и гейт их
+// не трогает: иначе он ловил бы «`Origin`/`Host`» в описании правила.
+
+{
+  const BACKTICK = String.fromCharCode(96);
+  const rows = lens.split("\n").filter((ln) => ln.startsWith("|"));
+  let checked = 0;
+  let wrong = 0;
+  for (const row of rows) {
+    const cells = row.split("|").map((c) => c.split(BACKTICK).join("").trim());
+    const file = cells[1] || "";
+    if (!/\.(ts|tsx|mjs)$/.test(file)) continue;
+    if (!existsSync(path.join(ROOT, file))) continue;
+    // Названные в строке функции — только форма `имя(`.
+    const names = [...row.matchAll(new RegExp(`${BACKTICK}([A-Za-z_$][A-Za-z0-9_$]*)\\(`, "g"))]
+      .map((m) => m[1]);
+    if (names.length === 0) continue;
+    const code = read(file);
+    for (const name of new Set(names)) {
+      checked += 1;
+      const exported = new RegExp(
+        `export\\s+(?:async\\s+)?function\\s+${name}\\b` + "|" +
+          `export\\s+(?:const|let|var|class)\\s+${name}\\b` + "|" +
+          `export\\s*\\{[^}]*\\b${name}\\b[^}]*\\}`,
+      ).test(code);
+      if (exported) ok(`линза: ${name}() — в своём модуле ${file}`);
+      else {
+        fail(`линза: в строке ${file} названа функция ${name}(), но такого экспорта в модуле нет`);
+        wrong += 1;
+      }
+    }
+  }
+  if (wrong === 0) ok(`линза: функции названы у своих модулей (проверено ${checked})`);
 }
 
 // ── 6. Ссылки в линзе и реестре ведут в живые файлы ────────────────────────────────────

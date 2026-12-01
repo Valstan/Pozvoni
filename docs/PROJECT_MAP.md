@@ -72,7 +72,8 @@ Host → lib/sites.ts (какое лицо) → app/(app)/page.tsx (главна
 Общие примитивы — по одному экземпляру на правило: календарная дата суток (`utcDay` и
 начало суток `utcDayStart`, `lib/day.ts`), нормализация номера (`phoneKey`,
 `lib/phone-key.ts`), форма множественного числа (`plural`, `lib/plural.ts`), чтение тела
-запроса (`idOf`/`installIdOf`/`textOf`, `lib/request-input.ts`), нормализация текста
+запроса и идентификатор, который примет база (`idOf`/`installIdOf`/`textOf`/`isDbInt`,
+`lib/request-input.ts`), нормализация текста
 комментария (`cleanText`, `lib/comment-text.ts`), адрес возврата после входа
 (`safeNext`/`nextUrl`, `lib/safe-next.ts`), ключ ссылки (`parseVerifier`,
 `lib/track-share.ts`), секрет и его сравнение (`secretHash`/`equalSecret`,
@@ -139,14 +140,14 @@ Host → lib/sites.ts (какое лицо) → app/(app)/page.tsx (главна
 
 | Путь | Что делает | Зона |
 |---|---|---|
-| `lib/sites.ts` | реестр доменов матрёшки, категории, `publicOrigin()` | ядро |
+| `lib/sites.ts` | реестр доменов матрёшки, категории | ядро |
 | `lib/shelves.ts` | полки витрины, выведенные из реестра доменов | витрина |
 | `lib/category-labels.ts` | человеческие подписи категорий (чистый модуль) | справочник |
 | `lib/addresses.ts` | адресный справочник из `data/addresses.json`, поиск по улице | карта |
 | `lib/phone-key.ts` | единственная нормализация номера (`phoneKey`), часовой организации | ядро |
 | `lib/day.ts` | единственная календарная дата суток (`utcDay`) и начало суток (`utcDayStart`) для всех дневных окон | ядро |
 | `lib/plural.ts` | единственное правило русского множественного числа (`plural`, `pluralIndex`) | ядро |
-| `lib/request-input.ts` | правила чтения тела запроса: идентификатор, который примет база, псевдоним устройства, текст от человека (`textOf`) | ядро |
+| `lib/request-input.ts` | правила чтения тела запроса: идентификатор, который примет база (`isDbInt()`), псевдоним устройства, текст от человека (`textOf`) | ядро |
 | `lib/install-id.ts` | 128-битный `install_id` устройства | ядро |
 | `lib/entry-edits.ts` | очередь правок от посетителей персоналу | справочник |
 | `lib/entry-trust.ts` | доверие к карточке: очередь, чёрные списки | справочник |
@@ -179,7 +180,7 @@ Host → lib/sites.ts (какое лицо) → app/(app)/page.tsx (главна
 | `lib/published-entry.ts` | опубликованная карточка по id (одни access-правила для всех) | справочник |
 | `lib/session.ts` | сессия: `currentUser`, `sessionUserId` | вход |
 | `lib/session-cookie.ts` | сессионная кука `__Host-payload-token` | вход |
-| `lib/oidc.ts` | клиент ЕСА (конфиг, токены) | вход |
+| `lib/oidc.ts` | клиент ЕСА (конфиг, токены), публичный origin для редиректов и кук (`publicOrigin()`) | вход |
 | `lib/oidc-session.ts` | сессия ЕСА: `sub` ↔ учётка | вход |
 | `lib/oidc-flow.ts` | маршрут входа и привязки (`login` / `link`) | вход |
 | `lib/esa-link-rule.ts` | кому можно привязать ЕСА: только персонал | вход |
