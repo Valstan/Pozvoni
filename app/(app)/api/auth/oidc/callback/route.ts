@@ -3,6 +3,7 @@ import { exchangeCode, oidcConfig, publicOrigin, randomToken, type Identity } fr
 import { esaLinkAllowed } from "@/lib/esa-link-rule";
 import { FLOW_COOKIE, decodeFlowCookie, flowCookieOptions, parseFlow } from "@/lib/oidc-flow";
 import { issuePayloadSession } from "@/lib/oidc-session";
+import { nextUrl } from "@/lib/safe-next";
 import { SESSION_COOKIE_OPTIONS } from "@/lib/session-cookie";
 import type { User } from "@/payload-types";
 
@@ -129,7 +130,10 @@ export async function GET(request: Request) {
       });
       payload.logger.info(`oidc: пользователь ${user.id} привязал единый вход`);
     }
-    return clear(NextResponse.redirect(new URL(flow.next ?? "/admin", origin), 302));
+    // Адрес возврата собирает `nextUrl` — единственное место, где он строится вообще.
+    // Путь проверен правилом `safeNext` (по форме И по результату), а куку прохода можно
+    // подсунуть: адрес перепроверяется ещё раз, и уйти с нашего домона нельзя.
+    return clear(NextResponse.redirect(nextUrl(origin, flow.next, "/admin"), 302));
   }
 
   if (!linked) {
@@ -162,7 +166,7 @@ export async function GET(request: Request) {
 
   const session = await issuePayloadSession(payload, linked);
   const fallback = linked.role === "superadmin" ? "/admin" : "/";
-  const res = NextResponse.redirect(new URL(flow.next ?? fallback, origin), 302);
+  const res = NextResponse.redirect(nextUrl(origin, flow.next, fallback), 302);
   res.cookies.set(session.cookieName, session.token, {
     ...SESSION_COOKIE_OPTIONS,
     expires: session.expiresAt,

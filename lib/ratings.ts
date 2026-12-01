@@ -19,6 +19,7 @@ import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
 import { deviceRef } from "./crowd-signals.ts";
 import { utcDay } from "./day.ts";
+import { isDbInt } from "./request-input.ts";
 
 export const RATING_WINDOW_DAYS = 365;
 export const MAX_WORKERS = 30;
@@ -28,6 +29,9 @@ export type Worker = { id: number; name: string; active: boolean };
 export async function addWorker(entryId: number, name: string): Promise<Worker | null> {
   const clean = name.replace(/\s+/g, " ").trim().slice(0, 60);
   if (clean.length < 2) return null;
+  // Тот же довод, что и в `removeWorker` ниже: значение, которое база не примет, не
+  // должно до неё доходить.
+  if (!isDbInt(entryId)) return null;
   const pool = trackPool();
   const { rows: [c] } = await pool.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM market.worker WHERE entry_id = $1 AND active`, [entryId],
@@ -49,9 +53,15 @@ export async function addWorker(entryId: number, name: string): Promise<Worker |
  * необработанной, и `/api/cabinet` отвечал бы человеку 500 вместо «работник не найден».
  *
  * Модуль, который пишет в базу, не строит запрос из значения, которое база не примет.
+ *
+ * ⚠️ Проверка — ИМЕННО ТА, что в `lib/request-input.ts` (`isDbInt`), а не «целое число».
+ * Здесь стояло своё `Number.isInteger`, и это был второй экземпляр правила: «целое» и
+ * «целое, которое примет база» — разные вещи, потому что `integer` в PostgreSQL — 32 бита
+ * со знаком, а `Number.isInteger(2147483648)` — истина. Такое значение уронило бы запрос
+ * («целое вне диапазона») и ушло бы наружу пятисоткой. Теперь правило одно.
  */
 export async function removeWorker(entryId: number, workerId: number): Promise<boolean> {
-  if (!Number.isInteger(entryId) || !Number.isInteger(workerId)) return false;
+  if (!isDbInt(entryId) || !isDbInt(workerId)) return false;
   const r = await trackPool().query(
     `UPDATE market.worker SET active = false WHERE id = $1 AND entry_id = $2 AND active`, [workerId, entryId],
   );
@@ -72,6 +82,9 @@ export async function rate(
   entryId: number, workerId: number, installId: string, stars: number, now = new Date(),
 ): Promise<RateResult> {
   if (!Number.isInteger(stars) || stars < 1 || stars > 5) return "bad_stars";
+  // Идентификаторы — те же, что база примет (см. `removeWorker`): ни `entry_id`, ни
+  // `worker_id` не должны ронять запрос разбором параметра.
+  if (!isDbInt(entryId) || !isDbInt(workerId)) return "no_worker";
   const pool = trackPool();
   if (workerId !== 0) {
     const { rows } = await pool.query(`SELECT 1 FROM market.worker WHERE id = $1 AND entry_id = $2 AND active`, [workerId, entryId]);

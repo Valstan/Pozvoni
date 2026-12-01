@@ -33,6 +33,8 @@
  * union там станет шире, чем `EntryCategory`, на чём сборка типов и упадёт. Ассерт
  * времени импорта такого не поймал бы: он видит только этот файл.
  */
+import { textOf } from "./request-input.ts";
+
 export const CATEGORIES = ["taxi", "shop", "master", "brigade", "cargo", "gos", "other"] as const;
 
 export type EntryCategory = (typeof CATEGORIES)[number];
@@ -308,9 +310,16 @@ export function siteCategories(site: Site): EntryCategory[] | null {
  */
 export function resolveScope(
   site: Site,
-  scope: string | null | undefined,
+  scope: string | string[] | null | undefined,
 ): EntryCategory[] | null {
-  const key = scope?.trim().toLowerCase();
+  // ⚠️ Значение из адреса — не то, чем кажется. Повторённый параметр (`?scope=a&scope=b`)
+  // приходит МАССИВОМ: Next собирает одинаковые ключи в список
+  // (`searchParamsToUrlQuery` в `next/dist/shared/lib/router/utils/querystring.js`), а
+  // `scope.trim()` на массиве падает — публичный адрес отдавал 500.
+  //
+  // Разбор — общим правилом `textOf` (`lib/request-input.ts`): не строка — значит мусор,
+  // а мусор в адресе ведёт себя как отсутствие параметра (контракт выше).
+  const key = textOf(scope, 64).toLowerCase();
   if (!key) return siteCategories(site);
   if (key === "all") return null;
 

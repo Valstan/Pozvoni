@@ -23,6 +23,7 @@ import { readTripPoints } from "./track-points.ts";
 import { authorizeTrip, authorizeWrite } from "./track-trips.ts";
 import { judgeShareAccess } from "./track-access.ts";
 import { listMessages, readContactPhone, type ChatMessage } from "./track-chat.ts";
+import { textOf } from "./request-input.ts";
 
 // --- пороги «мёртвой руки» ---------------------------------------------------------
 //
@@ -46,6 +47,21 @@ export function parseLookup(raw: string): Buffer | null {
   if (!/^[A-Za-z0-9_-]{22}$/.test(raw)) return null;
   const b = Buffer.from(raw, "base64url");
   return b.length === 16 ? b : null;
+}
+
+/**
+ * Ключ ссылки из фрагмента адреса: base64url, 20–64 символа, иначе null.
+ *
+ * Единственный экземпляр правила. Оно было написано дважды — в роуте просмотра поездки и
+ * в роуте переписки, — и обе копии обязаны говорить одно и то же: ключ ссылки это секрет,
+ * и «похожий на ключ» для прав доступа и для переписки должно означать одно и то же.
+ * Разойдутся — поездка откроется, а чат в ней нет (или наоборот).
+ *
+ * null — вместо мусора: негодный ключ равносилен отсутствующему, а не «почти верному».
+ */
+export function parseVerifier(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  return /^[A-Za-z0-9_-]{20,64}$/.test(raw) ? raw : null;
 }
 
 export type ShareInfo = {
@@ -72,7 +88,7 @@ export async function createShare(
   if (!(await authorizeWrite(tripId, writeToken))) return { ok: false };
   const lookup = randomBytes(16);
   const verifier = b64(randomBytes(32));
-  const clean = label?.trim().slice(0, 40) || null;
+  const clean = textOf(label, 40) || null;
   const { rows: [r] } = await trackPool().query<{ id: number; created_at: Date }>(
     `INSERT INTO track.share (trip_id, lookup_id, verifier_hash, label)
      VALUES ($1, $2, $3, $4) RETURNING id, created_at`,

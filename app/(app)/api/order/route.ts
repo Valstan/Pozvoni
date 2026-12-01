@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createRequest, marketReady } from "@/lib/market";
 import { limited } from "@/lib/rate-limit";
 import { publishedEntry } from "@/lib/published-entry";
-import { idOf } from "@/lib/request-input";
+import { idOf, textOf } from "@/lib/request-input";
 
 // Вызов из приложения с адресом (спринт 8, п.3): «звонит и сразу свой адрес вводил».
 // Тело: { entryId, address, lat?, lng?, phone, note? }. Входа не требует — клиент бизнеса
@@ -13,18 +13,17 @@ import { idOf } from "@/lib/request-input";
 
 export const dynamic = "force-dynamic";
 const bad = (m: string, status = 400) => NextResponse.json({ error: m }, { status });
-const clamp = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 const num = (v: unknown, min: number, max: number) => (typeof v === "number" && v >= min && v <= max ? v : null);
 
 export async function POST(request: Request) {
   let body: Record<string, unknown>;
   try { body = (await request.json()) as Record<string, unknown>; } catch { return bad("Неверный запрос."); }
-  if (clamp(body.website, 10)) return NextResponse.json({ ok: true }); // honeypot
+  if (textOf(body.website, 10)) return NextResponse.json({ ok: true }); // honeypot
 
   const entryId = idOf(body.entryId);
-  const address = clamp(body.address, 200);
-  const phone = clamp(body.phone, 30);
-  const note = clamp(body.note, 300);
+  const address = textOf(body.address, 200);
+  const phone = textOf(body.phone, 30);
+  const note = textOf(body.note, 300);
   const lat = num(body.lat, 56.4, 56.6);
   const lng = num(body.lng, 50.5, 50.9);
   if (entryId === null) return bad("Нужен entryId.");

@@ -12,6 +12,7 @@ import type { Payload } from "payload";
 import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
 import { phoneKey } from "./phone-key.ts";
+import { textOf } from "./request-input.ts";
 
 /** Сколько правка ждёт персонал, прежде чем погаснуть автоматом. */
 export const EDIT_GRACE_DAYS = 60;
@@ -53,13 +54,13 @@ export async function createEntryEdit(
   note: string | null,
   pool: Pool = trackPool(),
 ): Promise<"created" | "exists" | "bad_phone"> {
-  const clean = raw.trim().slice(0, 30);
+  const clean = textOf(raw, 30);
   if (!acceptablePhone(clean)) return "bad_phone";
   const r = await pool.query(
     `INSERT INTO market.entry_edit (entry_id, kind, value, raw, note)
      VALUES ($1, 0, $2, $3, $4)
      ON CONFLICT (entry_id, kind, value) WHERE status = 0 DO NOTHING`,
-    [entryId, phoneKey(clean), clean, note?.trim().slice(0, 300) || null],
+    [entryId, phoneKey(clean), clean, textOf(note, 300) || null],
   );
   return (r.rowCount ?? 0) > 0 ? "created" : "exists";
 }

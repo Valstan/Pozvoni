@@ -15,10 +15,12 @@ import { Entries } from "../collections/Entries.ts";
 import { limited, rateLimitSize } from "../lib/rate-limit.ts";
 import { isOwnCard } from "../lib/rating-self-vote.ts";
 import { judgeOrigin } from "../lib/request-origin.ts";
-import { SITES } from "../lib/sites.ts";
-import { safeNext } from "../lib/safe-next.ts";
+import { ROOT_SITE, SITES, resolveScope } from "../lib/sites.ts";
+import { safeNext, nextUrl } from "../lib/safe-next.ts";
 import { decodeFlowCookie, flowCookieOptions, parseFlow } from "../lib/oidc-flow.ts";
 import { acceptablePhone } from "../lib/entry-edits.ts";
+import { parseLookup, parseVerifier } from "../lib/track-share.ts";
+import { addWorker, rate, removeWorker } from "../lib/ratings.ts";
 import {
   clearSessionCookies,
   SESSION_COOKIE,
@@ -27,7 +29,7 @@ import {
   SESSION_COOKIE_OPTIONS,
 } from "../lib/session-cookie.ts";
 import { updateOwnCard } from "../lib/market.ts";
-import { idFromText, idOf, installIdOf, isDbInt, DB_INT_MAX, DB_INT_MIN } from "../lib/request-input.ts";
+import { idFromText, idOf, installIdOf, isDbInt, textOf, DB_INT_MAX, DB_INT_MIN } from "../lib/request-input.ts";
 import { publishedEntry } from "../lib/published-entry.ts";
 import { updateMonth } from "../lib/entry-trust.ts";
 
@@ -312,6 +314,12 @@ eq(own.has("/api/[...slug]"), true, "сборка: catch-all Payload на мес
 // с нашим префиксом доверия. Правило живёт в `safeNext`, и до 19.11 его никто не звал:
 // в таблице путей его не было вовсе, а гейт молчал.
 //
+// ⚠️ Проверка — ПО РЕЗУЛЬТАТУ, а не по форме. Разбор адреса (WHATWG URL) ВЫБРАСЫВАЕТ из
+// строки табуляцию и перевод строки, и «/» + TAB + «/» превращается в «//» — то есть в
+// адрес с чужим хостом. Старая проверка смотрела на строку и такой путь выпускала:
+// `?next=%09%2Fevil.example` клался в куку прохода, и после УСПЕШНОГО входа через ЕСА
+// человек уходил с нашего домена на чужой.
+//
 // Что НЕ проверяется: живой браузер. Проверяется решение — какой путь вообще можно
 // вернуть. Правило разрешает любой путь этого хоста, включая `/api/...`: редирект внутри
 // своего сайта дырой не является.
@@ -328,6 +336,49 @@ eq(safeNext(""), undefined, "путь возврата: пусто — не пу
 eq(safeNext(null), undefined, "путь возврата: нет параметра — не путь");
 eq(safeNext("/" + "a".repeat(512)), undefined, "путь возврата: длиннее 512 символов отвергнут");
 eq(safeNext("/" + "a".repeat(511)), "/" + "a".repeat(511), "путь возврата: ровно 512 символов принимается");
+
+// ⚠️ Управляющий символ внутри пути. Табуляция, перевод строки и возврат каретки
+// выбрасываются разбором адрера, и «/\t/чужой.домен» становится адресом с чужим хостом.
+// На СТАРОЙ реализации здесь возвращался сам путь — гейт это и ловил.
+for (const [name, raw] of [
+  ["табуляция", "/\t/чужой.домен"],
+  ["перевод строки", "/\n/чужой.домен"],
+  ["возврат каретки", "/\r/чужой.домен"],
+  ["табуляция в конце", "/кабинет\t"],
+  ["вертикальная табуляция", "/\v/чужой.домен"],
+  ["форма подачи", "/\f/чужой.домен"],
+]) {
+  eq(safeNext(raw), undefined, `путь возврата: ${name} — не путь`);
+}
+
+// ⚠️ ГЛАВНОЕ: проверяется не «как выглядит строка», а куда ведёт адрес из неё. Ссылка
+// вида `/api/auth/oidc/start?next=%09%2Fevil.example` — это ровно тот случай: человек
+// проходит вход через ЕСА на нашем домене, а уходит на чужой.
+{
+  const live = SITES.filter((s) => s.live);
+  const origin = `https://${live[0].host}`;
+  for (const raw of [
+    "/\t/evil.example",
+    "/\n/evil.example",
+    "/\r/evil.example",
+    "/\t\t/evil.example",
+    "//evil.example",
+    "/\\evil.example",
+    "https://evil.example",
+  ]) {
+    const resolved = new URL(safeNext(raw) ?? "/", origin);
+    eq(resolved.origin, origin, `путь возврата: адрес из «${JSON.stringify(raw)}» остаётся на нашем домене`);
+    const built = nextUrl(origin, raw, "/");
+    eq(built.origin, origin, `путь возврата: nextUrl из «${JSON.stringify(raw)}» остаётся на нашем домене`);
+    eq(built.href, `${origin}/`, `путь возврата: nextUrl из «${JSON.stringify(raw)}» ведёт на корень`);
+  }
+  // Обычные пути ведут туда же, куда вели раньше: поведение не изменилось.
+  eq(nextUrl(origin, "/kabinet", "/").href, `${origin}/kabinet`, "путь возврата: свой путь — как было");
+  eq(nextUrl(origin, "/nomera?cat=gos", "/").href, `${origin}/nomera?cat=gos`, "путь возврата: путь с запросом — как было");
+  eq(nextUrl(origin, undefined, "/admin").href, `${origin}/admin`, "путь возврата: нет пути — запасной");
+  eq(nextUrl(origin, null, "/").href, `${origin}/`, "путь возврата: нет пути — корень");
+  eq(nextUrl(origin, "", "/").href, `${origin}/`, "путь возврата: пустой путь — корень");
+}
 
 // Кука прохода входа несёт `state`, `nonce`, PKCE-верификатор и путь возврата — она секрет
 // по содержанию. Атрибуты задаются в `lib/oidc-flow.ts` (`flowCookieOptions`); раньше они
@@ -576,6 +627,142 @@ eq(await publishedEntry(DB_INT_MAX + 1), null,
   }
   eq(updateMonth(null), null, "месяц: нет даты — нет бейджа");
   eq(updateMonth("не дата"), null, "месяц: мусор на входе — нет бейджа");
+}
+
+// ── 17. Ключ ссылки — один экземпляр правила ───────────────────────────────────────────
+//
+// Ключ ссылки (`verifier`) разбирается в двух местах: при просмотре поездки и при
+// переписке в ней. Правило было написано дважды — регуляркой в каждом роуте, — и это
+// была буквально одна и та же величина, выраженная двумя способами: правка одной копии
+// ничего не сказала бы другой, а разойтись им нельзя (поездка откроется, а чат в ней —
+// нет). Теперь правило одно — `parseVerifier` в `lib/track-share.ts`.
+//
+// Проверяется не только результат, но и РАВЕНСТВО старому правилу: дубль, который ведёт
+// себя иначе, — это не дубль, а новое правило.
+
+{
+  const oldRule = (v) => (typeof v === "string" && /^[A-Za-z0-9_-]{20,64}$/.test(v) ? v : null);
+  for (const raw of [
+    "a".repeat(20),
+    "a".repeat(43),
+    "a".repeat(64),
+    "a".repeat(19),
+    "a".repeat(65),
+    "a".repeat(20) + "!",
+    "a".repeat(19) + " ",
+    "",
+    "не-base64url!",
+    null,
+    undefined,
+    12345,
+    { verifier: "a".repeat(20) },
+  ]) {
+    eq(parseVerifier(raw), oldRule(raw), `ключ ссылки: «${String(raw).slice(0, 24)}» — как было`);
+  }
+  eq(parseVerifier("a".repeat(20)), "a".repeat(20), "ключ ссылки: ровно 20 символов принимается");
+  eq(parseVerifier("a".repeat(64)), "a".repeat(64), "ключ ссылки: ровно 64 символа принимается");
+  eq(parseVerifier("a".repeat(19)), null, "ключ ссылки: короче 20 символов — null");
+  eq(parseVerifier("a".repeat(65)), null, "ключ ссылки: длиннее 64 символов — null");
+  eq(parseVerifier(null), null, "ключ ссылки: нет значения — null");
+
+  // Соседнее правило — разбор lookup из пути — живёт рядом и потому проверяется тут же.
+  eq(parseLookup("A".repeat(22))?.length, 16, "lookup: 16 байт base64url принимаются");
+  eq(parseLookup("A".repeat(21)), null, "lookup: не 22 символа — null");
+  eq(parseLookup("A".repeat(23)), null, "lookup: 23 символа — null");
+  eq(parseLookup("!".repeat(22)), null, "lookup: не base64url — null");
+}
+
+// ── 18. Текст от человека — одна обрезка ───────────────────────────────────────────────
+//
+// Правило «края обрезаны, длина ограничена» было написано в четырёх местах: роут вызова,
+// роут предложения, правка карточки владельцем, очередь правок справочника. Это была одна
+// и та же величина, выраженная четырьмя способами, и правка одной копии ничего не сказала
+// бы остальным. Теперь правило одно — `textOf` в `lib/request-input.ts`.
+//
+// Проверяется и результат, и РАВЕНСТВО старому правилу: дубль, который ведёт себя иначе, —
+// не дубль, а новое правило, а менять поведение здесь нельзя.
+
+{
+  const oldRule = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+  for (const [raw, max] of [
+    ["  привет  ", 10],
+    ["абвгдёж", 3],
+    ["", 10],
+    ["   ", 10],
+    ["нормальный текст", 100],
+    [null, 10],
+    [undefined, 10],
+    [42, 10],
+    [{}, 10],
+  ]) {
+    eq(textOf(raw, max), oldRule(raw, max), `текст: «${String(raw).slice(0, 16)}» — как было`);
+  }
+  eq(textOf("  привет  ", 10), "привет", "текст: края обрезаны");
+  eq(textOf("абвгдёж", 3), "абв", "текст: длина ограничена");
+  eq(textOf("абвгдёж", 0), "", "текст: нулевой потолок — пусто");
+  eq(textOf(123, 10), "", "текст: не строка — пусто");
+  eq(textOf(null, 10), "", "текст: null — пусто");
+}
+
+// ── 19. Модуль, который пишет в базу, не строит запрос из значения, которое база не примет ──
+//
+// `lib/ratings.ts` проверял идентификатор по-своему — `Number.isInteger`, — а колонки
+// `entry_id`/`worker_id` в PostgreSQL — `integer`, то есть 32 бита со знаком.
+// `Number.isInteger(2147483648)` — истина, а база такое значение не примет: запрос упал бы
+// с «целое вне диапазона», и исключение ушло бы наружу пятисоткой. Роуты это значение уже
+// не пускали, но модуль — правило от роута не зависит: то же самое уже сделано для
+// `publishedEntry` и приёма точек.
+//
+// Проверка зовёт настоящие функции модуля. Значения вне int4 обязаны отсекаться ДО похода
+// в базу — иначе гейту понадобилась бы база, а проверка без базы ничего не доказывала бы.
+
+eq(await removeWorker(1, DB_INT_MAX + 1), false,
+  "работник: id вне int4 — «работника нет», а не падение запроса");
+eq(await removeWorker(DB_INT_MAX + 1, 1), false,
+  "работник: id карточки вне int4 — «работника нет», а не падение запроса");
+eq(await removeWorker(1, 1.5), false, "работник: дробный id — «работника нет»");
+eq(await removeWorker(1, NaN), false, "работник: NaN — «работника нет»");
+eq(await addWorker(DB_INT_MAX + 1, "Иван"), null,
+  "работник: id карточки вне int4 — работник не заведён");
+eq(await rate(DB_INT_MAX + 1, 0, "x".repeat(16), 5), "no_worker",
+  "звёзды: id карточки вне int4 — голос не принят");
+eq(await rate(1, DB_INT_MAX + 1, "x".repeat(16), 5), "no_worker",
+  "звёзды: id работника вне int4 — голос не принят");
+
+// ── 20. Параметр из адреса, повторённый дважды, — массив, а не строка ────────────────────
+//
+// Next собирает одинаковые ключи адреса в список: `?q=a&q=b` приходит на страницу
+// МАССИВОМ — `searchParamsToUrlQuery` в `next/dist/shared/lib/router/utils/querystring.js`
+// (тот же Next, что в `node_modules`: версия 16.4.6). Страница, читавшая такой параметр
+// строкой, падала: `params.q.trim()` на массиве бросает, и публичный адрес отдавал 500.
+//
+// Проверяется и правило разбора текста (`textOf`), и разбор полки (`resolveScope`):
+// мусор в адресе ведёт себя как отсутствие параметра — контракт самого `resolveScope`, —
+// а не роняет страницу.
+
+{
+  const taxi = SITES.find((s) => s.id === "taxi");
+  // Массив сравниваем по содержимому: `===` у массивов сравнивает ссылку, а не значения.
+  const cats = (v) => (v === null ? "все" : v.join(","));
+  if (!taxi) {
+    fail("полка: в реестре нет такси-домена — проверять нечего");
+  } else {
+    eq(cats(resolveScope(ROOT_SITE, "taxi")), "taxi", "полка: своя категория — как было");
+    eq(cats(resolveScope(ROOT_SITE, " TAXI ")), "taxi", "полка: края и регистр — как было");
+    eq(cats(resolveScope(ROOT_SITE, "all")), "все", "полка: «всё» — всё, как было");
+    eq(cats(resolveScope(ROOT_SITE, undefined)), "все", "полка: нет параметра — всё, как было");
+    eq(cats(resolveScope(ROOT_SITE, "мусор")), "все", "полка: мусор — как отсутствие, как было");
+    // ⚠️ А вот это — тот самый край: повторённый параметр приходит массивом.
+    eq(cats(resolveScope(ROOT_SITE, ["taxi"])), "все",
+      "полка: параметр-массив — как отсутствие, а не падение");
+    eq(cats(resolveScope(ROOT_SITE, ["taxi", "shop"])), "все",
+      "полка: параметр-массив — как отсутствие, а не падение");
+    eq(cats(resolveScope(taxi, "master")), "master", "полка: чужая категория — как было");
+    eq(cats(resolveScope(taxi, ["master"])), "taxi",
+      "полка: параметр-массив — как отсутствие (своя полка), а не падение");
+  }
+  // Правило разбора — общее (`textOf`), и массив оно трактует как «не строка».
+  eq(textOf(["a", "b"], 80), "", "текст: массив — не строка, а пусто");
 }
 
 if (failed > 0) {
