@@ -825,6 +825,23 @@ try {
           const r = await cm.addComment(4242, "", text, P, pool);
           if (r.ok) made.push(r.id);
         }
+
+        // ⚠️ Гонка воспроизводится, только если окно между проверкой лимита и вставкой
+        // достаточно широко. На живой базе оно узкое (около миллисекунды), и гонка может
+        // не проявиться — а проверка, которая иногда проходит на сломанном коде, хуже
+        // отсутствующей. Триггер задерживает вставку: окно становится широким, и проверка
+        // перестаёт зависеть от того, как быстро ответит база.
+        //
+        // Триггер снимается сразу же: дальше идут проверки, считающие строки.
+        await pool.query(
+          `CREATE OR REPLACE FUNCTION market.slow_insert_probe() RETURNS trigger AS $$
+             BEGIN PERFORM pg_sleep(0.25); RETURN NEW; END; $$ LANGUAGE plpgsql`,
+        );
+        await pool.query(
+          `CREATE TRIGGER slow_insert_probe_trg BEFORE INSERT ON market.comment
+             FOR EACH ROW EXECUTE FUNCTION market.slow_insert_probe()`,
+        );
+
         // Четыре одновременных запроса: потолок — один, а не четыре.
         const burst = await Promise.all([
           cm.addComment(4242, "", "гонка: первый одновременный запрос", P, pool),
@@ -839,6 +856,9 @@ try {
           `SELECT count(*)::int AS n FROM market.comment WHERE entry_id = 4242`,
         );
         eq(n.n, 3, "в базе лежит ровно столько комментариев, сколько потолок разрешил");
+
+        await pool.query(`DROP TRIGGER slow_insert_probe_trg ON market.comment`);
+        await pool.query(`DROP FUNCTION market.slow_insert_probe()`);
         // Свои строки убираем: дальше идут проверки сроков, считающие видимые комментарии.
         await pool.query(`DELETE FROM market.comment WHERE id = ANY($1::int[])`, [made]);
       }
