@@ -428,6 +428,55 @@ try {
         eq((await market.myClaims(13)).get(4), 3, "заявка погашена автоматом (3), а не отказом персонала (2)");
       }
 
+      // --- отметки о вызовах: «видел» и «выполнен» (спринт 8)
+      //
+      // ⚠️ Закрывает дыру, о которой писало письмо Мозгу от 2026-09-30: «сквозная проверка
+      // `check:track` не вызывает ни `updateOwnCard`, ни `markRequest`, ни `approveClaim` —
+      // то есть ключевые утверждения о правах в срезе «рынок» не имели автоматических
+      // доказательств». `approveClaim` проверяется выше; здесь — отметки владельца.
+      //
+      // Что именно ловится. Отметка «видел» собирала `UPDATE market.request SET seen_at = …,
+      // seen_at = …` — одна и та же колонка дважды. PostgreSQL на такое отвечает отказом
+      // «multiple assignments to same column», то есть кнопка «видел» в кабинете владельца
+      // роняла запрос, а клиент молчал: `if (r.ok)` отбрасывал не-OK, и вызов навсегда
+      // оставался «новым». Проверка зовёт настоящий `markRequest` — то есть та же строка,
+      // которую зовёт роут, а не «правильный» SQL рядом.
+      {
+        const ownerPayload = { find: async () => ({ docs: [{ id: 1, owner: 7 }] }) };
+        const markId = await market.createRequest({
+          entryId: 1, customerUserId: null, address: "ул. Прибрежная, 7",
+          lat: null, lng: null, phone: "+79120000000", note: "",
+        });
+        const readMark = async () =>
+          (await pool.query(`SELECT seen_at, done_at FROM market.request WHERE id = $1`, [markId]))
+            .rows[0];
+
+        eq(await market.markRequest(ownerPayload, 7, markId, "seen"), true, "вызов помечен просмотренным");
+        eq((await readMark()).seen_at !== null, true, "отметка «видел» стоит в базе");
+        // Повторная отметка не должна двигать время: «видел» — это факт, а не счётчик.
+        const firstSeen = (await readMark()).seen_at;
+        await market.markRequest(ownerPayload, 7, markId, "seen");
+        eq(String((await readMark()).seen_at), String(firstSeen), "повторная отметка «видел» не двигает время");
+
+        eq(await market.markRequest(ownerPayload, 7, markId, "done"), true, "вызов помечен выполненным");
+        const afterDone = await readMark();
+        eq(afterDone.done_at !== null, true, "отметка «выполнен» стоит в базе");
+        eq(afterDone.seen_at !== null, true, "«выполнен» означает и «видел»");
+
+        // Чужой вызов — не отмечается: право на карточку сверяется с владельцем.
+        const otherId = await market.createRequest({
+          entryId: 2, customerUserId: null, address: "ул. Ленина, 1",
+          lat: null, lng: null, phone: "+79120000001", note: "",
+        });
+        eq(await market.markRequest(ownerPayload, 7, otherId, "seen"), false, "вызов чужой карточки не отмечается");
+        eq((await pool.query(`SELECT seen_at FROM market.request WHERE id = $1`, [otherId])).rows[0].seen_at,
+          null, "чужой вызов остался неотмеченным");
+
+        // Идентификатор, который база не примет, — не «вызов не найден», а отказ без запроса.
+        eq(await market.markRequest(ownerPayload, 7, 2_147_483_648, "seen"), false,
+          "идентификатор вне int4 — отказ, а не падение базы");
+      }
+
       // --- спринт 9: звёзды — один голос на устройство в день, формула владельца
       const { RATINGS_DDL_UP } = await import("../lib/market-ddl.ts");
       await pool.query(RATINGS_DDL_UP);
@@ -456,6 +505,66 @@ try {
       eq(await ratings.removeWorker(1, NaN), false, "нецелый id работника — отказ, а не падение базы");
       eq(await ratings.removeWorker(1, 1.5), false, "дробный id работника — тоже отказ");
       eq(await ratings.removeWorker(NaN, w1.id), false, "нецелая id карточки — тоже отказ");
+
+      // ⚠️ Потолок работников не обходится гонкой. Счёт активных работников и вставка
+      // шли ДВУМЯ запросами без блокировки, то есть между ними было окно, в котором
+      // потолок ещё не помечен израсходованным. Кнопка «Добавить работника» в кабинете
+      // не защищена от двойного клика, поэтому параллельные запросы — не умозрительный
+      // сценарий, а достижимый: все видели одно и то же число и все вставляли, то есть
+      // карточка получала больше работников, чем потолок обещал.
+      //
+      // ⚠️ Проверка сделана ДЕТЕРМИНИРОВАННОЙ, а не «запустим четыре параллельно и посмотрим».
+      // Окно между счётом и вставкой — доли миллисекунды, и на живой базе оно чаще всего не
+      // открывается: такой тест был бы зелёным и без замка, то есть не проверял бы ничего
+      // (правило проекта: проверка, которая не может провалиться, хуже отсутствующей — но и
+      // проверка, которая не может ПРОВАЛИТЬСЯ, тоже не проверка).
+      //
+      // Поэтому здесь берётся тот самый замок карточки (`workerLockKey`) и держится на
+      // отдельном соединении: пока он взят, добавление обязано ЖДАТЬ. Это и есть
+      // утверждение «счёт и вставка идут под одним замком» — и оно проверяется точно.
+      {
+        const cap = ratings.MAX_WORKERS;
+        await pool.query(`DELETE FROM market.worker WHERE entry_id = $1`, [3]);
+        for (let i = 0; i < cap - 1; i += 1) await ratings.addWorker(3, `Работник ${i}`);
+        const filled = await pool.query(
+          `SELECT count(*)::int AS n FROM market.worker WHERE entry_id = $1 AND active`, [3]);
+        eq(filled.rows[0].n, cap - 1, "карточка доведена до предпоследнего места потолка");
+
+        // Замок карточки взят на отдельном соединении — как его держал бы другой процесс.
+        const holder = await pool.connect();
+        let released = false;
+        try {
+          await holder.query("BEGIN");
+          await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            [ratings.workerLockKey(3)]);
+          let finished = false;
+          const pending = ratings.addWorker(3, "Под замком").then(() => { finished = true; });
+          await new Promise((r) => setTimeout(r, 300));
+          eq(finished, false, "добавление работника ждёт замок карточки, а не идёт мимо него");
+          // Пока карточка занята, лишний работник не добавляется.
+          eq((await pool.query(
+            `SELECT count(*)::int AS n FROM market.worker WHERE entry_id = $1 AND active`, [3])).rows[0].n,
+            cap - 1, "пока карточка занята, работников не добавили");
+          await holder.query("ROLLBACK");
+          released = true;
+          holder.release();
+          await pending;
+          eq(finished, true, "после освобождения замка работник заведён");
+        } finally {
+          if (!released) {
+            await holder.query("ROLLBACK").catch(() => {});
+            holder.release();
+          }
+        }
+
+        // И поведение на пределе: потолок достигнут — следующий отказ.
+        const atCap = await pool.query(
+          `SELECT count(*)::int AS n FROM market.worker WHERE entry_id = $1 AND active`, [3]);
+        eq(atCap.rows[0].n, cap, "потолок работников не превышен");
+        eq(await ratings.addWorker(3, "Сверх потолка"), null, "сверх потолка — отказ");
+        await pool.query(`DELETE FROM market.worker WHERE entry_id = $1`, [3]);
+      }
+
       const rs2 = await ratings.ratingStats([1], d, pool);
       eq(rs2.get(1)?.workers.length, 0, "убранный работник со страницы ушёл");
       eq(rs2.get(1)?.count, 3, "его голоса остались в общем рейтинге");
@@ -1185,6 +1294,31 @@ try {
     eq(maint.partitionAged("2026-09-14", cutoff), false, "партиция: граница после отсечки — не пора");
     eq(maint.partitionAged(null, cutoff), false, "партиция: граница не прочитана — не пора (и не удаляем)");
     eq(maint.partitionAged("не-дата", cutoff), false, "партиция: граница не разобралась — не пора");
+  }
+
+  // --- граница партиции: ОДИН экземпляр правила на оба потребителя
+  //
+  // ⚠️ Верхняя граница партиции читалась регуляркой из `pg_get_expr` ДВАЖДЫ в одном файле:
+  // в «сколько суток осталось» (`partitionRunwayDays`) и в «удалять ли партицию по сроку»
+  // (`dropAgedPartitions`). Копия в одном файле ничем не отличается от копии в двух, а правка
+  // одной ничего не сказала бы другой: при смене PostgreSQL написание границы в
+  // `pg_get_expr` может измениться, и одна копия продолжит читать NULL — то есть молча
+  // решит, что «срок не вычислился». Теперь каталог и выражение написаны один раз
+  // (`partitionBounds`), и оба потребителя берут один и тот же список.
+  //
+  // Проверка: запас партиций вперёд обязан совпадать с самой дальней границей из каталога.
+  // Если правило снова разъедется, числа разойдутся.
+  {
+    const bounds = await maint.partitionBounds(pool);
+    eq(bounds.length > 0, true, "каталог партиций прочитан");
+    const uppers = bounds.map((b) => b.upper).filter((u) => !!u).sort();
+    const last = uppers.at(-1);
+    const expected = last
+      ? Math.floor((new Date(last + "T00:00:00Z").getTime() - startedAt.getTime()) / 86400000)
+      : 0;
+    eq(await maint.partitionRunwayDays(pool, startedAt), expected,
+      "запас партиций и каталог границ — одно и то же правило");
+    eq(bounds.every((b) => b.name.startsWith("point_")), true, "в каталоге только партиции точек");
   }
 
   // --- ретеншн аккаунтов посетителей: 12 месяцев без входа (решение владельца 2026-09-03)
