@@ -16,17 +16,16 @@ import { trackPool } from "./track-db.ts";
 import { openMessage, openTripField, sealMessage, sealTripField, unwrapTripKey } from "./track-crypto.ts";
 import { authorizeWrite } from "./track-trips.ts";
 import { checkShareAccess } from "./track-access.ts";
-import { MAX_TEXT } from "./track-limits.ts";
+import { chatTextProblem } from "./track-limits.ts";
 
-/**
- * Длина сообщения в переписке, символов.
- *
- * ⚠️ Предел живёт в `lib/track-limits.ts` — одном чистом месте, откуда его берут и
- * сервер, и клиент (поле ввода в чате). Здесь он переэкспортируется: публичный контракт
- * модуля прежний, а число — одно.
- */
-export { MAX_TEXT };
-
+// Предел длины сообщения и правило его приёмки живут в `lib/track-limits.ts` — одном чистом
+// месте, откуда их берут и сервер, и клиент (поле ввода в чате).
+//
+// ⚠️ Здесь предел больше НЕ переэкспортируется. Пока экспорт был, его читали два роута, и
+// число зналось по двум адресам — а значит, правка предела могла разъехаться с правилом
+// приёмки, которое тоже живёт рядом. Теперь и число, и правило берутся из одного модуля, а
+// экспорт без единого читателя — мёртвый код, который читается как часть контракта (тот же
+// довод, что у `detachUserReferences` в `lib/account-retention.ts`).
 export const MAX_PER_TRIP = 300;
 
 export type Author = "passenger" | "contact";
@@ -85,10 +84,16 @@ async function insertMessage(
   shareId: number | null,
   text: string,
   now = new Date(),
-): Promise<{ ok: true; seq: number } | { ok: false; reason: "not_found" | "closed" | "too_long" | "too_many" }> {
+): Promise<{ ok: true; seq: number } | { ok: false; reason: "not_found" | "closed" | "too_short" | "too_long" | "too_many" }> {
+  // ⚠️ Приёмка текста — общим правилом (`chatTextProblem`, `lib/track-limits.ts`), а не своей
+  // копией: правило было написано в трёх местах и в двух видах (сырой текст и нормализованный),
+  // и модуль путал «сообщения нет» с «слишком длинное» — то есть на вопрос человека отвечал
+  // неправдой. Причина теперь честная, и она одна на обоих путях — от пассажира и от контакта.
+  const problem = chatTextProblem(text);
+  if (problem) return { ok: false, reason: problem === "empty" ? "too_short" : "too_long" };
+  // А в базу кладётся НОРМАЛИЗОВАННЫЙ текст: пробелы схлопнуты, края обрезаны. Это форма
+  // хранения, а не приёмка, — правило приёмки выше.
   const clean = text.replace(/\s+/g, " ").trim();
-  if (!clean) return { ok: false, reason: "too_long" };
-  if (clean.length > MAX_TEXT) return { ok: false, reason: "too_long" };
 
   const pool = trackPool();
   const c = await pool.connect();

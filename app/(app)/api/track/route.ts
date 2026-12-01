@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { checkRecordingGate } from "@/lib/track-gate";
-import { finishTrip, ingestPoints, MAX_BATCH, startTrip } from "@/lib/track-trips";
+import { finishTrip, ingestPoints, startTrip } from "@/lib/track-trips";
 import { allOk, createShare, listShares, revokeShare, setLive } from "@/lib/track-share";
-import { passengerMessages, passengerSend, setContactPhone, MAX_TEXT } from "@/lib/track-chat";
+import { passengerMessages, passengerSend, setContactPhone } from "@/lib/track-chat";
+import { chatTextProblem, MAX_BATCH, MAX_TEXT } from "@/lib/track-limits";
 import { idOf, installIdOf } from "@/lib/request-input";
 import type { TrackPoint } from "@/lib/track-crypto";
 
@@ -154,12 +155,18 @@ export async function POST(request: Request) {
   // Чат (спринт 6): пассажир пишет и читает с экрана записи.
   if (action === "chat") {
     const text = typeof body.text === "string" ? body.text : "";
-    if (!text.trim() || text.length > MAX_TEXT) return bad(`Текст от 1 до ${MAX_TEXT} символов.`);
+    // Приёмка текста — общим правилом (`lib/track-limits.ts`), тем же, что спрашивает и
+    // модуль переписки: правило было написано здесь и там отдельно, а правка предела
+    // разъезжалась бы молча.
+    if (chatTextProblem(text)) return bad(`Текст от 1 до ${MAX_TEXT} символов.`);
     const r = await passengerSend(tripId, writeToken, text);
     if (!r.ok) {
-      return r.reason === "closed" ? bad("Переписка закрыта.", 409)
-        : r.reason === "too_many" ? bad("Слишком много сообщений.", 429)
-        : bad("Поездка не найдена.", 404);
+      if (r.reason === "closed") return bad("Переписка закрыта.", 409);
+      if (r.reason === "too_many") return bad("Слишком много сообщений.", 429);
+      if (r.reason === "too_long" || r.reason === "too_short") {
+        return bad(`Текст от 1 до ${MAX_TEXT} символов.`);
+      }
+      return bad("Поездка не найдена.", 404);
     }
     return NextResponse.json({ ok: true, seq: r.seq });
   }
