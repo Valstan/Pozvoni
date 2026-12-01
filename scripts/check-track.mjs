@@ -55,6 +55,30 @@ const ok = (m) => console.log(`✓ ${m}`);
 const fail = (m) => { console.error(`✗ ${m}`); failed++; };
 const eq = (a, b, m) => (a === b ? ok(`${m}: ${a}`) : fail(`${m}: получено ${a}, ожидалось ${b}`));
 
+/**
+ * Барьер для гонок: оба читателя должны дойти до чтения прежде, чем кто-то продолжит.
+ *
+ * ⚠️ Зачем он, а не просто задержка. Задержка в заглушке НЕ гарантирует нужного
+ * переплетения: два запроса, проснувшись одновременно, могут в порядке микрозадач
+ * разойтись так, что первый успеет записать своё ДО того, как второй прочитает, — и гонка
+ * не проявится даже на сломанном коде. Барьер ждёт ОБОих: читатель не продолжает, пока
+ * не пришёл второй.
+ *
+ * Таймаут — страховка, а не украшение: под advisory-замком (новое поведение) второй
+ * читатель не дойдёт до чтения вовсе, потому что первый ещё держит замок. Ждать его
+ * вечно нельзя — иначе проверка встанет вместо того, чтобы кого-то поймать.
+ */
+function makeBarrier(waiters) {
+  let arrived = 0;
+  let open = null;
+  const gate = new Promise((res) => { open = res; });
+  return async () => {
+    arrived += 1;
+    if (arrived >= waiters) open();
+    await Promise.race([gate, new Promise((res) => setTimeout(res, 300))]);
+  };
+}
+
 // Схема `track` поднимается в рабочей базе разработчика и сносится в конце: роль проекта
 // намеренно не имеет права CREATEDB (npm run db:setup отзывает лишнее), и заводить ради
 // проверки отдельную базу было бы либо расширением прав, либо ручным шагом.
@@ -412,6 +436,47 @@ try {
         eq(await market.approveClaim(fakePayload(null), 999_999), "no_claim", "несуществующей заявки нет");
       }
 
+      // ⚠️ Гонка за владельца карточки.
+      //
+      // Два персонала подтверждают две заявки на одну карточку. Прежде проверка «у
+      // карточки уже есть владелец» и запись владельца были разными шагами, и оба
+      // подтверждения видели одно и то же пустое место — второй перетирал первого, а
+      // вместе с владельцем уезжал кабинет (работники и право их заводить). Текст в
+      // `lib/market.ts` обещает ровно обратное: «конфликт решается отказом, а не тихим
+      // переносом кабинета».
+      //
+      // Теперь проверка и запись идут под advisory-замком карточки, а владелец
+      // перечитывается под ним. Окно widens барьером: оба подтверждения обязаны дойти до
+      // чтения прежде, чем кто-то продолжит, — иначе гонка не проявилась бы даже на
+      // сломанном коде.
+      {
+        const card = { owner: null };
+        const wait = makeBarrier(2);
+        const slowPayload = () => ({
+          find: async () => {
+            await wait();
+            return { docs: [{ id: 5, owner: card.owner }] };
+          },
+          update: async ({ data }) => { card.owner = data.owner; },
+        });
+        await market.createClaim(5, 21);
+        await market.createClaim(5, 22);
+        const c21 = await claimIdOf(5, 21);
+        const c22 = await claimIdOf(5, 22);
+        const res = await Promise.all([
+          market.approveClaim(slowPayload(), c21),
+          market.approveClaim(slowPayload(), c22),
+        ]);
+        eq(res.filter((r) => r === "ok").length, 1, "гонка: ровно одно подтверждение прошло");
+        eq(res.filter((r) => r === "taken").length, 1,
+          "гонка: второе отказало — кабинет не переносится молча");
+        eq(card.owner === 21 || card.owner === 22, true,
+          "владелец — из той заявки, которую подтвердили");
+
+        // Убираем за собой: дальше идут счётчики по заявкам вообще, а не по нашей карточке.
+        await pool.query(`DELETE FROM market.claim WHERE entry_id = 5`);
+      }
+
       // ⚠️ Заявка на УДАЛЁННУЮ запись справочника. Внешнего ключа на `public.entries` у
       // `market.claim` нет намеренно (сироты подметает регламент), а персонал видит такую
       // заявку в очереди как «#<id>». Раньше `payload.find` отдавал пустой список, проверка
@@ -718,6 +783,39 @@ try {
       await pool.query(`UPDATE crowd.karma SET at = $1 WHERE entry_id = 2`, [stale]);
       eq(await karma.pruneKarma(pool), 1, "голос старше года удалён регламентом");
 
+      // ⚠️ Гонка за голос: два параллельных нажатия одной кнопки.
+      //
+      // Прежде чтение голоса и запись были РАЗНЫМИ запросами, и параллельные нажатия
+      // теряли голос: два одинаковых нажатия оставляли голос ПОСТАВЛЕННЫМ (а по правилу
+      // повтор тем же знаком его отзывает), а два разных знака стирали строку целиком.
+      // Теперь чтение и запись — одна транзакция под advisory-замком по тройке
+      // (карточка, номер, устройство).
+      //
+      // Окно widens триггером: без задержки два запроса могли случайно разойтись по
+      // времени, и гонка не проявилась бы — а проверка, которая не может провалиться,
+      // хуже отсутствующей.
+      {
+        await pool.query(`
+          CREATE OR REPLACE FUNCTION crowd.karma_slow_insert() RETURNS trigger AS $$
+          BEGIN PERFORM pg_sleep(0.3); RETURN NEW; END $$ LANGUAGE plpgsql`);
+        await pool.query(`CREATE TRIGGER karma_slow BEFORE INSERT ON crowd.karma
+          FOR EACH ROW EXECUTE FUNCTION crowd.karma_slow_insert()`);
+
+        const raceDev = "device-S-0123456789abcdef";
+        const both = await Promise.all([
+          karma.vote(5, "", raceDev, 1, pool),
+          karma.vote(5, "", raceDev, 1, pool),
+        ]);
+        eq(both.filter((r) => r === "set").length, 1, "гонка: одно нажатие поставило голос");
+        eq(both.filter((r) => r === "cleared").length, 1,
+          "гонка: второе нажатие отозвало голос — иначе двойное нажатие оставляло бы его");
+        eq(karma.karmaLine((await karma.karmaStats([5], pool)).get(5)?.org), null,
+          "после двух нажатий голоса нет: он не потерян и не задвоился");
+
+        await pool.query(`DROP TRIGGER karma_slow ON crowd.karma`);
+        await pool.query(`DROP FUNCTION crowd.karma_slow_insert()`);
+      }
+
       eq(await karma.karmaReady(pool), true, "готовность схемы кармы видна");
       await pool.query(CROWD_DDL_DOWN);
       eq(await karma.karmaReady(pool), false, "и пропадает вместе со схемой");
@@ -806,6 +904,49 @@ try {
       eq(await edits.approveEntryEdit(fake({ id: 1, phones: full }), id, pool), "full", "карточка полна — отказ");
       const { rows: [f] } = await pool.query(`SELECT status FROM market.entry_edit WHERE id = $1`, [id]);
       eq(f.status, 0, "а правка осталась ждать: её можно принять после чистки карточки");
+
+      // ⚠️ Гонка за потолок номеров.
+      //
+      // Два персонала принимают две разные правки одной карточки. Прежде потолок
+      // проверялся СЧЁТОМ, а номер дописывался следующим шагом, и оба видели одно и то же
+      // число номеров — оба дописывали, и карточка переходила потолок. Тот же класс, что
+      // закрыт для потолка работников (`lib/ratings.ts`).
+      //
+      // Теперь счёт и правка идут под advisory-замком карточки, а карточка перечитывается
+      // под ним. Окно widens барьером: оба приёмки обязаны дойти до чтения прежде, чем
+      // кто-то продолжит, — иначе гонка не проявилась бы даже на сломанном коде.
+      {
+        const card = {
+          id: 6,
+          phones: Array.from({ length: edits.MAX_PHONES_PER_ENTRY - 1 }, (_, i) =>
+            ({ id: String(i), number: `+7 900 000-00-${String(i).padStart(2, "0")}` })),
+        };
+        const wait = makeBarrier(2);
+        const slowPayload = () => ({
+          findByID: async () => {
+            await wait();
+            // Снимок, а не живой объект: читатель должен увидеть состояние на момент
+            // чтения — иначе гонка не проявилась бы даже на старой реализации.
+            return { ...card, phones: card.phones.map((p) => ({ ...p })) };
+          },
+          update: async ({ data }) => { card.phones = data.phones; },
+        });
+        await edits.createEntryEdit(6, "+7 911 000-00-01", null, pool);
+        await edits.createEntryEdit(6, "+7 911 000-00-02", null, pool);
+        const { rows: queued } = await pool.query(
+          `SELECT id FROM market.entry_edit WHERE entry_id = 6 AND status = 0 ORDER BY id`);
+        eq(queued.length, 2, "две правки в очереди");
+        const res = await Promise.all([
+          edits.approveEntryEdit(slowPayload(), queued[0].id, pool),
+          edits.approveEntryEdit(slowPayload(), queued[1].id, pool),
+        ]);
+        eq(res.filter((r) => r === "added").length, 1, "гонка: ровно одна правка принята");
+        eq(res.filter((r) => r === "full").length, 1, "гонка: вторая отказала — потолок не пробит");
+        eq(card.phones.length, edits.MAX_PHONES_PER_ENTRY, "потолок номеров не превышен");
+
+        // Убираем за собой: дальше идут счётчики по всей очереди, а не по нашей карточке.
+        await pool.query(`DELETE FROM market.entry_edit WHERE entry_id = 6`);
+      }
 
       const old = new Date(Date.now() - (edits.EDIT_GRACE_DAYS + 1) * 86_400_000);
       await pool.query(`UPDATE market.entry_edit SET at = $1 WHERE status = 0`, [old]);
@@ -1248,6 +1389,59 @@ try {
     // Убираем за собой: эти поездки не должны мешать проверке удаления партиций ниже.
     await pool.query(`DELETE FROM track.point WHERE trip_id = ANY($1)`, [[good.id, broken.id]]);
     await pool.query(`DELETE FROM track.trip WHERE id = ANY($1)`, [[good.id, broken.id]]);
+  }
+
+  // --- свёртка: поездку нельзя свернуть дважды
+  //
+  // ⚠️ Список поездок к свёртке читался БЕЗ замка, и поездку могла свернуть другой
+  // прогон регламента между чтением и нашим захватом. Тогда свёртка писала поездку дважды,
+  // в журнал уничтожения падало по две строки на одну поездку, а счётчик показывал две
+  // свёртки вместо одной.
+  //
+  // Теперь поездка ПЕРЕЧИТЫВАЕТСЯ под замком: второй, дождавшись его, видит `rolled_at` и
+  // пропускает поездку. Проверкаwidens окно: она сама держит замок поездки, поэтому свёртка
+  // ОБЯЗАНА ждать — и это проверяется отдельно (замок нельзя потерять при правке).
+  {
+    const { rows: [t] } = await pool.query(
+      `INSERT INTO track.trip (install_ref, lookup_id, started_at, day, trip_key_wrapped, key_epoch, state, ended_at)
+       VALUES ($1,$2,$3,$4,$5,$6,1,$7) RETURNING id`,
+      [crypto.installRef("install-гонка-свёртки"), randomBytes(16), startedAt, DAY, Buffer.alloc(0), epoch, startedAt],
+    );
+    const key = crypto.newTripKey();
+    await pool.query(`UPDATE track.trip SET trip_key_wrapped = $2 WHERE id = $1`,
+      [t.id, crypto.wrapTripKey(key, t.id, epoch)]);
+    for (let i = 0; i < 5; i++) {
+      await pool.query(`INSERT INTO track.point (day, trip_id, seq, pt) VALUES ($1,$2,$3,$4)`,
+        [DAY, t.id, i, crypto.sealPoint(key, t.id, i, startedAt.getTime(), mkPoint(i))]);
+    }
+
+    const holder = await pool.connect();
+    let finished = false;
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT pg_advisory_lock($1, $2)", [maint.TRIP_LOCK_CLASS, t.id]);
+      const running = maint.foldDueTrips(pool, afterFold).then(() => { finished = true; });
+      await new Promise((r) => setTimeout(r, 300));
+      eq(finished, false, "свёртка ждёт замок поездки — значит, он взят");
+
+      // «Другой прогон» успел свернуть поездку первым: отмечаем свёртку и отпускаем замок.
+      await pool.query(`UPDATE track.trip SET rolled_at = now() WHERE id = $1`, [t.id]);
+      await holder.query("COMMIT");
+      await holder.query("SELECT pg_advisory_unlock($1, $2)", [maint.TRIP_LOCK_CLASS, t.id]);
+      await running;
+    } finally {
+      holder.release();
+    }
+
+    const { rows: [logged] } = await pool.query(
+      `SELECT count(*)::int n FROM track.erasure_log WHERE action = 'fold' AND target = $1`, [String(t.id)]);
+    eq(logged.n, 0, "уже свёрнутая поездка не свёрнута повторно — запись в журнал одна");
+    const { rows: [state] } = await pool.query(
+      `SELECT folded_track FROM track.trip WHERE id = $1`, [t.id]);
+    eq(state.folded_track, null, "и трасса не переписана второй раз");
+
+    await pool.query(`DELETE FROM track.point WHERE trip_id = $1`, [t.id]);
+    await pool.query(`DELETE FROM track.trip WHERE id = $1`, [t.id]);
   }
 
   // --- удаление по возрасту: инвариант «не уносить несвёрнутое»
