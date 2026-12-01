@@ -113,23 +113,6 @@ export async function karmaStats(
   return out;
 }
 
-/** Голоса этого устройства по набору карточек: чтобы кнопка сразу была нажатой. */
-export async function myVotes(
-  entryIds: number[],
-  installId: string,
-  pool: Pool = trackPool(),
-): Promise<Map<string, Vote>> {
-  const out = new Map<string, Vote>();
-  if (entryIds.length === 0) return out;
-  const { rows } = await pool.query<{ entry_id: number; phone_key: string; vote: number }>(
-    `SELECT entry_id, phone_key, vote FROM crowd.karma
-      WHERE entry_id = ANY($1) AND device_ref = $2`,
-    [entryIds, deviceRef(installId)],
-  );
-  for (const r of rows) out.set(`${r.entry_id}:${r.phone_key}`, r.vote as Vote);
-  return out;
-}
-
 export async function pruneKarma(pool: Pool, now = new Date()): Promise<number> {
   const before = new Date(now.getTime() - KARMA_RETENTION_DAYS * 86_400_000);
   const r = await pool.query(`DELETE FROM crowd.karma WHERE at < $1`, [before]);

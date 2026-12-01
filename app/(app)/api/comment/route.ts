@@ -13,7 +13,7 @@ import {
 import { ORG_KEY, phoneKey } from "@/lib/phone-key";
 import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
-import { idFromText, idOf, installIdOf } from "@/lib/request-input";
+import { idFromText, idOf, installIdOf, textOf } from "@/lib/request-input";
 
 // Комментарии под номерами справочника (решение владельца 2026-09-10). Логика —
 // lib/comments.ts, правила для людей — /pravila, разбор — docs/COMMENTS.md.
@@ -134,7 +134,12 @@ export async function POST(request: Request) {
     }
   }
 
-  const text = typeof body.text === "string" ? body.text.slice(0, 2000) : "";
+  // Чтение текста из тела — общим правилом `textOf` (`lib/request-input.ts`), а не своей
+  // копией: правило одно на продукт, и «не строка — пустая строка» должно говориться
+  // везде одинаково. Обрезка здесь — страховка от километра текста в теле запроса;
+  // принимается текст до 400 знаков (`lib/comments.ts`), а всё, что длиннее, отклоняется
+  // словами — и при старом, и при новом чтении одинаково.
+  const text = textOf(body.text, 2000);
   const r = await addComment(entryId, key, text, installId);
   if (!r.ok) return bad(SAID[r.reason], r.reason === "too_many" ? 429 : 400);
   return json({ ok: true, id: r.id });

@@ -196,7 +196,101 @@ for (const gate of GATES) {
   }
 }
 
-// ── 5. Ссылки в линзе и реестре ведут в живые файлы ────────────────────────────────────
+// ── 5. Общие примитивы: по одному экземпляру на правило ─────────────────────────────────
+//
+// Линза (§3) называет общие примитивы и прямо говорит: копия примитива — дефект, и
+// «проверяется гейтом, а не дисциплиной». Значит, гейт обязан ловить копию, а не только
+// напоминать о ней в тексте.
+//
+// Проверяются два свойства каждого примитива:
+//   • правило определено РОВНО ОДИН РАЗ — «export function <имя>» встречается в одном файле;
+//   • потребители берут канонический экземпляр (импорт), а свою копию не держат.
+//
+// Искомое правило ищется по КОДУ: строки-комментарии выкидываются, иначе упоминание
+// правила в объяснении («раньше здесь стояла копия…») считалось бы за копию.
+
+/** Код без строк-комментариев: `//`, `*` (продолжение JSDoc) и `/*`. */
+function codeOnly(text) {
+  return text
+    .split("\n")
+    .filter((line) => {
+      const t = line.trim();
+      return !t.startsWith("//") && !t.startsWith("*") && !t.startsWith("/*");
+    })
+    .join("\n");
+}
+
+const SCAN_DIRS = ["lib", "collections", "components", "app", "scripts"];
+const scanFiles = [];
+for (const dir of SCAN_DIRS) {
+  const full = path.join(ROOT, dir);
+  if (!existsSync(full)) continue;
+  for (const f of walk(full)) {
+    // Сам гейт из проверки исключён: он хранит названия правил как данные, и без
+    // исключения нашёл бы «второе определение» в самом себе.
+    if (rel(f) === "scripts/check-brain.mjs") continue;
+    if (/\.(ts|tsx|mjs)$/.test(f)) scanFiles.push(rel(f));
+  }
+}
+const codeByFile = new Map(scanFiles.map((f) => [f, codeOnly(read(f))]));
+
+const PRIMITIVES = [
+  {
+    what: "календарная дата суток",
+    owner: "lib/day.ts",
+    def: "export function utcDay",
+    users: [
+      ["lib/comments.ts", /from "\.\/day\.ts"/],
+      ["lib/crowd-signals.ts", /from "\.\/day\.ts"/],
+      ["lib/hot-numbers.ts", /from "\.\/day\.ts"/],
+      ["lib/ratings.ts", /from "\.\/day\.ts"/],
+      ["lib/track-maintenance.ts", /from "\.\/day\.ts"/],
+      ["lib/track-trips.ts", /from "\.\/day\.ts"/],
+      // Гейт тянет примитив динамическим импортом — форма другая, правило то же.
+      ["scripts/check-track.mjs", /import\("\.\.\/lib\/day\.ts"\)/],
+    ],
+    // Своя копия правила — дефект: правка календаря в одном месте ничего не скажет
+    // остальным, а расхождение суток выдаст себя разными числами за одну дату.
+    copies: [["scripts/check-track.mjs", /toISOString\(\)\.slice\(0, 10\)/]],
+  },
+  {
+    what: "нормализация текста комментария",
+    owner: "lib/comment-text.ts",
+    def: "export function cleanText",
+    users: [
+      ["lib/comments.ts", /from "\.\/comment-text\.ts"/],
+      ["components/EntryComments.tsx", /from "@\/lib\/comment-text"/],
+    ],
+    // Копия правила у клиента расходилась с серверной: автор видел в ленте текст,
+    // которого в базе нет.
+    copies: [["components/EntryComments.tsx", /\.replace\(\/\\s\+\/g/]],
+  },
+];
+
+for (const p of PRIMITIVES) {
+  const defined = [...codeByFile.entries()].filter(([, code]) => code.includes(p.def)).map(([f]) => f);
+  if (defined.length === 1 && defined[0] === p.owner) {
+    ok(`примитив: ${p.what} — определён один раз (${p.owner})`);
+  } else {
+    fail(
+      `примитив: ${p.what} — определений ${defined.length} (${defined.join(", ") || "ни одного"}), ` +
+        `ожидался один в ${p.owner}`,
+    );
+  }
+  for (const [file, re] of p.users) {
+    const code = codeByFile.get(file);
+    if (code === undefined) fail(`примитив: ${p.what} — потребитель ${file} не найден`);
+    else if (re.test(code)) ok(`примитив: ${p.what} — ${file} берёт канонический экземпляр`);
+    else fail(`примитив: ${p.what} — ${file} не берёт канонический экземпляр`);
+  }
+  for (const [file, re] of p.copies ?? []) {
+    const code = codeByFile.get(file) ?? "";
+    if (re.test(code)) fail(`примитив: ${p.what} — в ${file} своя копия правила`);
+    else ok(`примитив: ${p.what} — в ${file} своей копии правила нет`);
+  }
+}
+
+// ── 6. Ссылки в линзе и реестре ведут в живые файлы ────────────────────────────────────
 
 for (const file of ["docs/PROJECT_MAP.md", "docs/EXPERTS.md", "docs/EXPERT_RUN_TEMPLATE.md"]) {
   const text = texts.get(file) ?? read(file);
@@ -212,7 +306,7 @@ for (const file of ["docs/PROJECT_MAP.md", "docs/EXPERTS.md", "docs/EXPERT_RUN_T
   else fail(`${file}: битые ссылки: ${broken.join(", ")}`);
 }
 
-// ── 6. Разборы: форма заполнена, обе ветки работы проверены ─────────────────────────────
+// ── 7. Разборы: форма заполнена, обе ветки работы проверены ─────────────────────────────
 
 const runsDir = path.join(ROOT, "docs", "expert-runs");
 const runFiles = existsSync(runsDir)
@@ -279,7 +373,7 @@ if (runFiles.length === 0) {
   else ok(`разборы: простой путь опробован в ${simpleRuns} записях`);
 }
 
-// ── 7. Скиллы проекта: у каждого есть имя и описание ───────────────────────────────────
+// ── 8. Скиллы проекта: у каждого есть имя и описание ───────────────────────────────────
 
 const skillsDir = path.join(ROOT, ".claude", "skills");
 const skills = existsSync(skillsDir)

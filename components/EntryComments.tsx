@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { installId } from "@/lib/install-id";
 import { phoneKey } from "@/lib/phone-key";
+import { cleanText } from "@/lib/comment-text";
 
 // Комментарии под номерами карточки — решение владельца 2026-09-10: «чтобы люди могли под
 // ними оставить комменты: неправильный номер, трубку не берут, или молодцы — классно катают».
@@ -143,7 +144,12 @@ export default function EntryComments({
           {
             id,
             phoneKey: about ? phoneKey(about) : "",
-            text: text.replace(/\s+/g, " ").trim(),
+            // ⚠️ Тем же правилом, что и сервер (`lib/comment-text.ts`, единственный
+            // экземпляр). Своя копия стояла здесь и расходилась с серверной: сервер
+            // нормализует NFKC и вырезает символы нулевой ширины, копия — нет. Автор
+            // видел в ленте текст, которого в базе нет, и после перезагрузки страницы
+            // тот же самый комментарий выглядел иначе.
+            text: cleanText(text),
             at: new Date().toISOString(),
           },
           ...xs,

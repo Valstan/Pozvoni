@@ -46,12 +46,14 @@ const maint = await import("../lib/track-maintenance.ts");
 const trips = await import("../lib/track-trips.ts");
 const gate = await import("../lib/track-gate.ts");
 const sched = await import("../lib/track-scheduler.ts");
+// Календарная дата суток — общий примитив (`lib/day.ts`), а не своя копия в гейте:
+// гейт, который проверяет «один экземпляр правила», не должен держать второй.
+const { utcDay } = await import("../lib/day.ts");
 
 let failed = 0;
 const ok = (m) => console.log(`✓ ${m}`);
 const fail = (m) => { console.error(`✗ ${m}`); failed++; };
 const eq = (a, b, m) => (a === b ? ok(`${m}: ${a}`) : fail(`${m}: получено ${a}, ожидалось ${b}`));
-const utcToday = () => new Date().toISOString().slice(0, 10);
 
 // Схема `track` поднимается в рабочей базе разработчика и сносится в конце: роль проекта
 // намеренно не имеет права CREATEDB (npm run db:setup отзывает лишнее), и заводить ради
@@ -779,6 +781,38 @@ try {
       eq((await cm.commentCounts([{ id: 1, phones: [] }], pool)).get(1), 2,
         "и после исправления номера — тоже сходится");
 
+      // ⚠️ «За сутки» — календарные сутки UTC, а не скользящие 24 часа.
+      //
+      // Раньше окно было `at > now - 86_400_000`, и это было вторым окном «суток» в
+      // продукте: комментарий, оставленный вчера вечером, продолжал расходовать
+      // сегодняшний лимит, а лимит, обещанный человеку словами «за сутки», обнулялся
+      // не в полночь, а через сутки после первого комментария. Время в проверке
+      // фиксированное, иначе результат зависел бы от того, когда гейт запустили.
+      {
+        const F = "dev-F-0123456789abcdef";
+        const NOW = new Date("2026-12-01T00:30:00.000Z");
+        const y = await cm.addComment(1, "", "вчерашний комментарий подряд", F, pool,
+          new Date("2026-11-30T23:30:00.000Z"));
+        eq(y.ok, true, "вчерашний комментарий опубликован");
+        const made = y.ok ? [y.id] : [];
+        for (const label of ["первый", "второй", "третий"]) {
+          const r = await cm.addComment(1, "", `${label} сегодняшний комментарий подряд`, F, pool, NOW);
+          if (r.ok) made.push(r.id);
+          eq(r.ok, true, `${label} за сегодняшние сутки к карточке — можно`);
+        }
+        const fourth = await cm.addComment(1, "", "четвёртый сегодняшний комментарий подряд", F, pool, NOW);
+        eq(fourth.reason, "too_many", "четвёртый за календарные сутки — отказ");
+        // Свои строки убираем: дальше идут проверки сроков, считающие видимые комментарии.
+        await pool.query(`DELETE FROM market.comment WHERE id = ANY($1::int[])`, [made]);
+      }
+
+      // Правило нормализации текста — один экземпляр на сервер и клиента: сервер берёт
+      // его из общего модуля (`lib/comment-text.ts`), а не держит свою копию.
+      {
+        const ct = await import("../lib/comment-text.ts");
+        eq(cm.cleanText === ct.cleanText, true, "правило нормализации текста — один экземпляр");
+      }
+
       // Жалобы: три разных устройства — скрыт до проверки.
       const id = a1.id;
       eq(await cm.reportComment(id, B, pool), "counted", "первая жалоба");
@@ -860,7 +894,7 @@ try {
   {
     const h = await trips.startTrip("install-через-апи");
     h.writeToken.length >= 40 ? ok("startTrip выдал токен записи") : fail("токен записи короткий");
-    eq(h.day, utcToday(), "day поездки — дата старта в UTC");
+    eq(h.day, utcDay(new Date()), "day поездки — дата старта в UTC");
 
     const batch = (from, to) =>
       Array.from({ length: to - from }, (_, k) => ({ seq: from + k, point: mkPoint(from + k) }));
