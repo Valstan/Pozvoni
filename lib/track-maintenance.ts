@@ -99,22 +99,57 @@ export async function ensurePartitions(
 }
 
 /**
+ * Границы партиций из каталога — ОДИН экземпляр на оба потребителя.
+ *
+ * ⚠️ Что здесь было. Верхняя граница партиции читалась регуляркой из `pg_get_expr` ДВАЖДЫ,
+ * в одном файле: в `partitionRunwayDays` (запас партиций вперёд) и в `dropAgedPartitions`
+ * (удаление по возрасту). Тела запросов совпадали до последней строки — это ровно тот
+ * класс, который линза называет «правка в одном месте ничего не скажет остальным»: если
+ * PostgreSQL поменяет написание границы в `pg_get_expr` (а он меняет его между версиями),
+ * то одну из двух копий придётся чинить отдельно, а вторая продолжит читать NULL — то есть
+ * молча решит, что «срок не вычислился» и партицию удалять нельзя, либо наоборот.
+ *
+ * Теперь и запрос каталога, и выражение границы написаны один раз, а оба потребителя
+ * берут один и тот же список. Поведение прежнее: `partitionRunwayDays` по-прежнему отвечает
+ * «сколько суток осталось» по самой дальней границе, `dropAgedPartitions` — по каждой
+ * партиции отдельно.
+ */
+export type PartitionBound = { name: string; upper: string | null };
+
+/** Выражение, достающее верхнюю границу партиции из её ограничения. */
+const UPPER_EXPR = `(regexp_match(pg_get_expr(c.relpartbound, c.oid), 'TO \\(''([0-9-]+)''\\)'))[1]`;
+
+/**
+ * Каталог партиций `track.point` с прочитанными верхними границами.
+ *
+ * Принимает и пул, и отдельное соединение — тем же приёмом, что и `tripKey` в
+ * `lib/track-chat.ts`: читать границы можно и вне транзакции, и внутри неё.
+ */
+export async function partitionBounds(c: { query: Pool["query"] }): Promise<PartitionBound[]> {
+  const { rows } = await c.query<PartitionBound>(
+    `SELECT c.relname AS name, ${UPPER_EXPR} AS upper
+       FROM pg_class c
+       JOIN pg_inherits i ON i.inhrelid = c.oid
+       JOIN pg_class p ON p.oid = i.inhparent
+       JOIN pg_namespace n ON n.oid = p.relnamespace
+      WHERE n.nspname = 'track' AND p.relname = 'point'`,
+  );
+  return rows;
+}
+
+/**
  * Сколько суток осталось до того, как кончатся созданные партиции.
  * Меньше 3 — алерт: задача создания партиций отказала, и у приёма кончается взлётная полоса.
  */
 export async function partitionRunwayDays(pool: Pool, now: Date): Promise<number> {
-  const { rows } = await pool.query<{ upper: string | null }>(
-    `SELECT max(
-        (regexp_match(pg_get_expr(c.relpartbound, c.oid), 'TO \\(''([0-9-]+)''\\)'))[1]
-     ) AS upper
-     FROM pg_class c
-     JOIN pg_inherits i ON i.inhrelid = c.oid
-     JOIN pg_class p ON p.oid = i.inhparent
-     JOIN pg_namespace n ON n.oid = p.relnamespace
-     WHERE n.nspname = 'track' AND p.relname = 'point'`,
-  );
-  if (!rows[0]?.upper) return 0;
-  return Math.floor((new Date(rows[0].upper + "T00:00:00Z").getTime() - now.getTime()) / 86400000);
+  const bounds = await partitionBounds(pool);
+  // Границы — строки `YYYY-MM-DD`, и их порядок по алфавиту совпадает с хронологическим.
+  // `max()` в SQL отбрасывал NULL, то есть границы, которые не прочитались, в максимум не
+  // шли; здесь то же самое — они отфильтрованы, а не посчитаны как «1970».
+  const uppers = bounds.map((b) => b.upper).filter((u): u is string => !!u);
+  if (uppers.length === 0) return 0;
+  const last = uppers.sort().at(-1)!;
+  return Math.floor((new Date(last + "T00:00:00Z").getTime() - now.getTime()) / 86400000);
 }
 
 /**
@@ -362,17 +397,10 @@ export async function dropAgedPartitions(pool: Pool, now: Date): Promise<string[
   const dropped: string[] = [];
   const c = await pool.connect();
   try {
-    const parts = await c.query<{ name: string; upper: string | null }>(
-      `SELECT c.relname AS name,
-              (regexp_match(pg_get_expr(c.relpartbound, c.oid), 'TO \\(''([0-9-]+)''\\)'))[1] AS upper
-         FROM pg_class c
-         JOIN pg_inherits i ON i.inhrelid = c.oid
-         JOIN pg_class p ON p.oid = i.inhparent
-         JOIN pg_namespace n ON n.oid = p.relnamespace
-        WHERE n.nspname = 'track' AND p.relname = 'point'`,
-    );
+    // Каталог и границы — из общего места (`partitionBounds`), а не из своей копии запроса.
+    const parts = await partitionBounds(c);
 
-    for (const p of parts.rows) {
+    for (const p of parts) {
       // Партиция удаляется, когда САМАЯ НОВАЯ строка в ней старше срока — то есть когда
       // верхняя граница диапазона уже за горизонтом. Иначе удалили бы точки, которым ещё
       // нет месяца (M0.A §3.4).

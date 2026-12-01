@@ -26,6 +26,33 @@ export const MAX_WORKERS = 30;
 
 export type Worker = { id: number; name: string; active: boolean };
 
+/**
+ * Ключ advisory-замка карточки: счёт активных работников и вставка нового — одна
+ * транзакция.
+ *
+ * ⚠️ Зачем отдельная функция, а не строка в запросе. Замок — часть ПРАВИЛА «потолок не
+ * обходится», и правило проверяется гейтом (`check:track`), а гейт должен держать тот же
+ * ключ, что и модуль. Если ключ был бы строкой внутри `addWorker`, гейт не смог бы взять
+ * его и доказать, что счёт и вставка идут под одним замком, — а проверка, которая не
+ * может доказать главное, хуже отсутствующей.
+ */
+export function workerLockKey(entryId: number): string {
+  return `worker:${entryId}`;
+}
+
+/**
+ * Завести работника.
+ *
+ * ⚠️ Потолок `MAX_WORKERS` проверялся СЧЁТОМ, а вставка шла отдельным запросом. Между ними
+ * было окно, в котором потолок ещё не помечен израсходованным, и параллельные запросы его
+ * обходили: все видели одно и то же число и все вставляли. Кнопка «Добавить работника» в
+ * кабинете не защищена от двойного клика, так что путь достижимый, а не умозрительный.
+ *
+ * Теперь счёт и вставка — в одной транзакции под advisory-замком карточки: ждёт только
+ * та карточка, чей потолок проверяется, а разные карточки не мешают друг другу. Замок
+ * держится до COMMIT/ROLLBACK, то есть утечки нет. Поведение для одного запроса прежнее:
+ * потолок, длина имени, отказ при негодном идентификаторе.
+ */
 export async function addWorker(entryId: number, name: string): Promise<Worker | null> {
   const clean = name.replace(/\s+/g, " ").trim().slice(0, 60);
   if (clean.length < 2) return null;
@@ -33,14 +60,28 @@ export async function addWorker(entryId: number, name: string): Promise<Worker |
   // должно до неё доходить.
   if (!isDbInt(entryId)) return null;
   const pool = trackPool();
-  const { rows: [c] } = await pool.query<{ n: number }>(
-    `SELECT count(*)::int AS n FROM market.worker WHERE entry_id = $1 AND active`, [entryId],
-  );
-  if (c.n >= MAX_WORKERS) return null;
-  const { rows: [w] } = await pool.query<{ id: number }>(
-    `INSERT INTO market.worker (entry_id, name) VALUES ($1, $2) RETURNING id`, [entryId, clean],
-  );
-  return { id: w.id, name: clean, active: true };
+  const c = await pool.connect();
+  try {
+    await c.query("BEGIN");
+    await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [workerLockKey(entryId)]);
+    const { rows: [cnt] } = await c.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM market.worker WHERE entry_id = $1 AND active`, [entryId],
+    );
+    if (cnt.n >= MAX_WORKERS) {
+      await c.query("ROLLBACK");
+      return null;
+    }
+    const { rows: [w] } = await c.query<{ id: number }>(
+      `INSERT INTO market.worker (entry_id, name) VALUES ($1, $2) RETURNING id`, [entryId, clean],
+    );
+    await c.query("COMMIT");
+    return { id: w.id, name: clean, active: true };
+  } catch (e) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    c.release();
+  }
 }
 
 /**
