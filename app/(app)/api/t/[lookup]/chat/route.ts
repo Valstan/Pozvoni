@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
-import { contactSend, MAX_TEXT } from "@/lib/track-chat";
+import { contactSend } from "@/lib/track-chat";
 import { parseLookup, parseVerifier } from "@/lib/track-share";
 import { sessionUserId } from "@/lib/session";
 import { limited } from "@/lib/rate-limit";
+import { chatTextProblem, MAX_TEXT } from "@/lib/track-limits";
 
 // Сообщение от контакта на странице поездки (спринт 6). Право — то же, что на просмотр:
 // verifier телом или привязанная сессия. Ответ — сообщения не возвращает: страница и так
@@ -28,7 +29,10 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
   } catch {
     return NextResponse.json({ error: "bad_request" }, { status: 400, headers });
   }
-  if (!text.trim() || text.length > MAX_TEXT) {
+  // Приёмка текста — общим правилом (`lib/track-limits.ts`), тем же, что спрашивает и
+  // модуль переписки: правило было написано здесь и там отдельно, а правка предела
+  // разъезжалась бы молча.
+  if (chatTextProblem(text)) {
     return NextResponse.json({ error: "bad_text", max: MAX_TEXT }, { status: 400, headers });
   }
 
@@ -37,7 +41,14 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
 
   const r = await contactSend(lookup, verifier, viewerUserId, text);
   if (!r.ok) {
-    const status = r.reason === "revoked" ? 410 : r.reason === "closed" ? 409 : r.reason === "too_many" ? 429 : r.reason === "too_long" ? 400 : 404;
+    // Причины текста («нет сообщения» и «слишком длинное») отвечают 400 — тем же кодом, что
+    // и предварительная проверка выше; различать их в ответе незачем, а причина приходит
+    // честной из модуля.
+    const status = r.reason === "revoked" ? 410
+      : r.reason === "closed" ? 409
+      : r.reason === "too_many" ? 429
+      : r.reason === "too_long" || r.reason === "too_short" ? 400
+      : 404;
     return NextResponse.json({ error: r.reason }, { status, headers });
   }
   return NextResponse.json({ ok: true, seq: r.seq }, { headers });

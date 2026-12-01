@@ -20,6 +20,7 @@
     "prebuild": "node scripts/clean-release.mjs && node scripts/copy-map-worker.mjs",
     "package": "node scripts/package-release.mjs",
     "db:setup": "node scripts/setup-local-db.mjs",
+    "check:assets": "node scripts/check-assets.mjs",
     "check:track": "node scripts/check-track.mjs",
     "check:sampling": "node scripts/check-sampling.mjs",
     "check:authz": "node scripts/check-authz.mjs",

@@ -143,6 +143,12 @@ for (const [re, what] of [
 // Правило охвата линзы: каждый модуль назван в карте. Появился новый файл — линза
 // обязана его назвать, иначе новая сессия читает карту, которой уже нет.
 
+// Корневые модули приложения — те же, что в инвентаре линзы (§4.4). Они лежат вне
+// `lib/`, `collections/`, `components/`, и до 2026-12-02 поэтому не были видны ни линзе,
+// ни гейту: «первый файл любого запроса» не был назван нигде, а правило проверки
+// происхождения не стояло в списке общих примитивов.
+const ROOT_MODULES = ["proxy.ts", "payload.config.ts", "next.config.mjs"];
+
 const CODE_DIRS = ["lib", "collections", "components"];
 const inventory = [];
 for (const dir of CODE_DIRS) {
@@ -184,6 +190,17 @@ if (missingRoutes.length === 0) {
   fail(`линза: не названы маршруты (${missingRoutes.length}): ${missingRoutes.join(", ")}`);
 }
 
+// Корневые модули приложения — те же, что в инвентаре линзы (§4.4). Они лежат вне
+// `lib/`, `collections/`, `components/`, и до 2026-12-02 поэтому не были видны ни линзе,
+// ни гейту: «первый файл любого запроса» не был назван нигде, а правило проверки
+// происхождения не стояло в списке общих примитивов.
+const missingRoot = ROOT_MODULES.filter((p) => !lens.includes(p));
+if (missingRoot.length === 0) {
+  ok(`линза: все ${ROOT_MODULES.length} корневых модуля названы`);
+} else {
+  fail(`линза: не названы корневые модули (${missingRoot.length}): ${missingRoot.join(", ")}`);
+}
+
 // Стенд и гейты: карта обязана называть гейты, которые реально есть.
 const GATES = ["check:assets", "check:track", "check:sampling", "check:authz", "check:brain"];
 for (const gate of GATES) {
@@ -193,6 +210,27 @@ for (const gate of GATES) {
     fail(`линза: гейт ${gate} есть в проекте, но не назван в карте`);
   } else {
     ok(`линза: гейт ${gate} назван и есть на месте`);
+  }
+}
+
+// Команда, которую читатель линзы должен выполнить, обязана существовать.
+//
+// ⚠️ Линза велит `npm run check:assets` — а такого скрипта в `package.json` не было: CI
+// звал скрипт напрямую (`node scripts/check-assets.mjs`), и карта предлагала читателю
+// команду, которая падала с «Missing script». Расхождение было неочевидным: гейт
+// `check:brain` проверял, что файл скрипта есть и что линза упоминает гейт, — а команду
+// не проверял никто.
+{
+  const pkg = JSON.parse(read("package.json"));
+  const scripts = new Set(Object.keys(pkg.scripts ?? {}));
+  const named = [...lens.matchAll(/npm run ([a-zA-Z0-9:_-]+)/g)].map((m) => m[1]);
+  const missing = [...new Set(named)].filter((n) => !scripts.has(n));
+  if (missing.length === 0) {
+    ok(`линза: все ${new Set(named).size} команд «npm run …» существуют в package.json`);
+  } else {
+    fail(
+      `линза: команда «npm run …» названа в карте, но её нет в package.json: ${missing.join(", ")}`,
+    );
   }
 }
 
@@ -235,6 +273,7 @@ function codeOnly(text) {
 }
 
 const SCAN_DIRS = ["lib", "collections", "components", "app", "scripts", "migrations"];
+
 const scanFiles = [];
 for (const dir of SCAN_DIRS) {
   const full = path.join(ROOT, dir);
@@ -245,6 +284,9 @@ for (const dir of SCAN_DIRS) {
     if (rel(f) === "scripts/check-brain.mjs") continue;
     if (/\.(ts|tsx|mjs)$/.test(f)) scanFiles.push(rel(f));
   }
+}
+for (const f of ROOT_MODULES) {
+  if (existsSync(path.join(ROOT, f))) scanFiles.push(f);
 }
 const codeByFile = new Map(scanFiles.map((f) => [f, codeOnly(read(f))]));
 
@@ -401,14 +443,41 @@ const PRIMITIVES = [
   },
   {
     // Предел длины сообщения в переписке — то же самое: сервер отказывает, клиент режет.
+    //
+    // ⚠️ Потребители перечислены по факту, а не «кто мог бы». Раньше предел знали по двум
+    // адресам — из модуля переписки (переэкспорт) и из роутов; теперь и число, и правило
+    // берутся из одного модуля, и переэкспорт убран как мёртвый код.
     what: "предел длины сообщения",
     owner: "lib/track-limits.ts",
     def: defOf("MAX_TEXT"),
     users: [
-      ["lib/track-chat.ts", /from "\.\/track-limits\.ts"/],
+      ["app/(app)/api/track/route.ts", /from "@\/lib\/track-limits"/],
+      ["app/(app)/api/t/[lookup]/chat/route.ts", /from "@\/lib\/track-limits"/],
       ["components/TripChat.tsx", /from "@\/lib\/track-limits"/],
     ],
     copies: [["components/TripChat.tsx", /maxLength=\{5\d\d\}/]],
+  },
+  {
+    // Приёмка текста сообщения переписки: «есть ли сообщение» и «не длиннее ли предела».
+    //
+    // ⚠️ Правило было написано в ТРЁХ местах и в ДВУХ видах: по СЫРОМУ тексту в двух роутах
+    // и по НОРМАЛИЗОВАННОМУ — в модуле переписки. Нормализация укорачивает текст, то есть
+    // меры расходились на величину пробелов; вдобавок пустое сообщение модуль помечал
+    // причиной «слишком длинное» — на вопрос человека отвечал неправдой.
+    what: "приёмка текста сообщения переписки",
+    owner: "lib/track-limits.ts",
+    def: defOf("chatTextProblem"),
+    users: [
+      ["lib/track-chat.ts", /from "\.\/track-limits\.ts"/],
+      ["app/(app)/api/track/route.ts", /from "@\/lib\/track-limits"/],
+      ["app/(app)/api/t/[lookup]/chat/route.ts", /from "@\/lib\/track-limits"/],
+    ],
+    // Своя мера текста в потребителе — копия правила.
+    copies: [
+      ["app/(app)/api/track/route.ts", /text\.length\s*>\s*MAX_TEXT|text\.trim\(\)/],
+      ["app/(app)/api/t/[lookup]/chat/route.ts", /text\.length\s*>\s*MAX_TEXT|text\.trim\(\)/],
+      ["lib/track-chat.ts", /text\.length\s*>\s*MAX_TEXT|clean\.length\s*>\s*MAX_TEXT/],
+    ],
   },
   {
     // «Целое» и «целое, которое примет база» — разные вещи: колонки идентификаторов
@@ -570,6 +639,24 @@ const PRIMITIVES = [
       ["scripts/check-track.mjs", /import\("\.\.\/lib\/track-maintenance\.ts"\)/],
     ],
   },
+  {
+    // Проверка происхождения запроса: «свой или чужой». Чужая страница по зоне
+    // `вмалмыже.рф` может подсунуть браузеру запрос от имени вошедшего человека — кука
+    // `__Host-` host-only, но `SameSite=Lax` соседа по зоне не останавливает. Отличает
+    // такой запрос только `Origin` (а если его нет — `Sec-Fetch-Site`).
+    //
+    // ⚠️ Правило определено РОВНО ОДИН РАЗ, и это проверяется гейтом, а не дисциплиной.
+    // До 2026-12-02 оно вообще не стояло в списке общих примитивов линзы, а носитель
+    // правила лежит в корне (`proxy.ts`) и потому не попадал в зону охвата — то есть
+    // второе место, решающее «свой или чужой запрос», появилось бы молча.
+    what: "проверка происхождения запроса",
+    owner: "lib/request-origin.ts",
+    def: defOf("judgeOrigin"),
+    users: [
+      ["proxy.ts", /from "\.\/lib\/request-origin"/],
+      ["scripts/check-authz.mjs", /from "\.\.\/lib\/request-origin\.ts"/],
+    ],
+  },
 ];
 
 for (const p of PRIMITIVES) {
@@ -719,6 +806,43 @@ for (const p of PRIMITIVES) {
     }
   }
   if (wrong === 0) ok(`линза: функции названы у своих модулей (проверено ${checked})`);
+}
+
+// ── 5.4 Проверка происхождения: заголовки читает одно место ─────────────────────────────
+//
+// Чужая страница по зоне `вмалмыже.рф` может подсунуть браузеру запрос от имени
+// вошедшего человека: кука `__Host-` host-only, но `SameSite=Lax` соседа по зоне не
+// останавливает. Отличает такой запрос только `Origin` — а если его нет, то
+// `Sec-Fetch-Site`.
+//
+// Правило живёт в `lib/request-origin.ts`. К нему приходят заголовки из `proxy.ts` —
+// клей, а не второе решение. Гейт `check:authz` гоняет правило таблицей случаев.
+//
+// ⚠️ Проверяется не только «правило определено один раз» (это делает список примитивов
+// выше), но и КТО ЧИТАЕТ ЗАГОЛОВКИ. Второе место, читающее `Origin`/`Sec-Fetch-Site` и
+// решающее по ним, — это копия правила: она может разойтись с канонической молча, и гейт
+// на «определение одно» этого не поймает. Заголовки читает ТОЛЬКО клей (`proxy.ts`):
+// правило получает их готовыми аргументами, а всё остальное приложение о происхождении
+// запроса не знает и знать не должно.
+{
+  const READER = "proxy.ts";
+  const NEEDLES = [
+    /headers\.get\(\s*["'`]origin["'`]\s*\)/i,
+    /headers\.get\(\s*["'`]sec-fetch-site["'`]\s*\)/i,
+  ];
+  const foreign = [];
+  for (const [f, code] of codeByFile) {
+    if (f === READER) continue;
+    if (NEEDLES.some((re) => re.test(code))) foreign.push(f);
+  }
+  if (foreign.length === 0) {
+    ok(`правило: проверка происхождения — заголовки читает только ${READER}`);
+  } else {
+    fail(
+      `правило: проверка происхождения — заголовки читают ещё и в: ${foreign.join(", ")} — ` +
+        `это копия правила`,
+    );
+  }
 }
 
 // ── 6. Ссылки в линзе и реестре ведут в живые файлы ────────────────────────────────────
