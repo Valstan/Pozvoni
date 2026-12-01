@@ -68,13 +68,6 @@ export async function removeWorker(entryId: number, workerId: number): Promise<b
   return (r.rowCount ?? 0) > 0;
 }
 
-export async function workersOf(entryId: number): Promise<Worker[]> {
-  const { rows } = await trackPool().query<Worker>(
-    `SELECT id, name, active FROM market.worker WHERE entry_id = $1 AND active ORDER BY id`, [entryId],
-  );
-  return rows;
-}
-
 export type RateResult = "ok" | "bad_stars" | "no_worker";
 
 /** Голос: за фирму (workerId 0) или за работника. Перезаписывает свой голос за день. */

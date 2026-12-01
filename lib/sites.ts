@@ -191,11 +191,6 @@ export function serviceSites(): Site[] {
   return SITES.filter((s) => s.kind === "category" && s.live);
 }
 
-/** Домен, на котором сервис фактически живёт сейчас (для абсолютных ссылок). */
-export function canonicalSite(): Site {
-  return ROOT_SITE.live ? ROOT_SITE : (SITES.find((s) => s.live) ?? ROOT_SITE);
-}
-
 // Реестр — данные, а опечатка в данных ломает тихо: неверный punycode просто
 // никогда не совпадёт с `Host`, и домен молча покажет корень. Поэтому инварианты
 // проверяются на импорте модуля: сборка (`next build`) импортирует его и падает

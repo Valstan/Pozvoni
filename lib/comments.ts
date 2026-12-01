@@ -29,6 +29,15 @@ import { trackPool } from "./track-db.ts";
 import { relationsExist, relationsReady } from "./schema-ready.ts";
 import { deviceRef } from "./crowd-signals.ts";
 import { ORG_KEY, phoneKey } from "./phone-key.ts";
+import { cleanText } from "./comment-text.ts";
+import { utcDayStart } from "./day.ts";
+
+/**
+ * Правило нормализации текста живёт в `lib/comment-text.ts` — один экземпляр на сервер
+ * и клиента. Здесь оно переэкспортируется: прежние места импорта (гейт, роут) продолжают
+ * работать, публичный контракт модуля не меняется.
+ */
+export { cleanText };
 
 export const MIN_LEN = 10;
 export const MAX_LEN = 400;
@@ -81,18 +90,7 @@ function charLength(s: string): number {
   return n;
 }
 
-/**
- * Текст до проверки: NFKC (полноширинные цифры становятся обычными — иначе фильтр телефонов
- * обходился бы ими), без символов нулевой ширины (иначе ими разрезали бы номер), пробелы
- * схлопнуты.
- */
-export function cleanText(raw: string): string {
-  return String(raw ?? "")
-    .normalize("NFKC")
-    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
+// (правило нормализации текста — в lib/comment-text.ts, единственный экземпляр)
 
 // Ссылки — вместе с кириллическими доменами: здесь рекламируются именно ими
 // («такси-малмыж.рф»). Граница после зоны — просмотром вперёд, а не `\b`: `\b` в JS знает
@@ -157,10 +155,16 @@ export async function addComment(
   if (bad) return { ok: false, reason: bad };
 
   const ref = deviceRef(installId);
-  const since = new Date(now.getTime() - 86_400_000);
+  // «За сутки» — календарные сутки UTC, как во всём продукте (`lib/day.ts`, единственный
+  // экземпляр календарной даты). Раньше здесь стояло скользящее окно в 24 часа
+  // (`now - 86_400_000`), и это было вторым окном «суток» в продукте: комментарий,
+  // оставленный вчера вечером, продолжал считаться сегодняшним, а лимит, обещанный
+  // человеку словами «за сутки», обнулялся не в полночь, а через сутки после первого
+  // комментария. Замер расхождения — docs/sessions/2026-12-01-maintenance-468.md.
+  const since = utcDayStart(now);
   const { rows: [c] } = await pool.query<{ n_all: number; n_here: number }>(
     `SELECT count(*)::int AS n_all, count(*) FILTER (WHERE entry_id = $2)::int AS n_here
-       FROM market.comment WHERE device_ref = $1 AND at > $3`,
+       FROM market.comment WHERE device_ref = $1 AND at >= $3`,
     [ref, entryId, since],
   );
   if (c.n_here >= PER_DEVICE_PER_ENTRY_DAY || c.n_all >= PER_DEVICE_DAY) {
