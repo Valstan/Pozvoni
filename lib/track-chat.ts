@@ -34,14 +34,39 @@ export type ChatMessage = {
 
 type TripKeyRow = { id: number; started_at: Date; trip_key_wrapped: Buffer; key_epoch: number; rolled_at: Date | null };
 
-async function tripKey(c: { query: Pool["query"] }, tripId: number) {
+/**
+ * Строка поездки — БЕЗ разворачивания ключа.
+ *
+ * ⚠️ Зачем отдельно. Ключ поездки бывает СТЁРТ: холодный слой живёт 6 месяцев, и
+ * `pruneFolded` (`lib/track-maintenance.ts`) обнуляет `trip_key_wrapped` — то есть
+ * переписку этой поездки больше не прочитать НИКОГДА. Развернуть такой ключ нельзя:
+ * `unwrapTripKey` бросает, и исключение уходило наружу пятисоткой.
+ *
+ * Поэтому строка читается сначала, а ключ разворачивается отдельно и только когда он
+ * ещё есть: «переписки нет» — это ответ, а не падение.
+ */
+async function tripRow(c: { query: Pool["query"] }, tripId: number): Promise<TripKeyRow | null> {
   const { rows } = await c.query<TripKeyRow>(
     `SELECT id, started_at, trip_key_wrapped, key_epoch, rolled_at FROM track.trip WHERE id = $1`,
     [tripId],
   );
-  const t = rows[0];
-  if (!t) return null;
-  return { t, key: unwrapTripKey(t.trip_key_wrapped, t.id, t.key_epoch), startedMs: t.started_at.getTime() };
+  return rows[0] ?? null;
+}
+
+/**
+ * Ключ поездки из строки. `null` — ключа нет: переписка этой поездки стёрта холодным
+ * слоем и не будет прочитана никогда.
+ *
+ * Пустой `trip_key_wrapped` — это Ровно стёртый ключ (`'\x'::bytea`), и это проверяется
+ * явно, а не «поймать исключение»: не подан мастер-ключ эпохи — это поломка настройки,
+ * и она обязана остаться громкой.
+ */
+function tripKey(t: TripKeyRow): { key: Buffer; startedMs: number } | null {
+  if (!t.trip_key_wrapped || t.trip_key_wrapped.length === 0) return null;
+  return {
+    key: unwrapTripKey(t.trip_key_wrapped, t.id, t.key_epoch),
+    startedMs: t.started_at.getTime(),
+  };
 }
 
 /** Записать сообщение. seq берётся под блокировкой строки поездки — без гонок. */
@@ -61,10 +86,16 @@ async function insertMessage(
   try {
     await c.query("BEGIN");
     await c.query(`SELECT id FROM track.trip WHERE id = $1 FOR UPDATE`, [tripId]);
-    const k = await tripKey(c, tripId);
-    if (!k) { await c.query("ROLLBACK"); return { ok: false, reason: "not_found" }; }
+    const t = await tripRow(c, tripId);
+    if (!t) { await c.query("ROLLBACK"); return { ok: false, reason: "not_found" }; }
     // Свёрнутая поездка — переписка уже удалена, писать некуда.
-    if (k.t.rolled_at) { await c.query("ROLLBACK"); return { ok: false, reason: "closed" }; }
+    if (t.rolled_at) { await c.query("ROLLBACK"); return { ok: false, reason: "closed" }; }
+    // ⚠️ Ключ стёрт (холодный слой, 6 месяцев) — переписки этой поездки больше нет.
+    // Раньше здесь ключ разворачивался ВЫШЕ, и исключение вылетало наружу: человек,
+    // писавший в чат поездки шестимесячной давности, получал 500 вместо «переписка
+    // закрыта». Теперь это тот же «закрыто», что и у свёрнутой поездки.
+    const k = tripKey(t);
+    if (!k) { await c.query("ROLLBACK"); return { ok: false, reason: "closed" }; }
     const { rows: [m] } = await c.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM track.message WHERE trip_id = $1`, [tripId],
     );
@@ -102,8 +133,11 @@ export async function contactSend(lookup: Buffer, verifier: string | null, viewe
 /** Переписка поездки, расшифрованная в памяти; после свёртки — пусто. */
 export async function listMessages(tripId: number, limit = 200): Promise<ChatMessage[]> {
   const pool = trackPool();
-  const k = await tripKey(pool, tripId);
-  if (!k || k.t.rolled_at) return [];
+  const t = await tripRow(pool, tripId);
+  if (!t || t.rolled_at) return [];
+  // Ключ стёрт холодным слоем — переписки больше нет, и разворачивать нечего.
+  const k = tripKey(t);
+  if (!k) return [];
   const { rows } = await pool.query<{ seq: number; at: Date; author: number; body: Buffer; label: string | null }>(
     `SELECT m.seq, m.at, m.author, m.body, s.label
        FROM track.message m LEFT JOIN track.share s ON s.id = m.share_id
@@ -139,7 +173,12 @@ export async function setContactPhone(tripId: number, writeToken: string, phone:
   if (!(await authorizeWrite(tripId, writeToken))) return false;
   const digits = phone.replace(/[^\d+]/g, "").slice(0, 20);
   const pool = trackPool();
-  const k = await tripKey(pool, tripId);
+  const t = await tripRow(pool, tripId);
+  if (!t) return false;
+  // Ключ стёрт холодным слоем — номер сохранить нечем (и сохранять некуда: переписка
+  // этой поездки давно удалена). Раньше здесь ключ разворачивался, и исключение уходило
+  // наружу пятисоткой.
+  const k = tripKey(t);
   if (!k) return false;
   await pool.query(`UPDATE track.trip SET contact_phone_enc = $2 WHERE id = $1`, [
     tripId,

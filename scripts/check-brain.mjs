@@ -203,11 +203,25 @@ for (const gate of GATES) {
 // напоминать о ней в тексте.
 //
 // Проверяются два свойства каждого примитива:
-//   • правило определено РОВНО ОДИН РАЗ — «export function <имя>» встречается в одном файле;
+//   • правило определено РОВНО ОДИН РАЗ — определение живёт в одном файле;
 //   • потребители берут канонический экземпляр (импорт), а свою копию не держат.
 //
 // Искомое правило ищется по КОДУ: строки-комментарии выкидываются, иначе упоминание
 // правила в объяснении («раньше здесь стояла копия…») считалось бы за копию.
+//
+// ⚠️ СПИСОК ПРИМИТИВОВ — ПО ЛИНЗЕ, А НЕ ПО СЕБЕ. Раньше здесь стояли пять правил, а линза
+// (§3) называет пятнадцать: «календарная дата суток (`utcDay` и начало суток
+// `utcDayStart`)», «нормализация номера (`phoneKey`)», «форма множественного числа
+// (`plural`)», «чтение тела запроса и идентификатор, который примет база
+// (`idOf`/`installIdOf`/`textOf`/`isDbInt`)», «ловушка для ботов (`honeypotFilled`)»,
+// «нормализация текста комментария (`cleanText`)», «адрес возврата после входа
+// (`safeNext`/`nextUrl`)», «ключ ссылки (`parseVerifier`)», «секрет и его сравнение
+// (`secretHash`/`equalSecret`)», «граница партиции (`partitionBounds`)». Половина из них
+// не проверялась ничем: правило «по одному экземпляру» было написано, но не обеспечено —
+// а это ровно тот случай, когда гейт обязан ловить копию, потому что по diff'у её не видно.
+//
+// ⚠️ Определение ищется и ЭКСПОРТИРУЕМОЕ, и ЛОКАЛЬНОЕ: локальная копия правила в
+// потребителе — самая частая форма копии, и «экспорт» её не спасает.
 
 /** Код без строк-комментариев: `//`, `*` (продолжение JSDoc) и `/*`. */
 function codeOnly(text) {
@@ -220,7 +234,7 @@ function codeOnly(text) {
     .join("\n");
 }
 
-const SCAN_DIRS = ["lib", "collections", "components", "app", "scripts"];
+const SCAN_DIRS = ["lib", "collections", "components", "app", "scripts", "migrations"];
 const scanFiles = [];
 for (const dir of SCAN_DIRS) {
   const full = path.join(ROOT, dir);
@@ -234,11 +248,22 @@ for (const dir of SCAN_DIRS) {
 }
 const codeByFile = new Map(scanFiles.map((f) => [f, codeOnly(read(f))]));
 
+/**
+ * Определение функции — экспортируемое или локальное.
+ *
+ * `\b` в конце обязателен: без него «function plural» поймал бы и «function pluralIndex».
+ */
+const defOf = (name) =>
+  new RegExp(
+    `^(?:export\\s+)?(?:async\\s+)?function\\s+${name}\\b|^(?:export\\s+)?const\\s+${name}\\b`,
+    "m",
+  );
+
 const PRIMITIVES = [
   {
     what: "календарная дата суток",
     owner: "lib/day.ts",
-    def: "export function utcDay",
+    def: defOf("utcDay"),
     users: [
       ["lib/comments.ts", /from "\.\/day\.ts"/],
       ["lib/crowd-signals.ts", /from "\.\/day\.ts"/],
@@ -254,9 +279,62 @@ const PRIMITIVES = [
     copies: [["scripts/check-track.mjs", /toISOString\(\)\.slice\(0, 10\)/]],
   },
   {
+    // Начало суток — тот же календарь, что и `utcDay`: «за сутки» у комментариев
+    // считается по моменту, а не по колонке даты, и оба ответа обязаны быть об одном дне.
+    what: "начало календарных суток",
+    owner: "lib/day.ts",
+    def: defOf("utcDayStart"),
+    users: [
+      ["lib/comments.ts", /from "\.\/day\.ts"/],
+      ["scripts/check-authz.mjs", /from "\.\.\/lib\/day\.ts"/],
+    ],
+  },
+  {
+    // Нормализация номера: карма, комментарии и витрина висят на ОДНОМ ключе. Две
+    // нормализации означали бы, что карма и комментарий на один телефон висят на разных
+    // ключах — и связать их нечем.
+    what: "нормализация номера",
+    owner: "lib/phone-key.ts",
+    def: defOf("phoneKey"),
+    users: [
+      ["lib/karma.ts", /from "\.\/phone-key\.ts"/],
+      ["lib/comments.ts", /from "\.\/phone-key\.ts"/],
+      ["lib/entry-edits.ts", /from "\.\/phone-key\.ts"/],
+      ["lib/hot-numbers.ts", /from "\.\/phone-key\.ts"/],
+      ["app/(app)/api/karma/route.ts", /from "@\/lib\/phone-key"/],
+      ["app/(app)/api/comment/route.ts", /from "@\/lib\/phone-key"/],
+      ["app/(app)/api/suggest/route.ts", /from "@\/lib\/phone-key"/],
+      ["components/KarmaVote.tsx", /from "@\/lib\/phone-key"/],
+      ["components/CallPhones.tsx", /from "@\/lib\/phone-key"/],
+      ["components/EntryComments.tsx", /from "@\/lib\/phone-key"/],
+      ["components/SuggestForm.tsx", /from "@\/lib\/phone-key"/],
+    ],
+  },
+  {
+    // Форма множественного числа: «одна / две-четыре / много». Правило было написано
+    // дважды и в двух видах, и формулировки разошлись, а числа — нет.
+    what: "форма множественного числа",
+    owner: "lib/plural.ts",
+    def: defOf("plural"),
+    users: [
+      ["lib/crowd-signals.ts", /from "\.\/plural\.ts"/],
+      ["lib/shelves.ts", /from "\.\/plural\.ts"/],
+      ["scripts/check-track.mjs", /import\("\.\.\/lib\/plural\.ts"\)/],
+    ],
+  },
+  {
+    what: "индекс формы множественного числа",
+    owner: "lib/plural.ts",
+    def: defOf("pluralIndex"),
+    users: [
+      ["lib/shelves.ts", /from "\.\/plural\.ts"/],
+      ["scripts/check-track.mjs", /import\("\.\.\/lib\/plural\.ts"\)/],
+    ],
+  },
+  {
     what: "нормализация текста комментария",
     owner: "lib/comment-text.ts",
-    def: "export function cleanText",
+    def: defOf("cleanText"),
     users: [
       ["lib/comments.ts", /from "\.\/comment-text\.ts"/],
       ["components/EntryComments.tsx", /from "@\/lib\/comment-text"/],
@@ -272,7 +350,7 @@ const PRIMITIVES = [
     // `lib/rating-self-vote.ts` (закрыт этой сессией).
     what: "идентификатор, который примет база",
     owner: "lib/request-input.ts",
-    def: "export function isDbInt",
+    def: defOf("isDbInt"),
     users: [
       ["lib/ratings.ts", /from "\.\/request-input\.ts"/],
       ["lib/rating-self-vote.ts", /from "\.\/request-input\.ts"/],
@@ -285,13 +363,63 @@ const PRIMITIVES = [
     copies: [["lib/rating-self-vote.ts", /Number\.isInteger/]],
   },
   {
+    // Идентификатор из тела запроса: правило было написано в девяти роутах, и все девять
+    // проверяли не то, что на самом деле нужно базе.
+    what: "идентификатор из тела запроса",
+    owner: "lib/request-input.ts",
+    def: defOf("idOf"),
+    users: [
+      ["app/(app)/api/claim/route.ts", /from "@\/lib\/request-input"/],
+      ["app/(app)/api/karma/route.ts", /from "@\/lib\/request-input"/],
+      ["app/(app)/api/rate/route.ts", /from "@\/lib\/request-input"/],
+      ["app/(app)/api/signal/route.ts", /from "@\/lib\/request-input"/],
+      ["app/(app)/api/order/route.ts", /from "@\/lib\/request-input"/],
+      ["app/(app)/api/cabinet/route.ts", /from "@\/lib\/request-input"/],
+      ["app/(app)/api/suggest/route.ts", /from "@\/lib\/request-input"/],
+      ["app/(app)/api/track/route.ts", /from "@\/lib\/request-input"/],
+      ["app/(app)/api/comment/route.ts", /from "@\/lib\/request-input"/],
+    ],
+  },
+  {
+    // Псевдоним устройства: правило верное, но написанное в пяти местах.
+    what: "псевдоним устройства",
+    owner: "lib/request-input.ts",
+    def: defOf("installIdOf"),
+    users: [
+      ["app/(app)/api/karma/route.ts", /from "@\/lib\/request-input"/],
+      ["app/(app)/api/rate/route.ts", /from "@\/lib\/request-input"/],
+      ["app/(app)/api/signal/route.ts", /from "@\/lib\/request-input"/],
+      ["app/(app)/api/track/route.ts", /from "@\/lib\/request-input"/],
+      ["app/(app)/api/comment/route.ts", /from "@\/lib\/request-input"/],
+    ],
+  },
+  {
+    // Текст от человека: правило одно на весь продукт — строка, пришедшая от человека,
+    // попадает в базу и в интерфейс обрезанной по краям и по длине.
+    what: "текст от человека",
+    owner: "lib/request-input.ts",
+    def: defOf("textOf"),
+    users: [
+      ["lib/market.ts", /from "\.\/request-input\.ts"/],
+      ["lib/entry-edits.ts", /from "\.\/request-input\.ts"/],
+      ["lib/shelves.ts", /from "\.\/request-input\.ts"/],
+      ["lib/sites.ts", /from "\.\/request-input\.ts"/],
+      ["lib/track-share.ts", /from "\.\/request-input\.ts"/],
+      ["app/(app)/api/order/route.ts", /from "@\/lib\/request-input"/],
+      ["app/(app)/api/suggest/route.ts", /from "@\/lib\/request-input"/],
+      ["app/(app)/nomera/page.tsx", /from "@\/lib\/request-input"/],
+      ["app/(app)/dannye/page.tsx", /from "@\/lib\/request-input"/],
+      ["scripts/check-authz.mjs", /from "\.\.\/lib\/request-input\.ts"/],
+    ],
+  },
+  {
     // Ловушка для ботов: «поле-ловушка заполнено → отвечаем как будто всё хорошо».
     // Правило было написано в трёх роутах и в трёх видах, а поведение у копий было одно:
     // правка формы ловушки разошлась бы по трём местам тихо — и ни одна правка ничего
     // не сказала бы остальным.
     what: "ловушка для ботов (honeypot)",
     owner: "lib/request-input.ts",
-    def: "export function honeypotFilled",
+    def: defOf("honeypotFilled"),
     users: [
       ["app/(app)/api/order/route.ts", /honeypotFilled\(body\.website\)/],
       ["app/(app)/api/comment/route.ts", /honeypotFilled\(body\.website\)/],
@@ -305,10 +433,80 @@ const PRIMITIVES = [
       ["app/(app)/api/suggest/route.ts", /textOf\(body\.website|body\.website\.trim\(/],
     ],
   },
+  {
+    // Адрес возврата после входа: правило обязано проверяться гейтом, а гейт зовёт
+    // настоящие функции — поэтому в самом модуле нет ни одного импорта.
+    what: "путь возврата после входа",
+    owner: "lib/safe-next.ts",
+    def: defOf("safeNext"),
+    users: [
+      ["app/(app)/api/auth/oidc/start/route.ts", /from "@\/lib\/safe-next"/],
+      ["lib/oidc-flow.ts", /from "\.\/safe-next\.ts"/],
+      ["scripts/check-authz.mjs", /from "\.\.\/lib\/safe-next\.ts"/],
+    ],
+  },
+  {
+    // Адрес возврата СОБИРАЕТСЯ только здесь: второго места, где он строится, быть не
+    // должно — иначе правило снова разъедется между проверкой и строкой `new URL(...)`.
+    what: "адрес возврата после входа",
+    owner: "lib/safe-next.ts",
+    def: defOf("nextUrl"),
+    users: [
+      ["app/(app)/api/auth/oidc/callback/route.ts", /from "@\/lib\/safe-next"/],
+      ["scripts/check-authz.mjs", /from "\.\.\/lib\/safe-next\.ts"/],
+    ],
+  },
+  {
+    // Ключ ссылки — секрет, и «похожий на ключ» для прав доступа и для переписки должно
+    // означать одно и то же. Разойдутся — поездка откроется, а чат в ней нет.
+    what: "ключ ссылки",
+    owner: "lib/track-share.ts",
+    def: defOf("parseVerifier"),
+    users: [
+      ["app/(app)/api/t/[lookup]/route.ts", /from "@\/lib\/track-share"/],
+      ["app/(app)/api/t/[lookup]/chat/route.ts", /from "@\/lib\/track-share"/],
+      ["scripts/check-authz.mjs", /from "\.\.\/lib\/track-share\.ts"/],
+    ],
+  },
+  {
+    // В базе лежит хэш, и сравнивать его надо с хэшем же. Две реализации этого хэша
+    // разъехались бы тихо: одна посчитала бы «своё» и сверила бы с чужим — верный ключ
+    // отвергался бы, и человек не смог бы открыть свою же поездку.
+    what: "хэш секрета",
+    owner: "lib/track-crypto.ts",
+    def: defOf("secretHash"),
+    users: [
+      ["lib/track-access.ts", /from "\.\/track-crypto\.ts"/],
+      ["lib/track-share.ts", /from "\.\/track-crypto\.ts"/],
+      ["lib/track-trips.ts", /from "\.\/track-crypto\.ts"/],
+      ["scripts/check-track.mjs", /import\("\.\.\/lib\/track-crypto\.ts"\)/],
+    ],
+  },
+  {
+    // Сравнение секретов без утечки по времени — тем же примитивом, что и хэш: иначе
+    // «сравнить, не утекая по времени» пишут в каждом месте по-своему.
+    what: "сравнение секретов",
+    owner: "lib/track-crypto.ts",
+    def: defOf("equalSecret"),
+    users: [
+      ["lib/track-access.ts", /from "\.\/track-crypto\.ts"/],
+      ["scripts/check-track.mjs", /import\("\.\.\/lib\/track-crypto\.ts"\)/],
+    ],
+  },
+  {
+    // Граница партиции — каталог и выражение границы написаны один раз, и оба
+    // потребителя берут один и тот же список.
+    what: "граница партиции",
+    owner: "lib/track-maintenance.ts",
+    def: defOf("partitionBounds"),
+    users: [
+      ["scripts/check-track.mjs", /import\("\.\.\/lib\/track-maintenance\.ts"\)/],
+    ],
+  },
 ];
 
 for (const p of PRIMITIVES) {
-  const defined = [...codeByFile.entries()].filter(([, code]) => code.includes(p.def)).map(([f]) => f);
+  const defined = [...codeByFile.entries()].filter(([, code]) => p.def.test(code)).map(([f]) => f);
   if (defined.length === 1 && defined[0] === p.owner) {
     ok(`примитив: ${p.what} — определён один раз (${p.owner})`);
   } else {
