@@ -8,6 +8,7 @@ import {
   rejectEntryEdit,
 } from "@/lib/entry-edits";
 import { commentsReady, demandByOwner, hideByStaff, restoreByStaff } from "@/lib/comments";
+import { idOf } from "@/lib/request-input";
 
 // Действия кабинета. Владелец: card (правка своей карточки), seen/done (вызов),
 // comment_demand (требование удалить комментарий о своей карточке).
@@ -30,11 +31,11 @@ export async function POST(request: Request) {
   const { user } = await payload.auth({ headers: request.headers });
   if (!user) return bad("Нужно войти.", 401);
   const userId = Number(user.id);
-  const id = typeof body.id === "number" && Number.isInteger(body.id) ? body.id : NaN;
+  const id = idOf(body.id);
 
   switch (body.action) {
     case "card": {
-      if (!Number.isInteger(id)) return bad("Нужен id карточки.");
+      if (id === null) return bad("Нужен id карточки.");
       const patch: CardPatch = {
         description: typeof body.description === "string" ? body.description : undefined,
         address: typeof body.address === "string" ? body.address : undefined,
@@ -51,13 +52,13 @@ export async function POST(request: Request) {
     }
     case "seen":
     case "done": {
-      if (!Number.isInteger(id)) return bad("Нужен id вызова.");
+      if (id === null) return bad("Нужен id вызова.");
       const ok = await markRequest(payload, userId, id, body.action);
       return ok ? NextResponse.json({ ok: true }) : bad("Вызов не найден.", 404);
     }
     case "worker_add":
     case "worker_remove": {
-      if (!Number.isInteger(id)) return bad("Нужен id карточки.");
+      if (id === null) return bad("Нужен id карточки.");
       const mine = (await ownedEntries(payload, userId)).some((e) => e.id === id);
       if (!mine) return bad("Это не ваша карточка.", 403);
       if (body.action === "worker_add") {
@@ -68,16 +69,17 @@ export async function POST(request: Request) {
       // значение в `integer`-параметре — это ошибка разбора базы («неверный синтаксис для
       // типа integer: "NaN"»), а не «такого работника нет». Раньше здесь стоял `NaN` для
       // любого не-числа, и запрос падал необработанно: вместо 404 человек получал 500.
-      if (typeof body.workerId !== "number" || !Number.isInteger(body.workerId)) {
+      const workerId = idOf(body.workerId);
+      if (workerId === null) {
         return bad("Работник не найден.", 404);
       }
-      const ok = await removeWorker(id, body.workerId);
+      const ok = await removeWorker(id, workerId);
       return ok ? NextResponse.json({ ok: true }) : bad("Работник не найден.", 404);
     }
     case "approve":
     case "reject": {
       if (user.role !== "superadmin") return bad("Только персонал.", 403);
-      if (!Number.isInteger(id)) return bad("Нужен id заявки.");
+      if (id === null) return bad("Нужен id заявки.");
       if (body.action === "reject") {
         const done = await rejectClaim(id);
         return done ? NextResponse.json({ ok: true }) : bad("Заявка не найдена.", 404);
@@ -101,7 +103,7 @@ export async function POST(request: Request) {
     case "edit_approve":
     case "edit_reject": {
       if (user.role !== "superadmin") return bad("Только персонал.", 403);
-      if (!Number.isInteger(id)) return bad("Нужен id правки.");
+      if (id === null) return bad("Нужен id правки.");
       if (!(await entryEditsReady())) return bad("Очередь правок пока недоступна.", 503);
       if (body.action === "edit_reject") {
         return (await rejectEntryEdit(id))
@@ -118,7 +120,7 @@ export async function POST(request: Request) {
     case "comment_hide":
     case "comment_restore": {
       if (user.role !== "superadmin") return bad("Только персонал.", 403);
-      if (!Number.isInteger(id)) return bad("Нужен id комментария.");
+      if (id === null) return bad("Нужен id комментария.");
       if (!(await commentsReady())) return bad("Комментарии пока недоступны.", 503);
       const ok = body.action === "comment_hide" ? await hideByStaff(id) : await restoreByStaff(id);
       return ok ? NextResponse.json({ ok: true }) : bad("Комментарий не найден.", 404);
@@ -126,7 +128,7 @@ export async function POST(request: Request) {
     case "comment_demand": {
       // Требование — владельцу карточки, и только о своей: сверка по owner_id, как у
       // остальных действий владельца. Исход возвращается всегда, а не молчаливое ok.
-      if (!Number.isInteger(id)) return bad("Нужен id комментария.");
+      if (id === null) return bad("Нужен id комментария.");
       if (!(await commentsReady())) return bad("Комментарии пока недоступны.", 503);
       const mine = (await ownedEntries(payload, userId)).map((e) => e.id);
       if (mine.length === 0) return bad("У вас нет карточек.", 403);

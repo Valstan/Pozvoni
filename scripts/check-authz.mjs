@@ -27,6 +27,9 @@ import {
   SESSION_COOKIE_OPTIONS,
 } from "../lib/session-cookie.ts";
 import { updateOwnCard } from "../lib/market.ts";
+import { idFromText, idOf, installIdOf, isDbInt, DB_INT_MAX, DB_INT_MIN } from "../lib/request-input.ts";
+import { publishedEntry } from "../lib/published-entry.ts";
+import { updateMonth } from "../lib/entry-trust.ts";
 
 let failed = 0;
 const ok = (m) => console.log(`✓ ${m}`);
@@ -496,6 +499,83 @@ eq(acceptablePhone(""), false, "номер в очередь правок: пу�
   eq(opts.secure, true, "кука прохода: Secure всегда");
   eq(opts.path, "/api/auth/oidc", "кука прохода: путь ограничен роутами входа");
   eq(opts.maxAge > 0, true, "кука прохода: срок есть");
+}
+
+// ── 15. Идентификатор из тела запроса — тот, который база примет ─────────────────────────
+//
+// ⚠️ Что именно здесь ловится. `Number.isInteger(1e21)` — истина, а колонка `integer` в
+// PostgreSQL — 32 бита со знаком. Такое значение доходило до запроса и роняло его
+// («целое вне диапазона»), а исключение уходило наружу пятисоткой — в том числе на
+// публичных эндпоинтах, где вход не нужен: `GET /api/comment?entryId=2147483648`.
+//
+// Проверяется правило, а не текст: «целое» и «целое, которое примет база» — разные вещи.
+
+eq(isDbInt(DB_INT_MAX), true, "id: верхняя граница int4 принимается");
+eq(isDbInt(DB_INT_MIN), true, "id: нижняя граница int4 принимается");
+eq(isDbInt(DB_INT_MAX + 1), false, "id: на единицу выше int4 — не принимается");
+eq(isDbInt(DB_INT_MIN - 1), false, "id: на единицу ниже int4 — не принимается");
+eq(isDbInt(1e21), false, "id: целое, но вне int4 — не принимается (Number.isInteger тут истина)");
+eq(isDbInt(1.5), false, "id: дробное — не принимается");
+eq(isDbInt(NaN), false, "id: NaN — не принимается");
+eq(isDbInt("7"), false, "id: строка вместо числа — не принимается");
+eq(isDbInt(null), false, "id: вместо числа ничего — не принимается");
+
+eq(idOf(7), 7, "id: обычное число возвращается как есть");
+eq(idOf(DB_INT_MAX + 1), null, "id: вне int4 — null");
+eq(idOf("7"), null, "id: строка вместо числа — null");
+
+eq(idFromText("7"), 7, "id из строки запроса: обычное число");
+eq(idFromText(String(DB_INT_MAX)), DB_INT_MAX, "id из строки запроса: верхняя граница int4");
+eq(idFromText("2147483648"), null, "id из строки запроса: на единицу выше int4 — null");
+eq(idFromText("1e21"), null, "id из строки запроса: 1e21 — null");
+eq(idFromText("abc"), null, "id из строки запроса: не число — null");
+eq(idFromText(""), null, "id из строки запроса: пусто — null");
+eq(idFromText(null), null, "id из строки запроса: параметра нет — null");
+
+// Псевдоним устройства: правило одно, и раньше оно было написано в пяти роутах.
+eq(installIdOf("x".repeat(16)), "x".repeat(16), "installId: ровно 16 символов принимается");
+eq(installIdOf("x".repeat(128)), "x".repeat(128), "installId: ровно 128 символов принимается");
+eq(installIdOf("  " + "x".repeat(16) + "  "), "x".repeat(16), "installId: края обрезаются");
+eq(installIdOf("x".repeat(15)), null, "installId: короче 16 символов — null");
+eq(installIdOf("x".repeat(129)), null, "installId: длиннее 128 символов — null");
+eq(installIdOf(""), null, "installId: пусто — null");
+eq(installIdOf(1234567890123456), null, "installId: не строка — null");
+
+// ⚠️ Публичная точка входа. `publishedEntry` — общий путь ко всем эндпоинтам, которые
+// смотрят карточку, и раньше он строил запрос с id, который база не примет. Проверка
+// вызывает НАСТОЯЩУЮ функцию: она обязана вернуть null ДО похода в базу, иначе исключение
+// ушло бы наружу пятисоткой.
+eq(await publishedEntry(DB_INT_MAX + 1), null,
+  "опубликованная карточка: id вне int4 — «нет такой карточки», а не падение");
+
+// ── 16. Бейдж месяца считается по UTC, а не по местному времени ────────────────────────
+//
+// Дата в бейдже — календарная, и весь продукт считает календарь по UTC (`lib/day.ts`).
+// Прежде стояли локальные геттеры, и результат зависел от машины: на боксе (Москва) правка
+// 31 декабря в 21:30 UTC попадала в «январь 2027», на машине в UTC — в «декабрь 2026».
+//
+// ⚠️ Проверка принудительно ставит часовую пояс: без этого на машине в UTC она прошла бы
+// и на старом коде, то есть ничего бы не доказывала.
+{
+  const tzBefore = process.env.TZ;
+  const iso = "2026-12-31T21:30:00.000Z";
+  try {
+    process.env.TZ = "UTC";
+    const underUtc = updateMonth(iso);
+    process.env.TZ = "Europe/Moscow";
+    const underMoscow = updateMonth(iso);
+    // На старом коде здесь было «января 2027» против «декабря 2026» — гейт и ловил бы
+    // именно расхождение между машинами, а не «правильный ответ на конкретной машине».
+    eq(underMoscow, underUtc, "месяц: результат не зависит от часового пояса машины");
+    eq(underMoscow, "декабря 2026", "месяц: 31 декабря 21:30 UTC — декабрь, а не январь");
+    eq(updateMonth("2026-12-31T20:30:00.000Z"), "декабря 2026", "месяц: 31 декабря 20:30 UTC — декабрь");
+    eq(updateMonth("2027-01-01T00:30:00.000Z"), "января 2027", "месяц: 1 января 00:30 UTC — январь");
+  } finally {
+    if (tzBefore === undefined) delete process.env.TZ;
+    else process.env.TZ = tzBefore;
+  }
+  eq(updateMonth(null), null, "месяц: нет даты — нет бейджа");
+  eq(updateMonth("не дата"), null, "месяц: мусор на входе — нет бейджа");
 }
 
 if (failed > 0) {

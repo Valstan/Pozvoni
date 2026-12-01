@@ -3,6 +3,7 @@ import { checkRecordingGate } from "@/lib/track-gate";
 import { finishTrip, ingestPoints, MAX_BATCH, startTrip } from "@/lib/track-trips";
 import { allOk, createShare, listShares, revokeShare, setLive } from "@/lib/track-share";
 import { passengerMessages, passengerSend, setContactPhone, MAX_TEXT } from "@/lib/track-chat";
+import { idOf, installIdOf } from "@/lib/request-input";
 import type { TrackPoint } from "@/lib/track-crypto";
 
 // Запись поездки — один эндпоинт на все действия, а не маршрут на каждое.
@@ -75,15 +76,15 @@ export async function POST(request: Request) {
   if (action === "start") {
     // install_id порождается клиентом и живёт локально (M0.A §6.2.2). Сюда приезжает
     // только он сам, а в базу уходит его HMAC — дамп не отвечает «какое устройство».
-    const installId = typeof body.installId === "string" ? body.installId.trim() : "";
-    if (installId.length < 16 || installId.length > 128) return bad("Неверный installId.");
+    const installId = installIdOf(body.installId);
+    if (installId === null) return bad("Неверный installId.");
     const trip = await startTrip(installId);
     return NextResponse.json(trip);
   }
 
-  const tripId = typeof body.tripId === "number" ? body.tripId : NaN;
+  const tripId = idOf(body.tripId);
   const writeToken = typeof body.writeToken === "string" ? body.writeToken : "";
-  if (!Number.isInteger(tripId) || !writeToken) return bad("Нужны tripId и writeToken.");
+  if (tripId === null || !writeToken) return bad("Нужны tripId и writeToken.");
 
   if (action === "points") {
     const raw = Array.isArray(body.points) ? body.points : null;
@@ -93,10 +94,13 @@ export async function POST(request: Request) {
     const points: { seq: number; point: TrackPoint }[] = [];
     for (const item of raw) {
       const rec = item as Record<string, unknown>;
-      const seq = typeof rec?.seq === "number" && Number.isInteger(rec.seq) && rec.seq >= 0
-        ? rec.seq : null;
+      // Порядковый номер точки — целое `integer` в базе (`track.point.seq`), и диапазон
+      // int4 тут обязателен: значение вне него база не примет («целое вне диапазона»), а
+      // исключение ушло бы наружу пятисоткой. Остальные числа точки того же пакета
+      // ограничены выше — `parsePoint`.
+      const seq = idOf(rec?.seq);
       const point = parsePoint(rec?.point);
-      if (seq === null || !point) return bad("Неверная точка в пачке.");
+      if (seq === null || seq < 0 || !point) return bad("Неверная точка в пачке.");
       points.push({ seq, point });
     }
 
@@ -104,6 +108,7 @@ export async function POST(request: Request) {
     if (!result.ok) {
       if (result.reason === "closed") return bad("Поездка уже закрыта.", 409);
       if (result.reason === "too_many") return bad(`Не больше ${MAX_BATCH} точек за раз.`, 413);
+      if (result.reason === "bad_seq") return bad("Неверная точка в пачке.");
       return bad("Поездка не найдена.", 404);
     }
     return NextResponse.json({ ok: true, accepted: result.accepted, total: result.total });
@@ -130,8 +135,8 @@ export async function POST(request: Request) {
   }
 
   if (action === "revoke") {
-    const shareId = typeof body.shareId === "number" ? body.shareId : NaN;
-    if (!Number.isInteger(shareId)) return bad("Нужен shareId.");
+    const shareId = idOf(body.shareId);
+    if (shareId === null) return bad("Нужен shareId.");
     const done = await revokeShare(tripId, writeToken, shareId);
     return done ? NextResponse.json({ ok: true }) : bad("Ссылка не найдена.", 404);
   }

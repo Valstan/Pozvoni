@@ -4,6 +4,7 @@ import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
 import { isOwnCard } from "@/lib/rating-self-vote";
 import { sessionUserId } from "@/lib/session";
+import { idOf, installIdOf } from "@/lib/request-input";
 
 // Звёзды бизнесу или его работнику (спринт 9). Тело: { entryId, workerId?, stars, installId }.
 // Анонимно — решение владельца 2026-09-10; один голос на устройство в день — первичный ключ.
@@ -16,11 +17,14 @@ const bad = (m: string, status = 400) => NextResponse.json({ error: m }, { statu
 export async function POST(request: Request) {
   let body: Record<string, unknown>;
   try { body = (await request.json()) as Record<string, unknown>; } catch { return bad("Неверный запрос."); }
-  const entryId = typeof body.entryId === "number" && Number.isInteger(body.entryId) ? body.entryId : NaN;
-  const workerId = typeof body.workerId === "number" && Number.isInteger(body.workerId) && body.workerId > 0 ? body.workerId : 0;
+  const entryId = idOf(body.entryId);
+  // Работник: любое НЕПРИГОДНОЕ значение — как «работника нет» (0 = голос за фирму).
+  // Значение вне диапазона int4 раньше доходило до базы и роняло запрос.
+  const rawWorkerId = idOf(body.workerId);
+  const workerId = rawWorkerId !== null && rawWorkerId > 0 ? rawWorkerId : 0;
   const stars = typeof body.stars === "number" ? body.stars : NaN;
-  const installId = typeof body.installId === "string" ? body.installId.trim() : "";
-  if (!Number.isInteger(entryId) || installId.length < 16 || installId.length > 128) return bad("Нужны entryId и installId.");
+  const installId = installIdOf(body.installId);
+  if (entryId === null || installId === null) return bad("Нужны entryId и installId.");
 
   // Потолка не было: каждый POST идёт в пул соединений, общий с приёмом трасс. Ключ —
   // ресурс, а не клиент (адресов посетителей приложение намеренно не читает).

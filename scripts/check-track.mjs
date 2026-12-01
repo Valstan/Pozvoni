@@ -872,6 +872,38 @@ try {
     const r3 = await trips.ingestPoints(h.tripId, h.writeToken, batch(20, 60));
     eq(r3.ok && r3.accepted, 20, "досылка с перекрытием через ingestPoints");
 
+    // ⚠️ Порядковый номер точки — целое `integer` в базе (`track.point.seq`) и 32-битное
+    // поле в AAD. Значение вне int4 база не примет, а исключение ушло бы из роута
+    // наружу пятисоткой. Раньше номер не был ограничен ни в роуте, ни в модуле.
+    //
+    // Сначала — что именно база отвергает: иначе утверждение «модуль не строит запрос из
+    // такого значения» повисало бы в воздухе.
+    {
+      let refused = false;
+      try {
+        await pool.query(
+          `INSERT INTO track.point (day, trip_id, seq, pt) VALUES ('2026-09-07', 999999, 2147483648, '\\x00'::bytea)`,
+        );
+      } catch (e) {
+        refused = /вне диапазона|out of range/i.test(e instanceof Error ? e.message : String(e));
+      }
+      eq(refused, true, "база не принимает порядковый номер вне диапазона int4");
+
+      let badSeq = null;
+      try {
+        badSeq = await trips.ingestPoints(h.tripId, h.writeToken, [
+          { seq: 2147483648, point: mkPoint(0) },
+        ]);
+      } catch (e) {
+        fail(`приём упал на номере вне диапазона int4: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      if (badSeq) {
+        (!badSeq.ok && badSeq.reason === "bad_seq")
+          ? ok("приём отклоняет номер вне диапазона int4 — до запроса к базе")
+          : fail(`номер вне диапазона принят: ${JSON.stringify(badSeq)}`);
+      }
+    }
+
     // Внутренний trip_id — маленькое целое и перебирается за секунды. Без токена приём был
     // бы открыт любому, кто умеет считать, поэтому чужой токен обязан выглядеть как
     // «поездки нет», а не как «поездка есть, но не ваша».

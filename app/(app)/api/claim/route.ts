@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createClaim, marketReady } from "@/lib/market";
 import { limited } from "@/lib/rate-limit";
 import { publishedEntry } from "@/lib/published-entry";
+import { idOf } from "@/lib/request-input";
 
 // «Это мой бизнес»: заявка от вошедшего посетителя на опубликованную запись.
 // Подтверждает персонал звонком (см. lib/market-ddl.ts). Тело: { entryId }.
@@ -12,8 +13,8 @@ const bad = (m: string, status = 400) => NextResponse.json({ error: m }, { statu
 export async function POST(request: Request) {
   let body: { entryId?: unknown };
   try { body = (await request.json()) as { entryId?: unknown }; } catch { return bad("Неверный запрос."); }
-  const entryId = typeof body.entryId === "number" && Number.isInteger(body.entryId) ? body.entryId : NaN;
-  if (!Number.isInteger(entryId)) return bad("Нужен entryId.");
+  const entryId = idOf(body.entryId);
+  if (entryId === null) return bad("Нужен entryId.");
   if (!(await marketReady())) return bad("Кабинеты пока недоступны.", 503);
 
   const { getPayload } = await import("payload");
