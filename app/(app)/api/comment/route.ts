@@ -13,6 +13,7 @@ import {
 import { ORG_KEY, phoneKey } from "@/lib/phone-key";
 import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
+import { idFromText, idOf, installIdOf } from "@/lib/request-input";
 
 // Комментарии под номерами справочника (решение владельца 2026-09-10). Логика —
 // lib/comments.ts, правила для людей — /pravila, разбор — docs/COMMENTS.md.
@@ -44,15 +45,15 @@ const SAID: Record<BadText | "too_many", string> = {
   too_many: "С одного устройства — не больше 3 комментариев к карточке и 10 всего за сутки.",
 };
 
-const intOf = (v: unknown): number =>
-  typeof v === "number" && Number.isInteger(v) ? v : NaN;
-
 export async function GET(request: Request) {
   const url = new URL(request.url);
-  const entryId = Number(url.searchParams.get("entryId"));
+  const entryId = idFromText(url.searchParams.get("entryId"));
   const beforeRaw = url.searchParams.get("before");
-  const before = beforeRaw ? Number(beforeRaw) : null;
-  if (!Number.isInteger(entryId) || (before !== null && !Number.isInteger(before))) {
+  const before = beforeRaw ? idFromText(beforeRaw) : null;
+  // ⚠️ `before` — тоже идентификатор (курсор по id), и он уходит в запрос как `integer`:
+  // значение вне int4 роняло бы его. Поэтому и он проходит через то же правило.
+  const beforeBad = beforeRaw !== null && beforeRaw !== "" && before === null;
+  if (entryId === null || beforeBad) {
     return bad("Нужен entryId.");
   }
   if (!(await commentsReady())) return bad("Комментарии пока недоступны.", 503);
@@ -74,15 +75,15 @@ export async function POST(request: Request) {
   }
 
   // Та же проверка, что у краудсигналов и кармы: псевдоним устройства — не любая строка.
-  const installId = typeof body.installId === "string" ? body.installId.trim() : "";
-  if (installId.length < 16 || installId.length > 128) return bad("Нужен installId.");
+  const installId = installIdOf(body.installId);
+  if (installId === null) return bad("Нужен installId.");
   if (!(await commentsReady())) return bad("Комментарии пока недоступны.", 503);
 
   const action = body.action ?? "add";
 
   if (action === "report" || action === "remove") {
-    const commentId = intOf(body.commentId);
-    if (!Number.isInteger(commentId)) return bad("Нужен commentId.");
+    const commentId = idOf(body.commentId);
+    if (commentId === null) return bad("Нужен commentId.");
     if (limited(`cmt-act:${commentId}`, 30)) return bad("Слишком часто — попробуйте позже.", 429);
     if (action === "report") {
       // ⚠️ Общий потолок именно здесь, до записи в базу. Раньше он стоял только на ветке
@@ -112,8 +113,8 @@ export async function POST(request: Request) {
   // Honeypot: бот не узнаёт, что его поймали.
   if (typeof body.website === "string" && body.website.trim()) return json({ ok: true });
 
-  const entryId = intOf(body.entryId);
-  if (!Number.isInteger(entryId)) return bad("Нужен entryId.");
+  const entryId = idOf(body.entryId);
+  if (entryId === null) return bad("Нужен entryId.");
   // Ключ — ресурс, не клиент: адресов посетителей у приложения нет. Пять в минуту на
   // карточку и шестьдесят в час на весь сайт — своё число, а не списанное с /api/suggest:
   // комментариев к одной карточке законно больше, чем предложений на весь справочник.

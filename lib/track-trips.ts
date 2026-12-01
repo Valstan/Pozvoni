@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { trackPool } from "./track-db.ts";
 import { ensurePartitions } from "./track-maintenance.ts";
 import { utcDay } from "./day.ts"; // общий примитив календарной даты (`day` всех точек поездки)
+import { isDbInt } from "./request-input.ts";
 import {
   currentEpoch,
   equalSecret,
@@ -127,7 +128,7 @@ export async function authorizeWrite(tripId: number, writeToken: string): Promis
 
 export type IngestResult =
   | { ok: true; accepted: number; total: number }
-  | { ok: false; reason: "not_found" | "closed" | "too_many" };
+  | { ok: false; reason: "not_found" | "closed" | "too_many" | "bad_seq" };
 
 /**
  * Принять пачку точек. Идемпотентно: повтор той же пачки не создаёт дублей, досылка с
@@ -145,6 +146,14 @@ export async function ingestPoints(
 ): Promise<IngestResult> {
   if (points.length === 0) return { ok: true, accepted: 0, total: 0 };
   if (points.length > MAX_BATCH) return { ok: false, reason: "too_many" };
+
+  // ⚠️ Порядковый номер точки — целое `integer` в базе (`track.point.seq`), и тот же
+  // номер входит в AAD как 32-битное поле. Значение вне диапазона int4 база не примет
+  // («целое вне диапазона»), а исключение ушло бы из роута наружу пятисоткой.
+  //
+  // Проверка здесь, а не только в роуте: модуль, который пишет в базу, не строит запрос
+  // из значения, которое база не примет. Роут отсекает такое раньше — но и модуль обязан.
+  if (points.some((p) => !isDbInt(p.seq) || p.seq < 0)) return { ok: false, reason: "bad_seq" };
 
   const t = await authorizeTrip(tripId, writeToken);
   if (!t) return { ok: false, reason: "not_found" };

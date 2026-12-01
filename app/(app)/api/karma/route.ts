@@ -4,6 +4,7 @@ import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
 import { ORG_KEY, phoneKey } from "@/lib/phone-key";
 import { phoneKeysOf } from "@/lib/comments";
+import { idOf, installIdOf } from "@/lib/request-input";
 
 // Карма: { entryId, phone?, value: 1 | -1, installId }.
 //
@@ -33,13 +34,12 @@ export async function POST(request: Request) {
     return bad("Неверный запрос.");
   }
 
-  const entryId =
-    typeof body.entryId === "number" && Number.isInteger(body.entryId) ? body.entryId : NaN;
-  const installId = typeof body.installId === "string" ? body.installId.trim() : "";
+  const entryId = idOf(body.entryId);
+  const installId = installIdOf(body.installId);
   const phone = typeof body.phone === "string" ? body.phone : "";
   const value: Vote | null = body.value === 1 ? 1 : body.value === -1 ? -1 : null;
 
-  if (!Number.isInteger(entryId) || installId.length < 16 || installId.length > 128) {
+  if (entryId === null || installId === null) {
     return bad("Нужны entryId и installId.");
   }
   if (value === null) return bad("Голос — только +1 или −1.");

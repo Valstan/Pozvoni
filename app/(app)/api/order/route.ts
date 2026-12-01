@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createRequest, marketReady } from "@/lib/market";
 import { limited } from "@/lib/rate-limit";
 import { publishedEntry } from "@/lib/published-entry";
+import { idOf } from "@/lib/request-input";
 
 // Вызов из приложения с адресом (спринт 8, п.3): «звонит и сразу свой адрес вводил».
 // Тело: { entryId, address, lat?, lng?, phone, note? }. Входа не требует — клиент бизнеса
@@ -20,13 +21,13 @@ export async function POST(request: Request) {
   try { body = (await request.json()) as Record<string, unknown>; } catch { return bad("Неверный запрос."); }
   if (clamp(body.website, 10)) return NextResponse.json({ ok: true }); // honeypot
 
-  const entryId = typeof body.entryId === "number" && Number.isInteger(body.entryId) ? body.entryId : NaN;
+  const entryId = idOf(body.entryId);
   const address = clamp(body.address, 200);
   const phone = clamp(body.phone, 30);
   const note = clamp(body.note, 300);
   const lat = num(body.lat, 56.4, 56.6);
   const lng = num(body.lng, 50.5, 50.9);
-  if (!Number.isInteger(entryId)) return bad("Нужен entryId.");
+  if (entryId === null) return bad("Нужен entryId.");
   if (address.length < 3) return bad("Нужен адрес.");
   if (!/\d{6,}/.test(phone.replace(/\D/g, ""))) return bad("Нужен телефон для обратного звонка.");
   if (limited(`order:${entryId}`, 20)) return bad("Слишком много вызовов подряд — позвоните по номеру.", 429);

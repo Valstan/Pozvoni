@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { crowdReady, recordAnswer, recordCall, type Outcome } from "@/lib/crowd-signals";
 import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
+import { idOf, installIdOf } from "@/lib/request-input";
 
 // Краудсигналы: { action: "call" | "answer", entryId, installId, outcome?, priceMismatch? }
 //
@@ -22,9 +23,9 @@ export async function POST(request: Request) {
     return bad("Неверный запрос.");
   }
 
-  const entryId = typeof body.entryId === "number" && Number.isInteger(body.entryId) ? body.entryId : NaN;
-  const installId = typeof body.installId === "string" ? body.installId.trim() : "";
-  if (!Number.isInteger(entryId) || installId.length < 16 || installId.length > 128) {
+  const entryId = idOf(body.entryId);
+  const installId = installIdOf(body.installId);
+  if (entryId === null || installId === null) {
     return bad("Нужны entryId и installId.");
   }
 

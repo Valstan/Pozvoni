@@ -1,4 +1,5 @@
 import type { Entry } from "../payload-types.ts";
+import { isDbInt } from "./request-input.ts";
 
 // Опубликованная карточка по id — с теми же access-правилами, что и для всего мира.
 //
@@ -23,6 +24,12 @@ import type { Entry } from "../payload-types.ts";
  * скрыта гейтом публикации.
  */
 export async function publishedEntry(entryId: number): Promise<Entry | null> {
+  // Страховка от значения, которое база не примет: `id` у карточки — колонка `integer`
+  // (int4), и число вне диапазона роняет сам запрос («целое вне диапазона»), а исключение
+  // уходит наружу пятисоткой. Роут проверяет это правило сам, но модуль, который строит
+  // запрос к базе, не строит его из значения, которое база не примет. Наружу — null, то
+  // есть ровно то же, что «такой карточки нет».
+  if (!isDbInt(entryId)) return null;
   const { getPayload } = await import("payload");
   const { default: config } = await import("@payload-config");
   const payload = await getPayload({ config });

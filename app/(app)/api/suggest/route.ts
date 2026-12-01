@@ -7,6 +7,7 @@ import { phoneKey } from "@/lib/phone-key";
 import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
 import { CATEGORIES, type EntryCategory } from "@/lib/sites";
+import { idOf } from "@/lib/request-input";
 
 // Приём предложений в справочник от посетителей.
 //
@@ -96,8 +97,7 @@ export async function POST(request: Request) {
   //    только опубликованное). Подделанный id черновика или несуществующей записи сюда не
   //    пройдёт, и в очереди персонала не появится строка «к записи #999999».
   let target: number | null = null;
-  const pickedId =
-    typeof body.entryId === "number" && Number.isInteger(body.entryId) ? body.entryId : null;
+  const pickedId = idOf(body.entryId);
   if (pickedId !== null) {
     // Опубликованность — теми же access-правилами, что и для всего мира, и тем же
     // модулем `lib/published-entry.ts`, что и остальные роуты: своя копия этого чтения
