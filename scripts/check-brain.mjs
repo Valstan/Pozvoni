@@ -311,6 +311,27 @@ const PRIMITIVES = [
     ],
   },
   {
+    // Поле карточки без цифр («по договору», «уточняйте») НЕ является номером. Признак
+    // был написан в трёх местах и в трёх видах: как `phoneKey(p) !== ""` у комментариев,
+    // как `key !== ""` у виджета в карточке и как «телефонов ноль — значит, телефонов нет»
+    // у витрины. Витрина правило не применяла вовсе — и карточка только с таким полем
+    // попадала в «быстрый набор» и предлагала «позвонить» в пустоту.
+    what: "поле, которое является номером",
+    owner: "lib/phone-key.ts",
+    def: defOf("isRealPhone"),
+    users: [
+      ["lib/comments.ts", /from "\.\/phone-key\.ts"/],
+      ["lib/hot-numbers.ts", /from "\.\/phone-key\.ts"/],
+      ["components/CallPhones.tsx", /from "@\/lib\/phone-key"/],
+    ],
+    // Своя копия признака — дефект: правило одно на продукт, и копия в потребителе
+    // ничем не лучше.
+    copies: [
+      ["lib/comments.ts", /phoneKey\(p\.number\)[^\n]*ORG_KEY/],
+      ["components/CallPhones.tsx", /key !== ""/],
+    ],
+  },
+  {
     // Форма множественного числа: «одна / две-четыре / много». Правило было написано
     // дважды и в двух видах, и формулировки разошлись, а числа — нет.
     what: "форма множественного числа",
@@ -342,6 +363,52 @@ const PRIMITIVES = [
     // Копия правила у клиента расходилась с серверной: автор видел в ленте текст,
     // которого в базе нет.
     copies: [["components/EntryComments.tsx", /\.replace\(\/\\s\+\/g/]],
+  },
+  {
+    // Правило ТЕКСТА комментария целиком: нормализация, границы длины и сама проверка.
+    //
+    // ⚠️ Раньше проверка жила в `lib/comments.ts` (модуль с базой), а клиент мерил длину
+    // сам — по кодовым единицам UTF-16, тогда как сервер и база считают в СИМВОЛАХ. Пять
+    // эмодзи — это десять кодовых единиц и пять символов: браузер такой текст пропускал,
+    // а сервер отвечал «слишком коротко». Одно правило, записанное дважды, разошлось
+    // ровно там, где человек его проверяет.
+    what: "правило текста комментария",
+    owner: "lib/comment-text.ts",
+    def: defOf("checkText"),
+    users: [
+      ["lib/comments.ts", /from "\.\/comment-text\.ts"/],
+      ["app/(app)/api/comment/route.ts", /from "@\/lib\/comment-text"/],
+      ["components/EntryComments.tsx", /from "@\/lib\/comment-text"/],
+      ["scripts/check-track.mjs", /import\("\.\.\/lib\/comment-text\.ts"\)/],
+    ],
+    // Своя мера длины или свои числа границ в клиенте — копия правила.
+    copies: [
+      ["components/EntryComments.tsx", /charLength|commentChars|minLength=\{\d|maxLength=\{\d/],
+    ],
+  },
+  {
+    // Предел пачки точек: сервер отвечает на пачку больше предела отказом, и клиент режет
+    // очередь на пачки того же размера. Число было написано дважды — в модуле поездки
+    // (который тянет базу и в клиентский бандл не попадает) и в самом клиенте.
+    what: "предел пачки точек",
+    owner: "lib/track-limits.ts",
+    def: defOf("MAX_BATCH"),
+    users: [
+      ["lib/track-trips.ts", /from "\.\/track-limits\.ts"/],
+      ["components/TripRecorder.tsx", /from "@\/lib\/track-limits"/],
+    ],
+    copies: [["components/TripRecorder.tsx", /slice\(0, 5\d\d\)/]],
+  },
+  {
+    // Предел длины сообщения в переписке — то же самое: сервер отказывает, клиент режет.
+    what: "предел длины сообщения",
+    owner: "lib/track-limits.ts",
+    def: defOf("MAX_TEXT"),
+    users: [
+      ["lib/track-chat.ts", /from "\.\/track-limits\.ts"/],
+      ["components/TripChat.tsx", /from "@\/lib\/track-limits"/],
+    ],
+    copies: [["components/TripChat.tsx", /maxLength=\{5\d\d\}/]],
   },
   {
     // «Целое» и «целое, которое примет база» — разные вещи: колонки идентификаторов

@@ -3,6 +3,7 @@ import { trackPool } from "./track-db.ts";
 import { ensurePartitions } from "./track-maintenance.ts";
 import { utcDay } from "./day.ts"; // общий примитив календарной даты (`day` всех точек поездки)
 import { isDbInt } from "./request-input.ts";
+import { MAX_BATCH } from "./track-limits.ts";
 import {
   currentEpoch,
   equalSecret,
@@ -20,8 +21,14 @@ import {
 // Живут отдельно от HTTP-обвязки, чтобы их можно было прогнать проверкой без поднятия
 // сервера — schema и логика приёма проверяются в scripts/check-track.mjs.
 
-/** Больше одной пачки за раз принимать незачем: клиент шлёт десятки точек, не тысячи. */
-export const MAX_BATCH = 500;
+/**
+ * Больше одной пачки за раз принимать незачем: клиент шлёт десятки точек, не тысячи.
+ *
+ * ⚠️ Предел живёт в `lib/track-limits.ts` — одном чистом месте, откуда его берут и
+ * сервер, и клиент (там, где очередь режется на пачки). Здесь он переэкспортируется:
+ * публичный контракт модуля прежний, а число — одно.
+ */
+export { MAX_BATCH };
 
 export type TripHandle = {
   tripId: number;

@@ -16,8 +16,17 @@ import { trackPool } from "./track-db.ts";
 import { openMessage, openTripField, sealMessage, sealTripField, unwrapTripKey } from "./track-crypto.ts";
 import { authorizeWrite } from "./track-trips.ts";
 import { checkShareAccess } from "./track-access.ts";
+import { MAX_TEXT } from "./track-limits.ts";
 
-export const MAX_TEXT = 500;
+/**
+ * Длина сообщения в переписке, символов.
+ *
+ * ⚠️ Предел живёт в `lib/track-limits.ts` — одном чистом месте, откуда его берут и
+ * сервер, и клиент (поле ввода в чате). Здесь он переэкспортируется: публичный контракт
+ * модуля прежний, а число — одно.
+ */
+export { MAX_TEXT };
+
 export const MAX_PER_TRIP = 300;
 
 export type Author = "passenger" | "contact";

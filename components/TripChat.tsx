@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ChatMessage } from "@/lib/track-chat";
+import { MAX_TEXT } from "@/lib/track-limits";
 
 // Переписка на странице поездки — общий вид для пассажира и контакта (спринт 6).
 //
@@ -75,7 +76,7 @@ export default function TripChat({
           <input
             className="share-input"
             placeholder={me === "contact" ? "где ты? / выезжаю за тобой" : "уже подъезжаю"}
-            maxLength={500}
+            maxLength={MAX_TEXT}
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") void send(); }}

@@ -11,6 +11,7 @@ import {
   type Fix,
   type SamplerState,
 } from "@/lib/track-sampling";
+import { MAX_BATCH } from "@/lib/track-limits";
 
 // Клиент записи поездки — M0.A §2.1 (политика записи) и §2.5 (батарея).
 //
@@ -176,7 +177,10 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     const s = session.current;
     if (!s || flushing.current || queue.current.length === 0) return;
     flushing.current = true;
-    const batch = queue.current.slice(0, 500);
+    // ⚠️ Размер пачки — общий предел (`MAX_BATCH`, `lib/track-limits.ts`), а не число,
+    // написанное здесь: сервер отвечает на пачку больше своего предела отказом, и своя
+    // копия числа разошлась бы с ним молча — точки копились бы и не уходили.
+    const batch = queue.current.slice(0, MAX_BATCH);
     try {
       await api({ action: "points", tripId: s.tripId, writeToken: s.writeToken, points: batch });
       // Снимаем с очереди только то, что подтвердил сервер. Приём идемпотентен, поэтому

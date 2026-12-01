@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import KarmaVote from "@/components/KarmaVote";
 import { installId } from "@/lib/install-id";
-import { phoneKey } from "@/lib/phone-key";
+import { phoneKey, isRealPhone } from "@/lib/phone-key";
 import type { KarmaCount } from "@/lib/karma";
 
 // Телефоны карточки с вопросом «дозвонились?» после звонка (спринт 5).
@@ -90,8 +90,10 @@ export default function CallPhones({
               {/* Подпись номера (приёмная, диспетчер…): ставится персоналом в админке.
                   Пусто — без подписи, а не враньё. */}
               {p.label && <span className="dir-phone-label"> · {p.label}</span>}
-              {/* Поле без цифр («по договору») номером не является: голосовать не за что. */}
-              {key !== "" && (
+              {/* Поле без цифр («по договору») номером не является: голосовать не за что.
+                  Признак — общий (`isRealPhone`, `lib/phone-key.ts`), а не своя проверка
+                  здесь: правило одно на продукт, и копия в потребителе ничем не лучше. */}
+              {isRealPhone(p.number) && (
                 <KarmaVote entryId={entryId} phone={p.number} count={karma?.[key]} />
               )}
             </span>

@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import {
   PAGE_FIRST,
   PAGE_MORE,
+  PER_DEVICE_DAY,
+  PER_DEVICE_PER_ENTRY_DAY,
   addComment,
   commentsReady,
   listComments,
@@ -10,6 +12,7 @@ import {
   reportComment,
   type BadText,
 } from "@/lib/comments";
+import { COMMENT_TEXT_MESSAGES } from "@/lib/comment-text";
 import { ORG_KEY, phoneKey } from "@/lib/phone-key";
 import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
@@ -36,13 +39,14 @@ const json = (body: unknown, status = 200) => NextResponse.json(body, { status, 
 const bad = (error: string, status = 400) => json({ error }, status);
 
 const SAID: Record<BadText | "too_many", string> = {
-  short: "Слишком коротко — нужно от 10 знаков.",
-  long: "Слишком длинно — не больше 400 знаков.",
-  link: "Ссылки в комментариях не публикуем: проверить их мы не можем.",
-  phone:
-    "Телефоны в комментариях не публикуем: номер попадает в справочник только после " +
-    "проверки. Предложите его формой «Предложить номер».",
-  too_many: "С одного устройства — не больше 3 комментариев к карточке и 10 всего за сутки.",
+  // ⚠️ Слова отказа по ТЕКСТУ — общие (`COMMENT_TEXT_MESSAGES`, `lib/comment-text.ts`):
+  // их показывает и сервер, и форма в браузере, а копия этих строк в двух местах
+  // разошлась бы при первой правке формулировки — а человек читает именно их.
+  ...COMMENT_TEXT_MESSAGES,
+  // «too_many» — не про текст, а про потолок с устройства, поэтому его слова здесь.
+  too_many:
+    `С одного устройства — не больше ${PER_DEVICE_PER_ENTRY_DAY} комментариев к карточке ` +
+    `и ${PER_DEVICE_DAY} всего за сутки.`,
 };
 
 export async function GET(request: Request) {

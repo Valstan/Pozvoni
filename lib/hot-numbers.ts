@@ -18,7 +18,7 @@
 // потому, что попал туда первым.
 
 import type { EntryCategory } from "./sites.ts";
-import { phoneKey } from "./phone-key.ts";
+import { phoneKey, isRealPhone } from "./phone-key.ts";
 import { utcDay } from "./day.ts"; // общий примитив календарной даты (витрина крутится по тем же суткам)
 import type { EntryReach } from "./crowd-signals.ts";
 import type { EntryKarma } from "./karma.ts";
@@ -64,11 +64,29 @@ function hash32(s: string): number {
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
 
 /**
+ * Настоящие номера карточки.
+ *
+ * ⚠️ Поле без цифр («по договору», «уточняйте») номером НЕ является. Признак — общий
+ * (`isRealPhone`, `lib/phone-key.ts`): он же отличает настоящий номер от часового
+ * организации у кармы и у комментариев, и виджет в карточке не рисует голос под таким
+ * полем.
+ */
+function realPhones(c: HotCandidate): HotPhone[] {
+  return c.phones.filter((p) => isRealPhone(p.number));
+}
+
+/**
  * Кого нельзя рекомендовать. Витрина — это рекомендация, и она обязана уметь молчать.
  * При нуле сигналов ни одно исключение не срабатывает: все счётчики нулевые.
+ *
+ * ⚠️ Карточка, у которой нет НИ ОДНОГО настоящего номера, не рекомендуется вовсе.
+ * Раньше проверялось только «есть ли поле», а поле может быть и не номером: «по
+ * договору» — обычное дело в справочнике услуг. Такая карточка попадала в «быстрый
+ * набор», а `bestPhone` возвращал поле без цифр — то есть витрина предлагала «позвонить»
+ * в пустоту и спрашивала «дозвонились?» после нажатия на слово без номера.
  */
 function excluded(c: HotCandidate, f: HotFacts): boolean {
-  if (c.phones.length === 0) return true;
+  if (realPhones(c).length === 0) return true;
   const r = f.reach;
   // Больше половины устройств не дозвонилось — такой номер советовать нельзя.
   if (r && r.noAnswer >= 3 && r.noAnswer * 2 > r.answered + r.noAnswer) return true;
@@ -77,13 +95,19 @@ function excluded(c: HotCandidate, f: HotFacts): boolean {
   return false;
 }
 
-/** Какой из номеров карточки показать: с лучшей кармой, при равенстве — первый. */
+/**
+ * Какой из номеров карточки показать: с лучшей кармой, при равенстве — первый.
+ *
+ * ⚠️ Только среди НАСТОЯЩИХ номеров: поле без цифр голосом не оценивается, и выбирать
+ * его для показа нельзя (см. `realPhones`).
+ */
 function bestPhone(c: HotCandidate, f: HotFacts): HotPhone {
+  const phones = realPhones(c);
   const karma = f.karma?.phones;
-  if (!karma || karma.size === 0) return c.phones[0];
-  let best = c.phones[0];
+  if (!karma || karma.size === 0) return phones[0];
+  let best = phones[0];
   let bestScore = -Infinity;
-  for (const p of c.phones) {
+  for (const p of phones) {
     const k = karma.get(phoneKey(p.number));
     const score = k ? k.up - k.down : 0;
     if (score > bestScore) {
