@@ -65,8 +65,8 @@ export async function createEntryEdit(
   return (r.rowCount ?? 0) > 0 ? "created" : "exists";
 }
 
-async function decide(id: number, status: EditStatus, pool: Pool): Promise<boolean> {
-  const r = await pool.query(
+async function decide(id: number, status: EditStatus, q: { query: Pool["query"] }): Promise<boolean> {
+  const r = await q.query(
     `UPDATE market.entry_edit SET status = $2, decided_at = now() WHERE id = $1 AND status = 0`,
     [id, status],
   );
@@ -74,6 +74,17 @@ async function decide(id: number, status: EditStatus, pool: Pool): Promise<boole
 }
 
 export type ApproveResult = "added" | "already" | "gone" | "full" | "not_found";
+
+/**
+ * Ключ advisory-замка карточки для приёмки правки.
+ *
+ * ⚠️ Зачем отдельная функция, а не строка в запросе. Замок — часть ПРАВИЛА «потолок
+ * номеров не обходится», и правило проверяется гейтом (`check:track`), а гейт должен держать
+ * тот же ключ, что и модуль. Тот же приём, что у `workerLockKey` в `lib/ratings.ts`.
+ */
+export function entryEditLockKey(entryId: number): string {
+  return `entry-edit:${entryId}`;
+}
 
 /**
  * Персонал позвонил и принимает номер.
@@ -88,6 +99,16 @@ export type ApproveResult = "added" | "already" | "gone" | "full" | "not_found";
  * И запись карточки идёт ДО пометки: упала запись — правка осталась ждущей, её можно
  * принять ещё раз. Существующим номерам передаются их id, чтобы адаптер не перевыпускал
  * их без нужды.
+ *
+ * ⚠️ Потолок номеров проверялся СЧЁТОМ, а номер дописывался следующим шагом. Между ними
+ * было окно, в котором потолок ещё не помечен израсходованным, — и это окно обходилось
+ * ПАРАЛЛЕЛЬНЫМИ приёмками: два персонала, принявшие две разные правки одной карточки,
+ * видели одно и то же число номеров и оба дописывали. Карточка переходила потолок
+ * (`MAX_PHONES_PER_ENTRY`), а потолок — это обещание человеку, а не украшение.
+ *
+ * Теперь счёт и правка — в одной транзакции под advisory-замком карточки, а карточка
+ * ПЕРЕЧИТЫВАЕТСЯ под этим замком. Второй, дождавшись первого, увидит уже дописанный номер
+ * и получит отказ. Замок ждёт только эту карточку. Одиночный запрос ведёт себя как прежде.
  */
 export async function approveEntryEdit(
   payload: Payload,
@@ -101,29 +122,50 @@ export async function approveEntryEdit(
   const edit = rows[0];
   if (!edit) return "not_found";
 
-  const entry = await payload
-    .findByID({ collection: "entries", id: edit.entry_id, depth: 0, overrideAccess: true })
-    .catch(() => null);
-  if (!entry) {
-    await decide(id, 3, pool);
-    return "gone";
-  }
+  const c = await pool.connect();
+  try {
+    await c.query("BEGIN");
+    await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      entryEditLockKey(edit.entry_id),
+    ]);
 
-  const phones = entry.phones ?? [];
-  if (phones.some((p) => phoneKey(p.number) === edit.value)) {
-    await decide(id, 1, pool);
-    return "already";
-  }
-  if (phones.length >= MAX_PHONES_PER_ENTRY) return "full";
+    const entry = await payload
+      .findByID({ collection: "entries", id: edit.entry_id, depth: 0, overrideAccess: true })
+      .catch(() => null);
+    if (!entry) {
+      await decide(id, 3, c);
+      await c.query("COMMIT");
+      return "gone";
+    }
 
-  await payload.update({
-    collection: "entries",
-    id: entry.id,
-    data: { phones: [...phones.map((p) => ({ id: p.id, number: p.number })), { number: edit.raw }] },
-    overrideAccess: true,
-  });
-  await decide(id, 1, pool);
-  return "added";
+    const phones = entry.phones ?? [];
+    if (phones.some((p) => phoneKey(p.number) === edit.value)) {
+      await decide(id, 1, c);
+      await c.query("COMMIT");
+      return "already";
+    }
+    // Потолок проверяется по карточке, ПРОЧИТАННОЙ под замком: без этого параллельные
+    // приёмки видели бы одно и то же число номеров и обе дописали бы свой.
+    if (phones.length >= MAX_PHONES_PER_ENTRY) {
+      await c.query("ROLLBACK");
+      return "full";
+    }
+
+    await payload.update({
+      collection: "entries",
+      id: entry.id,
+      data: { phones: [...phones.map((p) => ({ id: p.id, number: p.number })), { number: edit.raw }] },
+      overrideAccess: true,
+    });
+    await decide(id, 1, c);
+    await c.query("COMMIT");
+    return "added";
+  } catch (e) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    c.release();
+  }
 }
 
 export async function rejectEntryEdit(id: number, pool: Pool = trackPool()): Promise<boolean> {

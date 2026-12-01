@@ -114,6 +114,17 @@ export async function pendingClaims(payload: Payload): Promise<Claim[]> {
 }
 
 /**
+ * Ключ advisory-замка карточки для подтверждения заявки.
+ *
+ * ⚠️ Зачем отдельная функция, а не строка в запросе. Замок — часть ПРАВИЛА «у карточки
+ * ровно один владелец», и правило проверяется гейтом (`check:track`), а гейт должен держать
+ * тот же ключ, что и модуль. Тот же приём, что у `workerLockKey` в `lib/ratings.ts`.
+ */
+export function claimLockKey(entryId: number): string {
+  return `claim:${entryId}`;
+}
+
+/**
  * Персонал подтвердил звонком: владелец записывается в карточку, остальные заявки на неё гаснут.
  *
  * ⚠️ Порядок операций здесь и порядок в `lib/entry-edits.ts` — противоположны не случайно.
@@ -136,6 +147,17 @@ export async function pendingClaims(payload: Payload): Promise<Claim[]> {
  * гаснет автоматом (статус 3), а не отказом персонала: человек, который её подавал, не
  * выносил решения, и приписывать ему отказ нельзя. Ровно так же ведёт себя очередь правок
  * (`lib/entry-edits.ts`, `approveEntryEdit`).
+ *
+ * ⚠️ Четвёртое, и это меняет поведение гонки, а не одиночного запроса. Проверка «у карточки
+ * уже есть владелец» и запись владельца — разные шаги, и между ними было окно, в котором
+ * ДВА параллельных подтверждения (два персонала, две заявки на одну карточку) видели одно и
+ * то же пустое место — и оба писали владельца. Второй перетирал первого, а вместе с
+ * владельцем уезжал кабинет: работники и право заводить работников. Обещание выше —
+ * «конфликт решается отказом, а не тихим переносом кабинета» — не выполнялось.
+ *
+ * Теперь проверка и запись идут под advisory-замком карточки, а владелец ПЕРЕЧИТЫВАЕТСЯ под
+ * этим замком. Второй подтверждающий дождался бы первого, увидел бы владельца и получил
+ * отказ — ровно то, что обещает текст выше. Одиночный запрос ведёт себя как прежде.
  */
 export async function approveClaim(
   payload: Payload,
@@ -148,25 +170,43 @@ export async function approveClaim(
   );
   if (!claim) return "no_claim";
 
-  const current = await payload.find({
-    collection: "entries", where: { id: { equals: claim.entry_id } }, limit: 1, depth: 0, overrideAccess: true,
-  });
-  // Записи нет — подтверждать нечего. Гасим заявку автоматом (3 = истекла, а не отказ
-  // персонала) и отвечаем словами.
-  if (!current.docs[0]) {
-    await pool.query(`UPDATE market.claim SET status = 3 WHERE id = $1 AND status = 0`, [claimId]);
-    return "gone";
-  }
-  if (current.docs[0].owner) return "taken";
+  const c = await pool.connect();
+  try {
+    await c.query("BEGIN");
+    // Замок ждёт только эту карточку: разные карточки и разные заявки не мешают друг другу.
+    await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [claimLockKey(claim.entry_id)]);
 
-  // Запись идёт первой: если она падает, заявка остаётся в очереди и её можно подтвердить
-  // повторно. Обратный порядок терял заявку навсегда.
-  await payload.update({
-    collection: "entries", id: claim.entry_id, data: { owner: claim.user_id }, overrideAccess: true,
-  });
-  await pool.query(`UPDATE market.claim SET status = 1 WHERE id = $1`, [claimId]);
-  await pool.query(`UPDATE market.claim SET status = 2 WHERE entry_id = $1 AND status = 0`, [claim.entry_id]);
-  return "ok";
+    const current = await payload.find({
+      collection: "entries", where: { id: { equals: claim.entry_id } }, limit: 1, depth: 0, overrideAccess: true,
+    });
+    // Записи нет — подтверждать нечего. Гасим заявку автоматом (3 = истекла, а не отказ
+    // персонала) и отвечаем словами.
+    if (!current.docs[0]) {
+      await c.query(`UPDATE market.claim SET status = 3 WHERE id = $1 AND status = 0`, [claimId]);
+      await c.query("COMMIT");
+      return "gone";
+    }
+    // Владелец перечитывается ПОД замком: пока он не записан, карточку занимает другой.
+    if (current.docs[0].owner) {
+      await c.query("ROLLBACK");
+      return "taken";
+    }
+
+    // Запись идёт первой: если она падает, заявка остаётся в очереди и её можно подтвердить
+    // повторно. Обратный порядок терял заявку навсегда.
+    await payload.update({
+      collection: "entries", id: claim.entry_id, data: { owner: claim.user_id }, overrideAccess: true,
+    });
+    await c.query(`UPDATE market.claim SET status = 1 WHERE id = $1`, [claimId]);
+    await c.query(`UPDATE market.claim SET status = 2 WHERE entry_id = $1 AND status = 0`, [claim.entry_id]);
+    await c.query("COMMIT");
+    return "ok";
+  } catch (e) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    c.release();
+  }
 }
 
 export async function rejectClaim(claimId: number): Promise<boolean> {

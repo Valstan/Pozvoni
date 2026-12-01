@@ -7,7 +7,7 @@ import { phoneKey } from "@/lib/phone-key";
 import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
 import { CATEGORIES, type EntryCategory } from "@/lib/sites";
-import { idOf, textOf } from "@/lib/request-input";
+import { honeypotFilled, idOf, textOf } from "@/lib/request-input";
 
 // Приём предложений в справочник от посетителей.
 //
@@ -63,8 +63,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Неверный запрос." }, { status: 400 });
   }
 
-  // Honeypot: поле, которое человек не видит и не заполняет. Боты заполняют.
-  if (textOf(body.website, 10)) return done();
+  // Honeypot: поле, которое человек не видит и не заполняет. Боты заполняют. Правило одно
+  // на продукт — `honeypotFilled` (`lib/request-input.ts`); здесь оно было второй копией.
+  if (honeypotFilled(body.website)) return done();
 
   const name = textOf(body.name, 120);
   const note = textOf(body.note, 300);
