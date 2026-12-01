@@ -10,7 +10,7 @@ import type { Pool } from "pg";
 import type { Payload } from "payload";
 import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
-import { textOf } from "./request-input.ts";
+import { textOf, isDbInt } from "./request-input.ts";
 import type { Entry } from "../payload-types.ts";
 
 export const REQUEST_RETENTION_DAYS = 30;
@@ -299,12 +299,35 @@ export async function unseenRequests(payload: Payload, userId: number): Promise<
   return r.n;
 }
 
+/**
+ * Отметка о вызове: «видел» и «выполнен».
+ *
+ * ⚠️ Здесь был `UPDATE` с двумя одинаковыми колонками в `SET`. PostgreSQL на такое
+ * отвечает отказом «multiple assignments to same column "seen_at"» (SQLSTATE 42601), то
+ * есть не «ошибка запроса», а outright отказ: кнопка «видел» в кабинете владельца
+ * роняла `UPDATE`, а клиент это молча проглатывал (`if (r.ok)` отбрасывал не-OK) — и
+ * вызов навсегда оставался «новым». Проверка это поймала: `check:track`, секция «отметки
+ * о вызовах», зовёт настоящий `markRequest`.
+ *
+ * Причина — не «случайно повторилось», а в том, что колонка подставлялась в `SET`
+ * дважды: `SET ${col} = …, seen_at = …`, где `${col}` при `what = "seen"` и есть
+ * `seen_at`. Теперь список колонок собирается ОДИН раз и без повторов, а «выполнен»
+ * означает ещё и «видел» — как и было.
+ *
+ * ⚠️ Идентификатор проверяется ЗДЕСЬ, а не только в роуте, — по тому же правилу, что у
+ * `removeWorker` и `rate`: модуль, который пишет в базу, не строит запрос из значения,
+ * которое база не примет. `integer` в PostgreSQL — 32 бита со знаком, и значение вне
+ * диапазона уронило бы запрос разбором параметра.
+ */
 export async function markRequest(payload: Payload, userId: number, requestId: number, what: "seen" | "done"): Promise<boolean> {
+  if (!isDbInt(requestId)) return false;
   const mine = await ownedEntries(payload, userId);
   if (mine.length === 0) return false;
-  const col = what === "seen" ? "seen_at" : "done_at";
+  // «Выполнен» означает и «видел»: вызов, который сделали, видел и владелец.
+  const cols = what === "seen" ? ["seen_at"] : ["done_at", "seen_at"];
+  const sets = cols.map((c) => `${c} = COALESCE(${c}, now())`).join(", ");
   const r = await trackPool().query(
-    `UPDATE market.request SET ${col} = COALESCE(${col}, now()), seen_at = COALESCE(seen_at, now())
+    `UPDATE market.request SET ${sets}
       WHERE id = $1 AND entry_id = ANY($2)`,
     [requestId, mine.map((e) => e.id)],
   );
