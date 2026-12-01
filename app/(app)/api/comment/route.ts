@@ -13,7 +13,7 @@ import {
 import { ORG_KEY, phoneKey } from "@/lib/phone-key";
 import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
-import { idFromText, idOf, installIdOf, textOf } from "@/lib/request-input";
+import { idFromText, idOf, honeypotFilled, installIdOf, textOf } from "@/lib/request-input";
 
 // Комментарии под номерами справочника (решение владельца 2026-09-10). Логика —
 // lib/comments.ts, правила для людей — /pravila, разбор — docs/COMMENTS.md.
@@ -110,8 +110,9 @@ export async function POST(request: Request) {
 
   if (action !== "add") return bad("Неизвестное действие.");
 
-  // Honeypot: бот не узнаёт, что его поймали.
-  if (typeof body.website === "string" && body.website.trim()) return json({ ok: true });
+  // Honeypot: бот не узнаёт, что его поймали. Правило одно на продукт — `honeypotFilled`
+  // (`lib/request-input.ts`); здесь оно было второй копией, написанной иначе.
+  if (honeypotFilled(body.website)) return json({ ok: true });
 
   const entryId = idOf(body.entryId);
   if (entryId === null) return bad("Нужен entryId.");

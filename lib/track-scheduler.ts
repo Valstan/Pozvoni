@@ -232,11 +232,6 @@ export function startMaintenanceScheduler(log: Logger): void {
   log.info(`регламент трасс: планировщик запущен, прогон раз в ${EVERY_MS / 60000} мин`);
 }
 
-/** Для проверок: сбросить флаг, чтобы можно было запустить ещё раз. */
-export function resetSchedulerForTests(): void {
-  started = false;
-}
-
 /**
  * Свежесть регламента: сколько часов прошло с последнего успешного прогона.
  * `null` — прогонов не было вовсе. M0.A §3.4: больше 25 часов — алерт.

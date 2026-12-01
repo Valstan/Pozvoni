@@ -31,7 +31,25 @@ const ABANDON_HOURS = 6;
 /** Douglas–Peucker, eps 15 м (M0.A §2.4). В E7 на широте Малмыжа ≈ 1,35e-4 градуса. */
 const DP_EPS_E7 = 1350;
 
-/** Один и тот же лок берут приём и свёртка: окно досылки закрывается ровно в момент свёртки. */
+/**
+ * Класс advisory-замка свёртки.
+ *
+ * ⚠️ Замок УРОВНЯ ТРАНЗАКЦИИ (`pg_advisory_xact_lock`), а не сессии: он умирает вместе с
+ * транзакцией, а не с соединением, и потому не может утечь в пул.
+ *
+ * Прежде здесь стоял `pg_advisory_lock` — замок уровня СЕССИИ, — а соединение после
+ * прогона возвращается в пул. Если `pg_advisory_unlock` не прошёл (обрыв, таймаут
+ * запроса), замок оставался на соединении НАВСЕГДА: advisory-замки перевзводятся в той же
+ * сессии, то есть удерживались бы и дальше, а следующая свёртка той же поездки ждала бы
+ * его — то есть регламент вставал бы целиком. Часовой тик держит ВСЕ обещания срока
+ * (сырьё, чат, вызовы, карма, аккаунты), и висящий замок отменял их все разом.
+ *
+ * Замок защищает свёртку от свёртки: две одновременные свёртки одной поездки не должны
+ * писать её дважды. Приём точек (`lib/track-trips.ts`) этот замок НЕ берёт — и раньше не
+ * брал, хотя комментарий утверждал обратное. Брать ему незачем: свёртка достаётся только
+ * по закрытой поездке (`state IN (1, 2)`), а закрытая поездка точки не принимает, — то
+ * есть «окно досылки закрывается вместе со свёрткой» держит сам признак закрытия.
+ */
 export const TRIP_LOCK_CLASS = 0x7a1c;
 
 /** Понедельник недели, в которую попадает дата, в UTC. */
@@ -289,6 +307,7 @@ export async function foldDueTrips(pool: Pool, now: Date, limit = 50): Promise<F
   let folded = 0;
   let failed = 0;
   let damaged = 0;
+  let skipped = 0;
   try {
     const due = await c.query(
       `SELECT id, day, started_at, trip_key_wrapped, key_epoch
@@ -300,8 +319,28 @@ export async function foldDueTrips(pool: Pool, now: Date, limit = 50): Promise<F
 
     for (const t of due.rows) {
       let problem: string | null = null;
-      await c.query("SELECT pg_advisory_lock($1, $2)", [TRIP_LOCK_CLASS, t.id]);
       try {
+        // Транзакция на поездку: замок уровня транзакции умирает вместе с ней, а проверка
+        // и свёртка идут под одним и тем же замком.
+        await c.query("BEGIN");
+        await c.query("SELECT pg_advisory_xact_lock($1, $2)", [TRIP_LOCK_CLASS, t.id]);
+
+        // ⚠️ Перепроверка ПОД замком. Список поездок прочитан БЕЗ замка, и между чтением
+        // и нашим захватом поездку могла свернуть другой прогон: два одновременных
+        // прогона регламента выбирали одну и ту же поездку, оба её сворачивали, и в
+        // журнал уничтожения падало по две строки на одну поездку, а счётчик `folded`
+        // показывал две свёртки вместо одной. Теперь второй, дождавшись замка, видит
+        // `rolled_at` и пропускает поездку: свёртка одна, и запись в журнал одна.
+        const { rows: [fresh] } = await c.query<{ rolled_at: Date | null }>(
+          `SELECT rolled_at FROM track.trip WHERE id = $1`,
+          [t.id],
+        );
+        if (!fresh || fresh.rolled_at) {
+          skipped += 1;
+          await c.query("COMMIT");
+          continue;
+        }
+
         const read = await readTripPoints(c, {
           id: t.id,
           day: t.day,
@@ -335,25 +374,19 @@ export async function foldDueTrips(pool: Pool, now: Date, limit = 50): Promise<F
            VALUES ('fold', 'retention_30d', $1, $2, $3)`,
           [String(t.id), pts.length, JSON.stringify({ vertices, damaged: read.damaged })],
         );
+        await c.query("COMMIT");
         folded++;
       } catch (e) {
         // Отказ одной поездки — не отказ всего прогона. Громко: строка в журнале прогонов.
         problem = e instanceof Error ? e.message : String(e);
-      } finally {
-        try {
-          await c.query("SELECT pg_advisory_unlock($1, $2)", [TRIP_LOCK_CLASS, t.id]);
-        } catch (e) {
-          // Замок держится на сессии: если освободить его не удалось, соединение всё равно
-          // вернётся в пул, и предупреждение об этом честнее, чем молчаливый отказ.
-          problem ??= `замок не отпущен: ${e instanceof Error ? e.message : String(e)}`;
-        }
+        await c.query("ROLLBACK").catch(() => {});
       }
       if (problem !== null) {
         failed++;
         await logRun(c, "fold", false, { trip: t.id, error: problem }).catch(() => {});
       }
     }
-    await logRun(c, "fold", true, { folded, due: due.rowCount, failed, damaged });
+    await logRun(c, "fold", true, { folded, due: due.rowCount, failed, damaged, skipped });
     return { folded, failed, damaged };
   } finally {
     c.release();

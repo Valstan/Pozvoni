@@ -284,6 +284,27 @@ const PRIMITIVES = [
     // ничего не скажет остальным».
     copies: [["lib/rating-self-vote.ts", /Number\.isInteger/]],
   },
+  {
+    // Ловушка для ботов: «поле-ловушка заполнено → отвечаем как будто всё хорошо».
+    // Правило было написано в трёх роутах и в трёх видах, а поведение у копий было одно:
+    // правка формы ловушки разошлась бы по трём местам тихо — и ни одна правка ничего
+    // не сказала бы остальным.
+    what: "ловушка для ботов (honeypot)",
+    owner: "lib/request-input.ts",
+    def: "export function honeypotFilled",
+    users: [
+      ["app/(app)/api/order/route.ts", /honeypotFilled\(body\.website\)/],
+      ["app/(app)/api/comment/route.ts", /honeypotFilled\(body\.website\)/],
+      ["app/(app)/api/suggest/route.ts", /honeypotFilled\(body\.website\)/],
+    ],
+    // Своя проверка ловушки в роуте — копия правила. Обе формы, в которых она стояла:
+    // и обрезка через `textOf`, и собственная проверка `.trim()`.
+    copies: [
+      ["app/(app)/api/order/route.ts", /textOf\(body\.website|body\.website\.trim\(/],
+      ["app/(app)/api/comment/route.ts", /textOf\(body\.website|body\.website\.trim\(/],
+      ["app/(app)/api/suggest/route.ts", /textOf\(body\.website|body\.website\.trim\(/],
+    ],
+  },
 ];
 
 for (const p of PRIMITIVES) {

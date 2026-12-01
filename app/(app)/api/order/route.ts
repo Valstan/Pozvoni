@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createRequest, marketReady } from "@/lib/market";
 import { limited } from "@/lib/rate-limit";
 import { publishedEntry } from "@/lib/published-entry";
-import { idOf, textOf } from "@/lib/request-input";
+import { idOf, honeypotFilled, textOf } from "@/lib/request-input";
 
 // Вызов из приложения с адресом (спринт 8, п.3): «звонит и сразу свой адрес вводил».
 // Тело: { entryId, address, lat?, lng?, phone, note? }. Входа не требует — клиент бизнеса
@@ -18,7 +18,9 @@ const num = (v: unknown, min: number, max: number) => (typeof v === "number" && 
 export async function POST(request: Request) {
   let body: Record<string, unknown>;
   try { body = (await request.json()) as Record<string, unknown>; } catch { return bad("Неверный запрос."); }
-  if (textOf(body.website, 10)) return NextResponse.json({ ok: true }); // honeypot
+  // Honeypot: поле, которое человек не видит. Правило одно на продукт — `honeypotFilled`
+  // (`lib/request-input.ts`); здесь оно было второй копией.
+  if (honeypotFilled(body.website)) return NextResponse.json({ ok: true });
 
   const entryId = idOf(body.entryId);
   const address = textOf(body.address, 200);

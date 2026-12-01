@@ -89,3 +89,19 @@ export function installIdOf(v: unknown): string | null {
 export function textOf(v: unknown, max: number): string {
   return typeof v === "string" ? v.trim().slice(0, max) : "";
 }
+
+/**
+ * Ловушка для ботов (honeypot): поле, которое человек не видит и не заполняет.
+ *
+ * ⚠️ Правило было написано в трёх роутах и в трёх видах: `textOf(body.website, 10)` в
+ * вызове и в предложении номера, а `typeof body.website === "string" && body.website.trim()`
+ * в комментарии. Поведение у них одно и то же — «поле заполнено → отвечаем как будто всё
+ * хорошо, чтобы бот не узнал, что его поймали», — но правка одной копии ничего не сказала
+ * бы остальным, а правка формы (например, «пустое из пробелов — тоже ловушка») разошлась бы
+ * по трём местам тихо. Тот же класс, что и всё остальное в этом модуле.
+ *
+ * `false` — поле пусто (или его нет вовсе): значит, запрос живой.
+ */
+export function honeypotFilled(v: unknown): boolean {
+  return typeof v === "string" && v.trim() !== "";
+}

@@ -37,12 +37,48 @@ export type EntryKarma = { org: KarmaCount; phones: Map<string, KarmaCount> };
 export type VoteResult = "set" | "cleared" | "bad_target";
 
 /**
+ * Ключ advisory-замка голоса: тройка (карточка, номер, устройство).
+ *
+ * ⚠️ Зачем отдельная функция, а не строка в запросе. Замок — часть ПРАВИЛА «один голос,
+ * один знак», и правило проверяется гейтом (`check:track`), а гейт должен держать тот же
+ * ключ, что и модуль. Если бы ключ был строкой внутри `vote`, гейт не смог бы взять его и
+ * доказать, что чтение и запись идут под одним замком, — а проверка, которая не может
+ * доказать главное, хуже отсутствующей. Тот же приём, что у `workerLockKey` в
+ * `lib/ratings.ts`.
+ *
+ * Ключ — строка: `phone_key` состоит из цифр и «+», а `entry_id` — число, поэтому склейка
+ * однозначна. Хеш берёт база (`hashtextextended`), как и у остальных замков проекта.
+ */
+export function karmaLockKey(entryId: number, phoneKeyValue: string, deviceRefValue: Buffer): string {
+  return `karma:${entryId}:${phoneKeyValue}:${deviceRefValue.toString("hex")}`;
+}
+
+/**
  * Поставить, поменять или отозвать голос.
  *
  * Повторное нажатие ТОЙ ЖЕ кнопки — отзыв (`cleared`), а не второй голос. Это не
  * украшение: без отзыва человек, ткнувший минус случайно, не может ничего исправить, и
  * единственный доступный ему ход — уйти. Возвращаемое значение говорит клиенту, что
  * именно случилось, чтобы он не гадал по своему локальному состоянию.
+ *
+ * ⚠️ Чтение голоса и запись — ОДНА транзакция под advisory-замком по тройке
+ * (карточка, номер, устройство).
+ *
+ * Раньше это были три отдельных запроса: прочитать голос, потом удалить или записать.
+ * Между ними — окно, в котором голос ещё не переключён, и это окно обходилось ПАРАЛЛЕЛЬНЫМИ
+ * запросами с одного устройства. Два исхода, и оба — потеря голоса:
+ *
+ *  • два одинаковых нажатия (знак тот же): оба прочитали «голоса нет», оба записали — и
+ *    голос остался ПОСТАВЛЕННЫМ, хотя по правилу повтор тем же знаком его ОТЗЫВАЕТ. То
+ *    есть человек, снявший палец с кнопки, увидел бы «+1» и ушёл, думая, что отозвал;
+ *  • два разных знака: один запрос успел записать «−1», а другой (увидевший старое «+1»)
+ *    удалил строку — и голос пропал совсем, то есть человек нажал «минус» и не получил
+ *    ничего, а счёт на карточке уехал не туда.
+ *
+ * Замок ждёт только то устройство, чей голос переключается, а разные устройства и разные
+ * карточки не мешают друг другу. Замок держится до конца транзакции, то есть до
+ * COMMIT/ROLLBACK — утечки нет. Поведение для одного запроса прежнее: поставить, сменить
+ * знак, отозвать.
  */
 export async function vote(
   entryId: number,
@@ -57,27 +93,41 @@ export async function vote(
   if (rawPhone && key === ORG_KEY) return "bad_target";
 
   const ref = deviceRef(installId);
-  const { rows } = await pool.query<{ vote: number }>(
-    `SELECT vote FROM crowd.karma WHERE entry_id = $1 AND phone_key = $2 AND device_ref = $3`,
-    [entryId, key, ref],
-  );
-
-  if (rows[0]?.vote === value) {
-    await pool.query(
-      `DELETE FROM crowd.karma WHERE entry_id = $1 AND phone_key = $2 AND device_ref = $3`,
+  const c = await pool.connect();
+  try {
+    await c.query("BEGIN");
+    await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      karmaLockKey(entryId, key, ref),
+    ]);
+    const { rows } = await c.query<{ vote: number }>(
+      `SELECT vote FROM crowd.karma WHERE entry_id = $1 AND phone_key = $2 AND device_ref = $3`,
       [entryId, key, ref],
     );
-    return "cleared";
-  }
 
-  await pool.query(
-    `INSERT INTO crowd.karma (entry_id, phone_key, device_ref, vote)
-     VALUES ($1, $2, $3, $4)
-     ON CONFLICT (entry_id, phone_key, device_ref)
-       DO UPDATE SET vote = EXCLUDED.vote, at = now()`,
-    [entryId, key, ref, value],
-  );
-  return "set";
+    if (rows[0]?.vote === value) {
+      await c.query(
+        `DELETE FROM crowd.karma WHERE entry_id = $1 AND phone_key = $2 AND device_ref = $3`,
+        [entryId, key, ref],
+      );
+      await c.query("COMMIT");
+      return "cleared";
+    }
+
+    await c.query(
+      `INSERT INTO crowd.karma (entry_id, phone_key, device_ref, vote)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (entry_id, phone_key, device_ref)
+         DO UPDATE SET vote = EXCLUDED.vote, at = now()`,
+      [entryId, key, ref, value],
+    );
+    await c.query("COMMIT");
+    return "set";
+  } catch (e) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    c.release();
+  }
 }
 
 /** Карма набора карточек. Ключ — entry_id; карточки без единого голоса ключа не получают. */
