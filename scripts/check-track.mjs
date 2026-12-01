@@ -342,6 +342,63 @@ try {
       await pool.query(`UPDATE track.trip SET rolled_at = NULL, write_token_hash = NULL WHERE id = $1`, [trip.id]);
     }
 
+    // --- поездка, у которой стёрт ключ: честный отказ вместо пятисотки
+    //
+    // Холодный слой живёт 6 месяцев, и `pruneFolded` обнуляет `trip_key_wrapped`: ключ
+    // этой поездки больше не существует, и переписку её прочитать НЕВОЗМОЖНО — никогда.
+    //
+    // Раньше ключ разворачивался ДО того, как выяснялось, жива ли переписка, и
+    // `unwrapTripKey` бросал: «шифротекст короче nonce+tag». Исключение уходило наружу
+    // непойманным — то есть человек, писавший в чат поездки шестимесячной давности,
+    // получал 500 вместо «переписка закрыта». А вести переписку в поездке, ключ которой
+    // стёрт, нельзя и не нужно: её читать больше нечем.
+    //
+    // Проверка — на ЖИВОЙ базе и на настоящих вызовах модуля: и запись контакта, и
+    // чтение переписки пассажиром, и сохранение номера для связи.
+    {
+      const chat = await import("../lib/track-chat.ts");
+      await pool.query(
+        `UPDATE track.trip SET rolled_at = now(), write_token_hash = $2, trip_key_wrapped = '\\x'::bytea
+          WHERE id = $1`,
+        [trip.id, createHash("sha256").update("write-проверка", "utf8").digest()],
+      );
+      // Запись контакта: ключ стёрт — писать некуда, и это «закрыто», а не падение.
+      let wrote = null;
+      try {
+        wrote = await chat.contactSend(lookup, verifier, null, "ещё");
+      } catch (e) {
+        fail(`переписка без ключа: запись контакта упала исключением: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      if (wrote) {
+        eq(wrote.ok, false, "переписка без ключа: запись контакта отвергнута");
+        eq(wrote.reason, "closed", "переписка без ключа: причина — «закрыто»");
+      }
+      // Чтение переписки пассажиром: пусто, а не исключение.
+      let msgs = null;
+      try {
+        msgs = await chat.passengerMessages(trip.id, "write-проверка");
+      } catch (e) {
+        fail(`переписка без ключа: чтение переписки упало исключением: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      if (msgs) eq(msgs.length, 0, "переписка без ключа: читается пусто, а не ломается");
+      // Номер для связи: сохранять нечем — и сохранять некуда.
+      let phone = null;
+      try {
+        phone = await chat.setContactPhone(trip.id, "write-проверка", "+79120000000");
+      } catch (e) {
+        fail(`переписка без ключа: сохранение номера упало исключением: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      if (phone !== null) eq(phone, false, "переписка без ключа: номер для связи не сохраняется");
+      // Ключ на месте — поездка живая, и поведение прежнее.
+      await pool.query(`UPDATE track.trip SET trip_key_wrapped = $2 WHERE id = $1`,
+        [trip.id, crypto.wrapTripKey(tripKey, trip.id, epoch)]);
+      await pool.query(`UPDATE track.trip SET rolled_at = NULL WHERE id = $1`, [trip.id]);
+      const alive = await chat.passengerMessages(trip.id, "write-проверка");
+      eq(Array.isArray(alive), true, "переписка без ключа: живая поездка читается как прежде");
+      // Возврат в исходное состояние: токен записи снят, как его и снимает предыдущая секция.
+      await pool.query(`UPDATE track.trip SET write_token_hash = NULL WHERE id = $1`, [trip.id]);
+    }
+
     // отзыв
     await pool.query(`UPDATE track.share SET revoked_at = now() WHERE lookup_id = $1`, [lookup]);
     const rv = await share.resolveShare(lookup, verifier, null);
@@ -1706,6 +1763,21 @@ try {
         eq(threw, true, "ретеншн: сбой базы не глотается — прогон не идёт по неполному условию");
       }
       await pool.query(MARKET_DDL_UP);
+
+      // ⚠️ Гейт готовности обязан покрывать ВСЁ, что процедура уборки трогает, — а она
+      // трогает три таблицы: `market.claim`, `market.request` и `track.share`. Прежде
+      // гейт знал только про первые две: на развёртывании, где схема `track` ещё не
+      // применена, он отвечал «готовы», прогон шёл, аккаунты удалялись — а уборка падала
+      // на третьем запросе, откатывалась ЦЕЛИКОМ, и в журнал уничтожения не попадала ни
+      // одна строка. Журнал этот — доказательство исполнения срока, и молчание в нём
+      // хуже пропуска.
+      //
+      // Проверка — переименованием таблицы: `to_regclass` перестаёт её находить, гейт
+      // обязан ответить «не готовы», а после возврата имени — снова «готовы».
+      await pool.query(`ALTER TABLE track.share RENAME TO share_tmp`);
+      eq(await retention.accountRetentionReady(pool), false, "ретеншн: без track.share — не готовы");
+      await pool.query(`ALTER TABLE track.share_tmp RENAME TO share`);
+      eq(await retention.accountRetentionReady(pool), true, "ретеншн: track.share на месте — готовы");
 
       const long = new Date(Date.now() - 400 * 86_400_000);  // заведомо больше 12 месяцев
       const near = new Date(Date.now() - 45 * 86_400_000);   // больше месяца, меньше года
