@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { parseLookup, resolveShare } from "@/lib/track-share";
+import { parseLookup, parseVerifier, resolveShare } from "@/lib/track-share";
 import { sessionUserId } from "@/lib/session";
 import { limited } from "@/lib/rate-limit";
 
@@ -32,9 +32,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
   let verifier: string | null = null;
   try {
     const body = (await request.json()) as { verifier?: unknown };
-    if (typeof body.verifier === "string" && /^[A-Za-z0-9_-]{20,64}$/.test(body.verifier)) {
-      verifier = body.verifier;
-    }
+    verifier = parseVerifier(body.verifier);
   } catch {
     /* тела нет — возможно, вошедший знакомый без ключа */
   }

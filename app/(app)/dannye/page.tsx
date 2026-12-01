@@ -10,6 +10,7 @@ import { RATING_WINDOW_DAYS } from "@/lib/ratings";
 import { COMMENT_RETENTION_DAYS, HIDDEN_RETENTION_DAYS } from "@/lib/comments";
 import { currentUser } from "@/lib/session";
 import { ECOSYSTEM_SERVICES_URL, resolveSite, siteCanonical } from "@/lib/sites";
+import { textOf } from "@/lib/request-input";
 
 // Уведомление о данных — первая бумага этапа A (решение владельца 2026-09-03, разбор brain
 // 2026-09-02). Появилось не «на всякий случай»: с 2026-09-02 вход через единый вход
@@ -51,9 +52,10 @@ const DELETE_SAID: Record<string, string> = {
 export default async function DannyePage({
   searchParams,
 }: {
-  searchParams: Promise<{ delete?: string }>;
+  // Тип — как в Next: повторённый параметр приходит массивом (`?delete=a&delete=b`).
+  searchParams: Promise<{ delete?: string | string[] }>;
 }) {
-  const said = DELETE_SAID[(await searchParams).delete ?? ""];
+  const said = DELETE_SAID[textOf((await searchParams).delete, 64)];
   const user = await currentUser();
 
   return (

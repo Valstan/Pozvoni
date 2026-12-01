@@ -7,7 +7,7 @@ import { phoneKey } from "@/lib/phone-key";
 import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
 import { CATEGORIES, type EntryCategory } from "@/lib/sites";
-import { idOf } from "@/lib/request-input";
+import { idOf, textOf } from "@/lib/request-input";
 
 // Приём предложений в справочник от посетителей.
 //
@@ -40,9 +40,6 @@ const MAX_PER_WINDOW = 30;
 /** Номеров за одно предложение — у одной службы бывает несколько, но не десяток. */
 const MAX_PHONES = 3;
 
-const clamp = (value: unknown, max: number): string =>
-  typeof value === "string" ? value.trim().slice(0, max) : "";
-
 /** Один ответ на все исходы — см. комментарий в шапке про оракул очереди. */
 const done = () => NextResponse.json({ ok: true });
 
@@ -67,11 +64,11 @@ export async function POST(request: Request) {
   }
 
   // Honeypot: поле, которое человек не видит и не заполняет. Боты заполняют.
-  if (clamp(body.website, 10)) return done();
+  if (textOf(body.website, 10)) return done();
 
-  const name = clamp(body.name, 120);
-  const note = clamp(body.note, 300);
-  const address = clamp(body.address, 200);
+  const name = textOf(body.name, 120);
+  const note = textOf(body.note, 300);
+  const address = textOf(body.address, 200);
   const category: EntryCategory = CATEGORIES.find((c) => c === body.category) ?? "other";
 
   // Номеров до трёх за раз. Старое поле `phone` понимаем, чтобы вкладка с прежней формой,
@@ -80,7 +77,7 @@ export async function POST(request: Request) {
   const seen = new Set<string>();
   const phones: string[] = [];
   for (const p of rawPhones) {
-    const clean = clamp(p, 30);
+    const clean = textOf(p, 30);
     if (!acceptablePhone(clean) || seen.has(phoneKey(clean))) continue;
     seen.add(phoneKey(clean));
     phones.push(clean);

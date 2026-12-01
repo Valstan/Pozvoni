@@ -14,6 +14,7 @@
 import { CATEGORIES, SITES, siteHref, type EntryCategory, type Site } from "./sites.ts";
 import { CATEGORY_LABELS } from "./category-labels.ts";
 import { pluralIndex } from "./plural.ts"; // общее правило множественного числа, единственный экземпляр
+import { textOf } from "./request-input.ts"; // общий разбор текста из адреса, единственный экземпляр
 
 // Подписи категорий живут в `lib/category-labels.ts`: их читает и клиентская выпадашка
 // подсказок, а этот модуль тянет Payload. Отсюда они реэкспортируются, чтобы серверным
@@ -28,8 +29,11 @@ export const CATEGORY_ORDER: readonly EntryCategory[] = CATEGORIES;
  * Единственный экземпляр разбора: его читают и страница, и её метаданные, и второй
  * экземпляр разъехался бы с первым при первой же правке (класс #087).
  */
-export function shelfByKey(scope: string | null | undefined): Shelf | undefined {
-  const key = scope?.trim().toLowerCase();
+export function shelfByKey(scope: string | string[] | null | undefined): Shelf | undefined {
+  // Тот же довод, что и в `resolveScope` (`lib/sites.ts`): повторённый параметр адреса
+  // приходит массивом, а не строкой, и `.trim()` на нём падал. Разбор — общим правилом
+  // `textOf`: не строка — мусор, а мусор ведёт себя как отсутствие параметра.
+  const key = textOf(scope, 64).toLowerCase();
   return key ? shelves().find((s) => s.key === key) : undefined;
 }
 

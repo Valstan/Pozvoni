@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { contactSend, MAX_TEXT } from "@/lib/track-chat";
-import { parseLookup } from "@/lib/track-share";
+import { parseLookup, parseVerifier } from "@/lib/track-share";
 import { sessionUserId } from "@/lib/session";
 import { limited } from "@/lib/rate-limit";
 
@@ -23,7 +23,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
   let text = "";
   try {
     const body = (await request.json()) as { verifier?: unknown; text?: unknown };
-    if (typeof body.verifier === "string" && /^[A-Za-z0-9_-]{20,64}$/.test(body.verifier)) verifier = body.verifier;
+    verifier = parseVerifier(body.verifier);
     if (typeof body.text === "string") text = body.text;
   } catch {
     return NextResponse.json({ error: "bad_request" }, { status: 400, headers });

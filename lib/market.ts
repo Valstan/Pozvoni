@@ -10,6 +10,7 @@ import type { Pool } from "pg";
 import type { Payload } from "payload";
 import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
+import { textOf } from "./request-input.ts";
 import type { Entry } from "../payload-types.ts";
 
 export const REQUEST_RETENTION_DAYS = 30;
@@ -195,7 +196,10 @@ export type CardPatch = {
 export async function updateOwnCard(payload: Payload, userId: number, entryId: number, patch: CardPatch): Promise<boolean> {
   const cur = await payload.findByID({ collection: "entries", id: entryId, depth: 0, overrideAccess: true }).catch(() => null);
   if (!cur || Number(cur.owner) !== userId) return false;
-  const clean = (s: string | undefined, max: number) => (typeof s === "string" ? s.trim().slice(0, max) : undefined);
+  // Правило обрезки текста — общее (`lib/request-input.ts`, `textOf`). Здесь оно нужно с
+  // одним отличием: поле, которого нет, — это `undefined`, а не пустая строка, иначе
+  // правка карточки затерла бы незатронутое поле пустым значением.
+  const clean = (s: string | undefined, max: number) => (typeof s === "string" ? textOf(s, max) : undefined);
   const prices = patch.prices
     ?.map((p) => ({ label: clean(p.label, 80) ?? "", value: clean(p.value, 40) ?? "" }))
     .filter((p) => p.label && p.value)

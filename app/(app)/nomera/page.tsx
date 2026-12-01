@@ -24,6 +24,7 @@ import { marketReady, myClaims } from "@/lib/market";
 import { ratingsReady, ratingStats } from "@/lib/ratings";
 import { karmaReady, karmaStats } from "@/lib/karma";
 import { commentCounts, commentsReady } from "@/lib/comments";
+import { textOf } from "@/lib/request-input";
 
 // Страница ходит в базу — пререндерить её на сборке нельзя (в CI базы нет),
 // а кэшировать надолго не нужно: правки супер-админа должны быть видны сразу.
@@ -32,7 +33,7 @@ export const dynamic = "force-dynamic";
 export async function generateMetadata({
   searchParams,
 }: {
-  searchParams: Promise<{ scope?: string }>;
+  searchParams: Promise<{ scope?: string | string[] }>;
 }): Promise<Metadata> {
   const site = resolveSite((await headers()).get("host"));
 
@@ -41,7 +42,7 @@ export async function generateMetadata({
   // перечисление дало бы простыню. Дубли «Такси — Такси Малмыж…» нет: если metaTitle
   // уже начинается с названия полки, остаётся общий заголовок. Описание — общий
   // tagline: он и так про весь scope лица, а плодить строки на скоуп — класс #087.
-  const scope = (await searchParams).scope;
+  const scope = textOf((await searchParams).scope, 64);
   const shelf = shelfByKey(scope);
   const categories = resolveScope(site, scope);
   const scopeTitle =
@@ -74,7 +75,10 @@ export async function generateMetadata({
 export default async function NomeraPage({
   searchParams,
 }: {
-  searchParams: Promise<{ scope?: string; q?: string; cat?: string }>;
+  // ⚠️ Тип — как в Next: повторённый параметр приходит МАССИВОМ (`?q=a&q=b`), а не
+  // строкой. Раньше здесь стояло `q?: string`, и это была ложь, которая прятала падение:
+  // `params.q.trim()` на массиве бросает, и публичный адрес отдавал 500.
+  searchParams: Promise<{ scope?: string | string[]; q?: string | string[]; cat?: string | string[] }>;
 }) {
   const site = resolveSite((await headers()).get("host"));
 
@@ -82,17 +86,18 @@ export default async function NomeraPage({
   // «покажи всё» (`scope=all`, `WHOLE_SERVICE_FALLBACK`). Разбор значений и поведение при
   // мусоре в адресе — `resolveScope` в `lib/sites.ts`.
   const params = await searchParams;
-  const scope = params.scope;
+  // ⚠️ Значение из адреса — общим правилом `textOf`: повторённый параметр (`?scope=a&scope=b`)
+  // приходит массивом, а не строкой, и `.trim()` на нём ронял публичный адрес.
+  const scope = textOf(params.scope, 64);
   const categories = resolveScope(site, scope);
   const showAll = categories === null;
 
   // Поиск `?q=` и чипсы `?cat=` — серверные, без JS: работают и с выключенными скриптами,
   // и индексируются как обычные адреса. Мусор в `cat` игнорируется, как мусор в `scope`:
   // человек приходит по ссылке из мессенджера, где адрес мог обрезаться.
-  const q = (params.q ?? "").trim().slice(0, 80);
+  const q = textOf(params.q, 80);
   const chipCats = categories ?? [...CATEGORIES];
-  const activeCat =
-    chipCats.find((c) => c === (params.cat ?? "").trim().toLowerCase()) ?? null;
+  const activeCat = chipCats.find((c) => c === textOf(params.cat, 80).toLowerCase()) ?? null;
 
   // Заголовки категорий над секциями нужны, только когда категорий больше одной: над
   // единственной полкой «Магазины» заголовок «Магазины» не сообщает ничего сверх того,
