@@ -13,6 +13,14 @@ import {
   type SamplerState,
 } from "@/lib/track-sampling";
 import {
+  IDLE,
+  idleClear,
+  idleReset,
+  idleTick,
+  newIdleState,
+  type IdleState,
+} from "@/lib/track-idle";
+import {
   browserStore,
   clearSession,
   createQueueRunner,
@@ -47,7 +55,7 @@ const FLUSH_MS = 15_000;
 /** ...и не реже, чем накопится столько точек. */
 const FLUSH_POINTS = 25;
 
-// Лестница «человек забыл выключить запись».
+// Лестница «человек забыл выключить запись» — это НЕ удобство, а половина «мёртвой руки».
 //
 // Мировая практика трекеров (Strava, Runkeeper, Garmin, водительские приложения) сводится к
 // трём шагам: автопауза на околонулевой скорости через минуты, напоминание через десяток
@@ -56,23 +64,13 @@ const FLUSH_POINTS = 25;
 // все забыли, обесценивает саму идею — доверенный контакт видит запись там, где давно ничего
 // не происходит.
 //
-// ⚠️ Тот же механизм — половина «мёртвой руки» (M0.A §5.3). Неподвижность и молчание
-// означают ЛИБО «забыл выключить», ЛИБО «что-то случилось», и различить их нельзя ничем,
-// кроме вопроса самому человеку. Поэтому напоминания — это не удобство, а дискриминатор:
-// ответил — забыл; не ответил трижды — повод для тревоги, и завершение помечается `idle`.
+// ⚠️ Сами пороги и вся лестница — общее правило (`lib/track-idle.ts`). Здесь только браузерная
+// обвязка: когда человек едет, когда он ответил «я здесь» и что показать на экране.
 //
-// ⚠️ Числа подлежат настройке на реальных поездках: M0.A §5.3 прямо называет порог
-// «норма или тревога» центральной нерешённой задачей, а §8.6 оставляет бюджет ложных
-// срабатываний за владельцем. Здесь они собраны в одном месте, чтобы правка была правкой
-// числа, а не поиском по коду.
-const IDLE = {
-  /** Сколько стоять до первого напоминания. */
-  firstMs: 10 * 60_000,
-  /** Пауза между напоминаниями. */
-  repeatMs: 5 * 60_000,
-  /** Сколько напоминаний до автозавершения. */
-  count: 3,
-} as const;
+// ⚠️ Неподвижность и молчание означают ЛИБО «забыл выключить», ЛИБО «что-то случилось», и
+// различить их нельзя ничем, кроме вопроса самому человеку. Поэтому напоминания — это не
+// удобство, а дискриминатор: ответил — забыл; не ответил трижды — повод для тревоги, и
+// завершение помечается `idle`.
 
 export default function TripRecorder({ loginHref }: { loginHref: string }) {
   // Компонент грузится только в браузере (ssr: false на странице), поэтому localStorage
@@ -131,15 +129,21 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
    */
   const runner = useRef<{ tripId: number; run: QueueRunner } | null>(null);
   /**
-   * Когда в последний раз наблюдалось движение — от него отсчитывается неподвижность.
-   * `null` до старта поездки: `Date.now()` в теле рендера — нечистый вызов, и лестница
-   * напоминаний всё равно начинает считать только с момента старта.
+   * Часы неподвижности — общее правило (`lib/track-idle.ts`).
+   *
+   * ⚠️ Раньше это были три отдельных `useRef` прямо здесь, и из-за этого две беды.
+   *
+   * Первая: правило «когда спросить человека» было написано в трёх местах сразу (с какого
+   * момента стоим, когда спросили, сколько раз спросили) плюс числа порогов — то есть
+   * правка одной половины ничего не сказала бы остальным, а само правило нельзя было
+   * проверить: состояние жило в React, и сценарий «человек стоит, а приложение молчит» был
+   * виден только глазами на живом прогоне.
+   *
+   * Вторая, и она дороже: часы не переживали разрыв записи. Поездка переживает перезагрузку
+   * страницы (сессия лежит в хранилище), а после перезагрузки отсчёт был пуст — и лестница
+   * не срабатывала НИКОГДА, до первого зафиксированного движения. Подробнее — у `resume`.
    */
-  const movingSince = useRef<number | null>(null);
-  /** Когда показано последнее напоминание; null — лестница не начата. */
-  const nagAt = useRef<number | null>(null);
-  /** Счётчик напоминаний в ссылке: состояние нужно только для показа, решение — по нему. */
-  const nagCountRef = useRef(0);
+  const idle = useRef<IdleState>(newIdleState());
 
   // Возраст последнего фикса — то самое «явное состояние записи» (M0.A §2.1): человек
   // должен видеть, что запись идёт, а не догадываться.
@@ -149,7 +153,11 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
       setLastFixAgoS(lastFixAt.current === null ? null : Math.round((now - lastFixAt.current) / 1000));
       // Считается здесь, а не в рендере: и `Date.now()`, и чтение ссылки во время рендера —
       // нечистые операции, и правило линтера про это право по существу.
-      setStillMin(movingSince.current === null ? 0 : Math.floor((now - movingSince.current) / 60_000));
+      setStillMin(
+        idle.current.stillSince === null
+          ? 0
+          : Math.floor((now - idle.current.stillSince) / 60_000),
+      );
     }, 1000);
     return () => clearInterval(t);
   }, []);
@@ -237,8 +245,11 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     const speed = typeof pos.coords.speed === "number" && !Number.isNaN(pos.coords.speed)
       ? pos.coords.speed : null;
     if (speed !== null && speed >= POLICY.stopSpeedMs) {
-      movingSince.current = Date.now();
-      if (nagAt.current !== null) { nagAt.current = null; setNagCount(0); }
+      // Движение сбрасывает лестницу: человек явно едет, спрашивать не о чем. Правило
+      // сброса — общее (`lib/track-idle.ts`), как и сами часы.
+      const hadNag = idle.current.lastNagAt !== null;
+      idleReset(idle.current, Date.now());
+      if (hadNag) setNagCount(0);
     }
 
     const fix: Fix = {
@@ -318,6 +329,26 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, [flush, stopWatch]);
 
+  /**
+   * Перевести запись в режим «идёт».
+   *
+   * ⚠️ Это ЕДИНСТВЕННОЕ место, где запись начинается: и старт новой поездки, и возобновление
+   * прерванной идут через него. Пока их было две, возобновление забывало запускать отсчёт
+   * неподвижности — и лестница напоминаний после перезагрузки страницы не срабатывала
+   * никогда (подробнее — у `resume`).
+   *
+   * Здесь же отсчёт начинается заново, потому что в разрыве записи мы НЕ ЗНАЕМ, стоял
+   * человек или ехал, — и считать не с чего, кроме момента, когда наблюдение возобновилось.
+   * Тот же довод, что у отсчёта стоянки (`closeSegment`, `lib/track-sampling.ts`).
+   */
+  const beginRecording = useCallback(async () => {
+    idleReset(idle.current, Date.now());
+    setNagCount(0);
+    setPhase("recording");
+    await acquireWakeLock();
+    startWatch();
+  }, [acquireWakeLock, startWatch]);
+
   async function start() {
     if (starting) return;
     setError(null);
@@ -341,13 +372,7 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
       saveQueue(browserStore(), []);
       setRecorded(0);
       setQueued(0);
-      setNagCount(0);
-      nagCountRef.current = 0;
-      nagAt.current = null;
-      movingSince.current = Date.now();
-      setPhase("recording");
-      await acquireWakeLock();
-      startWatch();
+      await beginRecording();
     } catch (e) {
       const code = e instanceof Error ? e.message : "";
       if (code === "401") {
@@ -373,9 +398,18 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     // хранилища и должны уйти в эту поездку, а не в какую-нибудь другую.
     const s = session.current;
     if (s) runnerFor(s);
-    setPhase("recording");
-    await acquireWakeLock();
-    startWatch();
+    // ⚠️ Отсчёт неподвижности начинается здесь же — как и при старте. Раньше возобновление
+    // его не запускало, и поездка, продолженная после перезагрузки страницы, НИКОГДА не
+    // спрашивала «вы ещё записываете?» — до первого зафиксированного движения.
+    //
+    // Чем это обернулось: человек мог доехать, забыть выключить запись, и поездка висела до
+    // серверного автозакрытия через шесть часов. Доверенный контакт всё это время видел
+    // тревогу, а потом раскрытие маршрута, — вместо вопроса, который человек мог бы
+    // услышать и ответить на. То есть ровно тот случай, ради которого лестница существует.
+    //
+    // Причина та же, что у отсчёта стоянки (`closeSegment`, `lib/track-sampling.ts`): в
+    // разрыве записи мы не знали, стоял человек или ехал, — и потому считаем заново.
+    await beginRecording();
     void flush();
   }
 
@@ -434,7 +468,7 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     runner.current = null;
     setLastTrip(s);
     setActiveTrip(null);
-    nagAt.current = null;
+    idleClear(idle.current);
     setNagCount(0);
     setPhase("finished");
     setAutoFinished(reason === "idle");
@@ -468,23 +502,16 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
   useEffect(() => {
     if (phase !== "recording") return;
     const t = setInterval(() => {
-      if (movingSince.current === null || Date.now() - movingSince.current < IDLE.firstMs) return;
-
-      const since = nagAt.current;
-      if (since === null) {
-        nagAt.current = Date.now();
-        nagCountRef.current = 1;
-        setNagCount(1);
-        nudge();
+      // Решение лестницы — общее правило (`lib/track-idle.ts`): там и пороги, и счётчик
+      // напоминаний, и «пора ли спросить». Здесь только браузерная обвязка.
+      const v = idleTick(idle.current, Date.now());
+      if (v === "wait") return;
+      setNagCount(idle.current.nags);
+      if (v === "auto-finish") {
+        void finish("idle");
         return;
       }
-      if (Date.now() - since < IDLE.repeatMs) return;
-
-      nagAt.current = Date.now();
-      nagCountRef.current += 1;
-      setNagCount(nagCountRef.current);
-      if (nagCountRef.current > IDLE.count) void finish("idle");
-      else nudge();
+      nudge();
     }, 10_000);
     return () => clearInterval(t);
   }, [phase, nudge, finish]);
@@ -495,9 +522,7 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
    * тревогу контактам (M0.A §5.3, окно отмены).
    */
   const stillHere = useCallback(() => {
-    movingSince.current = Date.now();
-    nagAt.current = null;
-    nagCountRef.current = 0;
+    idleReset(idle.current, Date.now());
     setNagCount(0);
     const s = session.current;
     if (s) void api({ action: "ok", tripId: s.tripId, writeToken: s.writeToken }).catch(() => {});
