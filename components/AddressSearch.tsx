@@ -2,11 +2,13 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import type { Hit } from "./MapView";
+import { MAX_ADDRESS_QUERY } from "@/lib/form-limits";
 
 export default function AddressSearch({ onPick }: { onPick: (hit: Hit) => void }) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<Hit[]>([]);
   const [open, setOpen] = useState(false);
+  const [trouble, setTrouble] = useState<string | null>(null);
   const listId = useId();
   const abort = useRef<AbortController | null>(null);
   const picked = useRef<string | null>(null);
@@ -32,8 +34,19 @@ export default function AddressSearch({ onPick }: { onPick: (hit: Hit) => void }
         const r = await fetch(`/api/search?q=${encodeURIComponent(query)}`, {
           signal: controller.signal,
         });
-        const data = (await r.json()) as { hits: Hit[] };
-        setHits(data.hits);
+        const data = (await r.json()) as { hits?: Hit[]; throttled?: boolean };
+        // ⚠️ Отказ по потолку — это ответ, а не пустота. Раньше тело ответа читалось как
+        // «hits» и 429 превращался в пустой список, а пустой список в этом поле читается
+        // как «в Малмыже такого адреса нет». То есть при перегрузе человек получал ложь
+        // вместо «попробуйте ещё раз». Теперь причина названа.
+        if (!r.ok || data.throttled) {
+          setHits([]);
+          setOpen(false);
+          setTrouble("Поиск сейчас недоступен — попробуйте ещё раз.");
+          return;
+        }
+        setTrouble(null);
+        setHits(data.hits ?? []);
         setOpen(true);
       } catch {
         // Отменённый запрос — не ошибка, показывать нечего.
@@ -61,6 +74,10 @@ export default function AddressSearch({ onPick }: { onPick: (hit: Hit) => void }
         type="search"
         autoComplete="off"
         placeholder="улица и дом — например, Ленина 12"
+        // ⚠️ Длина запроса — общим правилом (`MAX_ADDRESS_QUERY`, `lib/form-limits.ts`): сервер
+        // обрезает запрос по тому же числу, и без этого человек вписал бы длиннее, а сервер
+        // молча искал бы по обрезанному — то есть правило, о котором он и не знал.
+        maxLength={MAX_ADDRESS_QUERY}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         onFocus={() => visible.length > 0 && setOpen(true)}
@@ -80,7 +97,8 @@ export default function AddressSearch({ onPick }: { onPick: (hit: Hit) => void }
           ))}
         </ul>
       )}
-      {open && !tooShort && visible.length === 0 && (
+      {trouble && <p className="search-empty">{trouble}</p>}
+      {open && !trouble && !tooShort && visible.length === 0 && (
         <p className="search-empty">В Малмыже такого адреса нет</p>
       )}
     </div>

@@ -2294,6 +2294,106 @@ for (const g of LIMIT_GROUPS) {
   }
 }
 
+// ── 5.22 У публичного эндпоинта есть свой потолок ───────────────────────────────────
+//
+// ⚠️ Что здесь. Правило «у эндпоинта, к которому можно обратиться без сессии, есть СВОЙ
+// потолок (`lib/rate-limit.ts`)» написано в каждом роуте отдельно — и в девяти из
+// одиннадцати оно написано, а в двух забыто:
+//
+//   • `GET /api/comment` — лента карточки: самый частый анонимный путь в приложении, и он
+//     ходит в ТОТ ЖЕ пул (`lib/track-db.ts`, `max: 4`), что принимает точки записи поездок;
+//   • `GET /api/search` — поиск адреса: справочник в памяти, но запрос разбирается целиком.
+//
+// У POST-ветки комментариев потолок был (`cmt:all` и потолок карточки) — то есть правило в
+// файле было, а в ветке GET — нет. Именно поэтому проверка идёт ПО ОБРАБОТЧИКУ, а не по
+// файлу: проверка по файлу была бы зелёной и на том самом коде, который эту дыру оставил.
+//
+// ⚠️ Проверка идёт по ВСЕМ файлам маршрутов, а не по закрытому списку. Список исключений
+// закрыт — но он про каждый ФАЙЛ, и новый роут без потолка в него не попадёт, а краснеет
+// сразу. И наоборот: исключение, чей файл исчез, тоже краснеет — список не гниёт молча.
+//
+// ⚠️ Исключение — это не «здесь потолка нет», а «здесь потолок не нужен, и вот почему».
+// Поэтому у каждого исключения есть причина, и причина — в тексте гейта.
+{
+  const API_DIR = path.join(ROOT, "app", "(app)", "api");
+  const CEILING_EXCEPTIONS = [
+    ["app/(app)/api/account/delete/route.ts", "только своя сессия; удаление необратимо и подтверждается кнопкой"],
+    ["app/(app)/api/auth/logout/route.ts", "только своя сессия"],
+    ["app/(app)/api/auth/oidc/callback/route.ts", "вход: состояние одноразовое и в куке, повтор не проходит"],
+    ["app/(app)/api/auth/oidc/start/route.ts", "вход: редирект и кука, нагрузки не создаёт"],
+    ["app/(app)/api/cabinet/route.ts", "только своя сессия"],
+    ["app/(app)/api/track/route.ts", "право записи — токен поездки; старт — сессия"],
+    ["app/(app)/api/users/first-register/route.ts", "тень над эндпоинтом Payload: всегда 404"],
+    ["app/(app)/api/users/unlock/route.ts", "тень над эндпоинтом Payload: всегда 404"],
+  ];
+  const exempt = new Map(CEILING_EXCEPTIONS);
+
+  // Хвостовые комментарии снимаем: строка кода с `// …` в конце осталась бы в тексте, и
+  // упоминание `limited(` в пояснении сочлось бы за потолок.
+  const withoutTailComments = (code) =>
+    code
+      .split("\n")
+      .map((line) => line.replace(/(^|[^:])\/\/.*$/, "$1"))
+      .join("\n");
+
+  const offenders = [];
+  let checked = 0;
+  let exemptFiles = 0;
+
+  const routeFiles = existsSync(API_DIR)
+    ? walk(API_DIR)
+        .filter((f) => path.basename(f) === "route.ts")
+        .map((f) => rel(f))
+        .sort()
+    : [];
+
+  for (const file of routeFiles) {
+    if (exempt.has(file)) {
+      exemptFiles += 1;
+      continue;
+    }
+    const code = withoutTailComments(codeByFile.get(file) ?? read(path.join(ROOT, file)));
+    // Обработчики — по порядку в файле: тело каждого заканчивается там, где начинается
+    // следующее объявление. Так потолок одной ветки не засчитывается другой.
+    const marks = [...code.matchAll(/export\s+async\s+function\s+(GET|POST|PUT|PATCH|DELETE)\b/g)];
+    for (let i = 0; i < marks.length; i++) {
+      const body = code.slice(marks[i].index, i + 1 < marks.length ? marks[i + 1].index : code.length);
+      checked += 1;
+      // Потолок — это УСЛОВИЕ, под которым запрос отказывают. Поэтому ищем вызов внутри
+      // `if (… …)`, а не просто упоминание `limited(`: вызов, результат которого бросили,
+      // потолком не является.
+      if (!/if\s*\([^)]*\blimited\s*\(/.test(body)) {
+        offenders.push(`${file}: ${marks[i][1]}`);
+      }
+    }
+  }
+
+  // Исключение без файла — список гниёт: правило перестало быть актуальным, а гейт молчит.
+  const stale = CEILING_EXCEPTIONS.filter(([file]) => !routeFiles.includes(file)).map(([file]) => file);
+
+  if (offenders.length === 0 && stale.length === 0) {
+    ok(
+      `правило: у публичного эндпоинта есть потолок — ${checked} обработчиков под потолком, ` +
+        `${exemptFiles} исключений`,
+    );
+  } else {
+    if (offenders.length > 0) {
+      fail(
+        "правило: у публичного эндпоинта есть потолок — без него: " +
+          offenders.join(", ") +
+          " — анонимный флуд по этому пути бьёт по приёму трасс у человека, который уже едет",
+      );
+    }
+    if (stale.length > 0) {
+      fail(
+        "правило: у публичного эндпоинта есть потолок — исключения без файла: " +
+          stale.join(", ") +
+          " — список гниёт; убери исключение или объясни, зачем оно",
+      );
+    }
+  }
+}
+
 // ── 6. Ссылки в линзе и реестре ведут в живые файлы ────────────────────────────────────
 for (const file of ["docs/PROJECT_MAP.md", "docs/EXPERTS.md", "docs/EXPERT_RUN_TEMPLATE.md"]) {
   const text = texts.get(file) ?? read(file);
