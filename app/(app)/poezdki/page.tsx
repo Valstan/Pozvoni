@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { currentUser } from "@/lib/session";
 import { sharedWithUser } from "@/lib/track-share";
+import { dateTimeRu } from "@/lib/format";
 
 // «Поездки знакомых» — трекер в приложении для вошедшего (решение владельца 2026-09-02,
 // M0.A §8.8): кто однажды открыл ссылку, будучи вошедшим, дальше находит поездку здесь.
@@ -53,7 +54,7 @@ export default async function PoezdkiPage() {
           {trips.map((t) => (
             <li key={t.lookup}>
               <Link href={`/t/${t.lookup}`}>
-                {t.label ?? "поездка"} · {new Date(t.startedAt).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" })}
+                {t.label ?? "поездка"} · {dateTimeRu(t.startedAt)}
               </Link>
               <span className="share-meta">{STATUS[t.status] ?? t.status}</span>
             </li>

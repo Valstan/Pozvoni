@@ -3,6 +3,8 @@
 import { useState } from "react";
 import type { Claim } from "@/lib/market";
 import type { EntryEdit } from "@/lib/entry-edits";
+import { telHref } from "@/lib/phone-key";
+import { dateTimeRu } from "@/lib/format";
 
 // Персоналу: заявки «это мой бизнес». Подтверждение — только после звонка по номеру из
 // справочника: тот, кто отвечает по номеру, и есть бизнес. Кнопка так и подписана.
@@ -17,11 +19,6 @@ const EDIT_SAID: Record<string, string> = {
   gone: "запись удалена — правка погашена",
   rejected: "отклонено",
 };
-
-const when = (iso: string) =>
-  new Date(iso).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" });
-
-const tel = (raw: string) => "tel:" + raw.replace(/[^\d+]/g, "");
 
 export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits: EntryEdit[] }) {
   const [done, setDone] = useState<Record<number, "approved" | "rejected">>({});
@@ -69,7 +66,7 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
                   <span className="share-meta"> · карточка ещё черновик</span>
                 )}
                 <br />
-                новый номер: <a href={tel(e.raw)}>{e.raw}</a>
+                новый номер: <a href={telHref(e.raw)}>{e.raw}</a>
                 {e.entryPhones.length > 0 && (
                   <>
                     <br />
@@ -83,7 +80,7 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
                   </>
                 )}
                 <br />
-                <span className="share-meta">{when(e.at)}</span>
+                <span className="share-meta">{dateTimeRu(e.at)}</span>
               </div>
               {editDone[e.id] ? (
                 <span className="share-meta">{editDone[e.id]}</span>
@@ -111,7 +108,7 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
               <div>
                 <b>{c.entryName}</b> — {c.entryPhones.join(", ")}
                 <br />
-                <span className="share-meta">заявил: {c.userLabel} · {when(c.at)}</span>
+                <span className="share-meta">заявил: {c.userLabel} · {dateTimeRu(c.at)}</span>
               </div>
               {done[c.id] ? (
                 <span className="share-meta">{done[c.id] === "approved" ? "подтверждено" : "отклонено"}</span>

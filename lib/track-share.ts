@@ -73,7 +73,12 @@ export type ShareInfo = {
   revokedAt: string | null;
   viewCount: number;
   lastViewedAt: string | null;
-  /** Открывал ли ссылку вошедший в ПОЗВОНИ человек — тогда она есть и в его списке. */
+  /**
+   * Привязана ли ссылка к вошедшему зрителю — тогда у него она есть в «поездках знакомых».
+   * ⚠️ Здесь это «к кому-то» (взгляд пассажира на свои ссылки), а в `ShareView` — «к тебе
+   * самому» (взгляд зрителя на открытую ссылку). Правило одно: список «поездки знакомых»
+   * отбирается по `viewer_user_id = вошедший`.
+   */
   boundToViewer: boolean;
 };
 
@@ -261,7 +266,15 @@ export type ShareView = {
   track: ViewPoint[];
   /** Сырьё удалено по сроку, трасса недоступна (§3.1). */
   trackExpired: boolean;
-  /** Ссылка привязана к вошедшему знакомому — есть в его списке. */
+  /**
+   * Ссылка привязана к ВАМ — к этой сессии. Тогда она есть и в вашем списке «поездки
+   * знакомых», и обещание на экране правдиво.
+   *
+   * ⚠️ Не «привязана к кому-то». Список «поездки знакомых» отбирается по
+   * `viewer_user_id = этот вошедший`, и привязка к другому человеку в списке знакомых
+   * поездки не даёт. Раньше здесь стояло «привязана к кому угодно» — и второй зритель с
+   * тем же ключом видел «эта поездка есть и в вашем списке», хотя её там не было.
+   */
   boundToViewer: boolean;
   /** Переписка (спринт 6); после свёртки пусто. */
   messages: ChatMessage[];
@@ -306,14 +319,21 @@ export function tripStatus(t: {
 /**
  * Открыть поездку по ссылке. Доступ даёт verifier из фрагмента ЛИБО сессия знакомого,
  * который уже открывал эту ссылку с verifier'ом (тогда она «его», §8.8: трекер в
- * приложении). Каждое открытие считается — журнал просмотров показывается пассажиру
+ * приложении). Каждое ОТКРЫТИЕ считается — журнал просмотров показывается пассажиру
  * постфактум, push в момент просмотра не шлётся (§5.5).
+ *
+ * ⚠️ `poll` — страница перечитывает тот же открытый документ (чат, живой трек) и зовёт
+ * сервер каждые 10 секунд. Опрос — не открытие: счётчик просмотров и времена просмотров
+ * он не двигает. Без этой метки «открывали N раз» росло бы на шесть в минуту у одного
+ * человека, и пассажиру показывалось бы то, чего не было. Старый клиент (без метки)
+ * считается как раньше — правило по умолчанию «считать», а не «не считать».
  */
 export async function resolveShare(
   lookup: Buffer,
   verifier: string | null,
   viewerUserId: number | null,
   now = new Date(),
+  poll = false,
 ): Promise<ResolveResult> {
   const pool = trackPool();
   const { rows } = await pool.query<ShareRow>(
@@ -335,15 +355,20 @@ export async function resolveShare(
 
   // Привязка к вошедшему знакомому — один раз, по первому открытию с verifier'ом.
   const bind = byVerifier && viewerUserId !== null && r.viewer_user_id === null;
-  await pool.query(
+  const { rows: updated } = await pool.query<{ viewer_user_id: number | null }>(
     `UPDATE track.share
-        SET view_count = view_count + 1,
-            first_viewed_at = COALESCE(first_viewed_at, $2),
-            last_viewed_at = $2,
+        SET view_count = view_count + CASE WHEN $4::boolean THEN 0 ELSE 1 END,
+            first_viewed_at = CASE WHEN $4::boolean THEN first_viewed_at ELSE COALESCE(first_viewed_at, $2) END,
+            last_viewed_at = CASE WHEN $4::boolean THEN last_viewed_at ELSE $2 END,
             viewer_user_id = COALESCE(viewer_user_id, $3)
-      WHERE id = $1`,
-    [r.share_id, now, bind ? viewerUserId : null],
+      WHERE id = $1
+      RETURNING viewer_user_id`,
+    [r.share_id, now, bind ? viewerUserId : null, poll],
   );
+  // Кому ссылка привязана — из базы, а не из намерения. При одновременном открытии
+  // привязку получает тот, кто записался первым (COALESCE не переписывает), и второй
+  // зритель увидит честное «это не твоя поездка», а не обещание, которого нет.
+  const boundViewerId = updated[0]?.viewer_user_id ?? r.viewer_user_id;
 
   const status: TripStatus = tripStatus(r);
 
@@ -379,7 +404,7 @@ export async function resolveShare(
       live: r.live_share,
       track,
       trackExpired,
-      boundToViewer: r.viewer_user_id !== null || bind,
+      boundToViewer: viewerUserId !== null && boundViewerId === viewerUserId,
       messages,
       contactPhone,
       chatClosed: r.rolled_at !== null,

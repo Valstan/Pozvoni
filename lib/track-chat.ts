@@ -17,6 +17,7 @@ import { openMessage, openTripField, sealMessage, sealTripField, unwrapTripKey }
 import { authorizeWrite } from "./track-trips.ts";
 import { checkShareAccess } from "./track-access.ts";
 import { chatTextProblem, MAX_CONTACT_PHONE } from "./track-limits.ts";
+import { phoneDigits } from "./phone-key.ts";
 
 // Предел длины сообщения и правило его приёмки живут в `lib/track-limits.ts` — одном чистом
 // месте, откуда их берут и сервер, и клиент (поле ввода в чате).
@@ -185,7 +186,7 @@ export async function passengerMessages(tripId: number, writeToken: string): Pro
 /** Пассажир оставляет номер на эту поездку; пустая строка — убрать. Шифруется ключом поездки. */
 export async function setContactPhone(tripId: number, writeToken: string, phone: string): Promise<boolean> {
   if (!(await authorizeWrite(tripId, writeToken))) return false;
-  const digits = phone.replace(/[^\d+]/g, "").slice(0, MAX_CONTACT_PHONE);
+  const digits = phoneDigits(phone).slice(0, MAX_CONTACT_PHONE);
   const pool = trackPool();
   const t = await tripRow(pool, tripId);
   if (!t) return false;

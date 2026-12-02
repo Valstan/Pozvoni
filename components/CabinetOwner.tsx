@@ -5,6 +5,8 @@ import type { Entry } from "@/payload-types";
 import type { RequestRow } from "@/lib/market";
 import type { RatingStats } from "@/lib/ratings";
 import CabinetWorkers from "@/components/CabinetWorkers";
+import { telHref } from "@/lib/phone-key";
+import { dateTimeRu } from "@/lib/format";
 import {
   MAX_ADDRESS,
   MAX_DESCRIPTION,
@@ -115,10 +117,10 @@ export default function CabinetOwner({ entries, requests, ratings }: { entries: 
                 <b>{r.address}</b>
                 {entries.length > 1 && <span className="share-meta"> · {names.get(r.entryId)}</span>}
                 <br />
-                <a className="dir-phone" href={`tel:${r.phone.replace(/[^\d+]/g, "")}`}>{r.phone}</a>
+                <a className="dir-phone" href={telHref(r.phone)}>{r.phone}</a>
                 {r.note && <span className="share-meta"> · {r.note}</span>}
                 <br />
-                <span className="share-meta">{new Date(r.at).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" })}{r.doneAt ? " · выполнен" : r.seenAt ? " · просмотрен" : " · новый"}</span>
+                <span className="share-meta">{dateTimeRu(r.at)}{r.doneAt ? " · выполнен" : r.seenAt ? " · просмотрен" : " · новый"}</span>
               </div>
               {!r.doneAt && (
                 <div className="rec-row">

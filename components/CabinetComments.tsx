@@ -3,6 +3,7 @@
 import { useState } from "react";
 // Только тип: сам модуль тянет pg и node:crypto, клиентскому бандлу он недоступен.
 import type { ModerationRow } from "@/lib/comments";
+import { dateTimeRu } from "@/lib/format";
 
 // Комментарии в кабинете (решение владельца 2026-09-10). Два лица:
 //  - персонал: очередь — скрытое тремя жалобами и то, чего потребовал удалить владелец
@@ -19,9 +20,6 @@ const DEMAND_SAID: Record<string, string> = {
   kept: "персонал рассмотрел требование и оставил комментарий — дальше см. страницу правил",
   removed: "комментарий уже скрыт персоналом",
 };
-
-const when = (iso: string) =>
-  new Date(iso).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" });
 
 export default function CabinetComments({
   mode,
@@ -76,7 +74,7 @@ export default function CabinetComments({
               {c.phoneKey && <span className="share-meta"> · о номере {c.phoneKey}</span>}
               <p className="cmt-text">{c.text}</p>
               <span className="share-meta">
-                {when(c.at)} · {STATE_SAID[c.state]} · жалоб: {c.reports}
+                {dateTimeRu(c.at)} · {STATE_SAID[c.state]} · жалоб: {c.reports}
                 {c.ownerDemand && " · требование владельца карточки"}
               </span>
             </div>
