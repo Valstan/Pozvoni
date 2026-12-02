@@ -10,9 +10,11 @@ import {
   phoneKeysOf,
   removeOwnComment,
   reportComment,
-  type BadText,
 } from "@/lib/comments";
-import { COMMENT_TEXT_MESSAGES } from "@/lib/comment-text";
+// ⚠️ Слова отказа и тип причины — у ВЛАДЕЛЬЦА (`lib/comment-text.ts`). Раньше `BadText`
+// брался из `@/lib/comments`, а тот модуль переэкспортировал его из владельца: у правила
+// было два пути импорта. Теперь путь один — как у `COMMENT_TEXT_MESSAGES` рядом.
+import { COMMENT_TEXT_MESSAGES, type BadText } from "@/lib/comment-text";
 import { isRealPhone, ORG_KEY, phoneKey } from "@/lib/phone-key";
 import { publishedEntry } from "@/lib/published-entry";
 import { chargeCardBudget } from "@/lib/card-limit";

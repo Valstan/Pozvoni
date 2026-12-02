@@ -1078,6 +1078,22 @@ for (const p of PRIMITIVES) {
 // Проверка: экспорт из `lib/`, на который нет ни одной ссылки в отслеживаемых файлах.
 // Читателем считается и гейт (`scripts/check-track.mjs` зовёт модули как настоящие
 // потребители) — он часть проекта, и его ссылки тоже делают экспорт живым.
+//
+// ⚠️ И ПЕРЕЭКСПОРТЫ (`export { … }`) — это тоже экспорты, и раньше правило их не видело:
+// оно смотрело только на `export const|function|class|let`. А переэкспорт — это экспорт:
+//
+//   • у правила он даёт ВТОРОЙ путь импорта (гейт §5.23 его теперь запрещает);
+//   • без читателей он мёртвый код, который читается как часть контракта модуля.
+//
+// Живой пример (найдено в промте КАРМАНА #914): `lib/oidc.ts` переэкспортировал
+// `DEFAULT_ISSUER` из владельца `lib/esa-issuer.mjs`, и читателей у реэкспорта не было
+// НИ ОДНОГО: `next.config.mjs` берёт адрес у владельца напрямую, а остальной код берёт у
+// `lib/oidc.ts` другое (`oidcConfig`, `publicOrigin`). Правило «экспорт без читателя» это
+// пропустило молча — а объявляло, что мёртвых экспортов нет.
+//
+// ⚠️ Читатель у переэкспорта — ТОТ, КТО ИМПОРТИРУЕТ ИМЯ ОТ ЭТОГО МОДУЛЯ. Упоминание имени
+// где-то ещё (в том числе у владельца правила) читателем не считается: владелец объявляет
+// правило, а второй путь импорта всё равно остаётся.
 {
   const EXPORT_RE = /^(?:export\s+)?(?:async\s+)?(?:function|const|class|let)\s+([A-Za-z0-9_]+)/gm;
   const dead = [];
@@ -1096,8 +1112,49 @@ for (const p of PRIMITIVES) {
       if (readers === 0) dead.push(`${f}: ${name}`);
     }
   }
+
+  // ⚠️ Переэкспорты: `export { A, B }` и `export { A } from "…"`.
+  //
+  // Имя берётся из списка в фигурных скобках. `type ` — не часть имени, а вид импорта;
+  // `X as Y` — экспортируется `Y`.
+  const REEXPORT_RE = /^export\s*\{([^}]*)\}\s*(?:from\s*["']([^"']+)["'])?/gm;
+  /** Ключ модуля: имя файла без расширения. `lib/comments.ts` и `@/lib/comments` — это он. */
+  const moduleKey = (file) => file.replace(/\.(ts|tsx|mjs)$/, "");
+  /** Куда указывает импорт из файла `from`: путь модуля относительно корня репозитория. */
+  function resolveImport(from, spec) {
+    if (spec.startsWith("@/")) return moduleKey(`lib/${spec.slice(2)}`);
+    if (spec.startsWith(".")) return moduleKey(path.posix.join(path.posix.dirname(from), spec));
+    return null; // пакет из node_modules — не наш модуль
+  }
+  for (const [f, code] of codeByFile) {
+    if (!f.startsWith("lib/")) continue;
+    for (const m of code.matchAll(REEXPORT_RE)) {
+      const names = m[1]
+        .split(",")
+        .map((s) => s.trim().replace(/^type\s+/, "").split(/\s+as\s+/).pop().trim())
+        .filter((s) => /^[A-Za-z0-9_]+$/.test(s));
+      for (const name of names) {
+        // Читатель — тот, кто ИМПОРТИРУЕТ это имя ОТ ЭТОГО модуля.
+        let readers = 0;
+        for (const [g, other] of codeByFile) {
+          if (g === f) continue;
+          const importRe = new RegExp(
+            `import\\s+(?:type\\s+)?\\{[^}]*\\b${name}\\b[^}]*\\}\\s*from\\s*["']([^"']+)["']`,
+            "g",
+          );
+          for (const im of other.matchAll(importRe)) {
+            if (resolveImport(g, im[1]) === moduleKey(f)) readers += 1;
+          }
+        }
+        if (readers === 0) dead.push(`${f}: ${name} (переэкспорт без читателя)`);
+      }
+    }
+  }
+
   if (dead.length === 0) {
-    ok("правило: экспорт без читателя — таких нет (каждый экспорт из lib/ кем-то используется)");
+    ok(
+      "правило: экспорт без читателя — таких нет (каждый экспорт из lib/ кем-то используется)",
+    );
   } else {
     fail(
       `правило: экспорт без читателя — мёртвый код, который читается как контракт: ${dead.join(", ")} — ` +
@@ -1231,6 +1288,12 @@ const LIMIT_GROUPS = [
       ["MAX_SUGGEST_PHONES", 3],
       ["MAX_SEARCH_QUERY", 80],
       ["MAX_ORG_QUERY", 80],
+      // ⚠️ Граница запроса адресного поиска (`/api/search?q=`). Её ввёл промт КАРМАНА #901
+      // (2026-12-02) — и в реестр она НЕ попала: в списке стояли два соседних поиска, а
+      // третий забыли. То есть «все границы в одном реестре» (промт КАРМАНА #908) было
+      // неправдой: реестр проверял две трети границ поиска, а третья граница жила сама по
+      // себе — и копия её числа в третьем месте прошла бы молча.
+      ["MAX_ADDRESS_QUERY", 80],
       ["MAX_DESCRIPTION", 600],
       ["MAX_HOURS", 120],
       ["MAX_PRICES", 20],
@@ -1247,6 +1310,8 @@ const LIMIT_GROUPS = [
       ["app/(app)/api/order/route.ts", /from "@\/lib\/form-limits"/],
       ["app/(app)/api/cabinet/route.ts", /from "@\/lib\/form-limits"/],
       ["app/(app)/api/orgs/route.ts", /from "@\/lib\/form-limits"/],
+      ["app/(app)/api/search/route.ts", /from "@\/lib\/form-limits"/],
+      ["components/AddressSearch.tsx", /from "@\/lib\/form-limits"/],
       ["app/(app)/nomera/page.tsx", /from "@\/lib\/form-limits"/],
       ["components/CabinetOwner.tsx", /from "@\/lib\/form-limits"/],
       ["components/CabinetWorkers.tsx", /from "@\/lib\/form-limits"/],
@@ -2436,18 +2501,48 @@ for (const g of LIMIT_GROUPS) {
 // Это ровно тот случай, когда гейт хуже отсутствующего: он выглядит работающим и при этом
 // пропускает дефект. Отдельное правило §5.24 теперь не даёт такому классу вернуться.
 {
+  // ⚠️ Список — ОБЪЕДИНЕНИЕ, а не перечисление: числовые границы берутся из того же
+  // реестра `LIMIT_GROUPS`, что и «определена один раз» (один реестр на все границы —
+  // промт КАРМАНА #908), а сверху добавляются правила, которые границами не являются.
+  //
+  // Почему это важно. Список из пяти имён означал, что правило «у границы один путь
+  // импорта» проверяло ПЯТЬ границ из тридцати, а остальные жили как угодно. И они жили:
+  //
+  //   • `lib/comments.ts` переэкспортировал правило текста комментария
+  //     (`cleanText`/`checkText`/`MIN_LEN`/`MAX_LEN`) из владельца `lib/comment-text.ts`,
+  //     и `/pravila` брал верхнюю границу длины ОТТУДА;
+  //   • `lib/shelves.ts` переэкспортировал `CATEGORY_LABELS` из владельца
+  //     `lib/category-labels.ts`, и три потребителя брали подписи ОТТУДА, а два — у
+  //     владельца;
+  //   • `lib/oidc.ts` переэкспортировал `DEFAULT_ISSUER` из владельца
+  //     `lib/esa-issuer.mjs` — и не читателей не было ни одного (мёртвый код).
+  //
+  // То есть класс «второй путь» жил ровно там, где гейт не смотрел, — и это тот же
+  // класс, что гейт объявляет запрещённым. Правило, которое проверяет не всё, хуже
+  // отсутствующего: оно выглядит работающим.
   const BOUNDARIES = [
-    ["MAX_BATCH", "lib/track-limits.ts"],
-    ["MAX_TEXT", "lib/track-limits.ts"],
-    ["MAX_LABEL", "lib/track-limits.ts"],
-    ["MAX_CONTACT_PHONE", "lib/track-limits.ts"],
-    ["DIRECTORY_SLICE", "lib/shelves.ts"],
+    ...LIMIT_GROUPS.flatMap((g) => g.constants.map(([name]) => [name, g.owner])),
+    // Правило текста комментария — владелец `lib/comment-text.ts` (чистый модуль: его
+    // берут и сервер, и клиент, и гейт).
+    ["cleanText", "lib/comment-text.ts"],
+    ["checkText", "lib/comment-text.ts"],
+    ["MIN_LEN", "lib/comment-text.ts"],
+    ["MAX_LEN", "lib/comment-text.ts"],
+    ["BadText", "lib/comment-text.ts"],
+    ["COMMENT_TEXT_MESSAGES", "lib/comment-text.ts"],
+    // Подписи категорий — владелец `lib/category-labels.ts`.
+    ["CATEGORY_LABELS", "lib/category-labels.ts"],
+    // Адрес ЕСА — владелец `lib/esa-issuer.mjs` (его читает и конфиг сборщика).
+    ["DEFAULT_ISSUER", "lib/esa-issuer.mjs"],
   ];
   const wrong = [];
   const second = [];
   for (const [name, owner] of BOUNDARIES) {
-    const base = owner.split("/").pop().replace(/\.ts$/, "");
-    const allowed = new RegExp(`(^|/)${base}(\\.ts)?$`);
+    // ⚠️ Основа имени — без расширения: `lib/esa-issuer.mjs` и импорт `"./esa-issuer.mjs"`
+    // обязаны сойтись, а основание `.ts` отбрасывать нельзя — иначе `.mjs`-владелец
+    // выпал бы из правила целиком.
+    const base = owner.split("/").pop().replace(/\.(ts|tsx|mjs)$/, "");
+    const allowed = new RegExp(`(^|/)${base}(\\.(ts|tsx|mjs))?$`);
     // ⚠️ Регулярки — БЕЗ флага `g`. С флагом `g` объект помнит, где остановился: `test()`
     // после удачного совпадения продолжает с того места, и следующий файл проверяется «за»
     // найденным. То есть гейт нашёл бы ПЕРВУЮ копию и молчал про вторую — а это ровно тот
@@ -2456,7 +2551,7 @@ for (const g of LIMIT_GROUPS) {
     // ⚠️ По той же причине и сам поиск импорта идёт через `matchAll` с отдельной копией
     // регулярки: `matchAll` требует флага `g`, а состояние оригинала трогать нельзя.
     const importRe = new RegExp(
-      `import\\s*\\{[^}]*\\b${name}\\b[^}]*\\}\\s*from\\s*["']([^"']+)["']`,
+      `import\\s+(?:type\\s+)?\\{[^}]*\\b${name}\\b[^}]*\\}\\s*from\\s*["']([^"']+)["']`,
     );
     // Тот же импорт, но динамический: `const { ИМЯ } = await import("…")`. Гейт берёт
     // примитивы динамическим импортом — и такой путь обязан быть виден правилу тоже.
@@ -2467,7 +2562,19 @@ for (const g of LIMIT_GROUPS) {
     // «export * from "…/track-limits"» — тоже второй путь: всё, что владелец экспортирует,
     // уезжает ещё и оттуда, и потребитель может взять границу оттуда, ничего не подозревая.
     const starRe = new RegExp(`export\\s*\\*\\s*from\\s*["']([^"']+)["']`);
-    const memberRe = new RegExp(`\\b\\w+\\.${name}\\b`);
+    // ⚠️ «Взят через объект» проверяется ТОЛЬКО для констант (ЗАГЛАВНЫМИ).
+    //
+    // Для константы `что-то.ГРАНИЦА` — это второй путь к ЗНАЧЕНИЮ: значение достают не по
+    // имени, а через объект, и правило читается в двух местах. Для функции `ns.правило()`
+    // второго пути к правилу нет: вызывается тот же самый объект функции, и разойтись им
+    // нечем. А вот проверка `что-то.ПРАВИЛО` как «определено один раз» (§5.9) ловит
+    // собственную копию функции отдельно.
+    //
+    // Без этого уточнения правило ругалось бы на обычный вызов импортированного правила:
+    // `ct.checkText(...)` — это не «второй путь», это обычный вызов.
+    const memberRe = /^[A-Z][A-Z0-9_]*$/.test(name)
+      ? new RegExp(`\\b\\w+\\.${name}\\b`)
+      : null;
     for (const [f, code] of codeByFile) {
       if (f === owner) continue;
       for (const m of code.matchAll(new RegExp(importRe.source, "g"))) {
@@ -2477,7 +2584,9 @@ for (const g of LIMIT_GROUPS) {
         if (!allowed.test(m[1])) wrong.push(`${f}: ${name} взят из ${m[1]} (владелец — ${owner})`);
       }
       if (reexportRe.test(code)) second.push(`${f}: ${name} переэкспортирован (владелец — ${owner})`);
-      if (memberRe.test(code)) second.push(`${f}: ${name} взят через объект (владелец — ${owner})`);
+      if (memberRe !== null && memberRe.test(code)) {
+        second.push(`${f}: ${name} взят через объект (владелец — ${owner})`);
+      }
       for (const m of code.matchAll(new RegExp(starRe.source, "g"))) {
         if (allowed.test(m[1])) {
           second.push(`${f}: ${name} уезжает от владельца через «export *» (владелец — ${owner})`);
@@ -2486,24 +2595,26 @@ for (const g of LIMIT_GROUPS) {
     }
   }
   if (wrong.length === 0) {
-    ok("правило: граница берётся из своего модуля — все границы импортируются у владельца");
+    ok(
+      "правило: правило берётся из своего модуля — все правила и границы импортируются у владельца",
+    );
   } else {
     fail(
-      "правило: граница берётся из своего модуля — граница взята не у владельца: " +
+      "правило: правило берётся из своего модуля — взято не у владельца: " +
         wrong.join(", ") +
-        " — у границы один владелец, иначе правка модуля-владельца ничего не скажет потребителю",
+        " — у правила один владелец, иначе правка модуля-владельца ничего не скажет потребителю",
     );
   }
   if (second.length === 0) {
     ok(
-      "правило: у границы один путь импорта — второй путь (переэкспорт, «export *» от владельца " +
+      "правило: у правила один путь импорта — второй путь (переэкспорт, «export *» от владельца " +
         "или обращение через объект) не заведён",
     );
   } else {
     fail(
-      "правило: у границы один путь импорта — второй путь: " +
+      "правило: у правила один путь импорта — второй путь: " +
         second.join(", ") +
-        " — переэкспорт границы делает правило правящимся в двух местах",
+        " — переэкспорт правила делает его правящимся в двух местах",
     );
   }
 }

@@ -17,7 +17,11 @@ import {
   siteHref,
   type EntryCategory,
 } from "@/lib/sites";
-import { CATEGORY_LABELS, DIRECTORY_SLICE, shelfByKey } from "@/lib/shelves";
+import { DIRECTORY_SLICE, shelfByKey } from "@/lib/shelves";
+// ⚠️ Подписи категорий — у ВЛАДЕЛЬЦА (`lib/category-labels.ts`). Раньше они брались из
+// `@/lib/shelves`, который переэкспортировал их из владельца: у правила было два пути
+// импорта, и правка владельца разъезжалась бы с этой страницей молча.
+import { CATEGORY_LABELS } from "@/lib/category-labels";
 import { MAX_SEARCH_QUERY } from "@/lib/form-limits";
 import { crowdReady, entryStats } from "@/lib/crowd-signals";
 import { currentUser } from "@/lib/session";
