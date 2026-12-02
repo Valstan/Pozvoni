@@ -30,7 +30,7 @@
 | Payload REST | `POST /api/users/first-register` | **никто** | тень-роут отвечает 404 | закрыто 2026-09-30 (было: аноним → `superadmin`) |
 | Payload REST | `POST /api/users/unlock` | `superadmin` | `access.unlock` + тень-роут | закрыто 2026-09-30 (было: любая сессия `users`) |
 | Payload REST | `POST /api/users/login` | аноним | штатный замок Payload, 10 попыток / 10 мин | чисто |
-| Payload REST | `POST /api/users/forgot-password` | аноним | серверный гейт: токен наружу не уходит, отве�� всегда 200 | низкий: пишет в чужую строку `users` |
+| Payload REST | `POST /api/users/forgot-password` | аноним | серверный гейт: токен наружу не уходит, ответ всегда 200 | низкий: пишет в чужую строку `users` |
 | Payload REST | `POST /api/users/reset-password` | аноним | серверный гейт: сверка токена и срока | чисто |
 | Payload REST | `POST /api/users/init` | аноним | нет | низкий: оракул «пуста ли таблица users» |
 | Вход ЕСА | `GET /api/auth/oidc/start` | аноним | режим `login`; `link` — только `superadmin` | закрыто 2026-09-30 |

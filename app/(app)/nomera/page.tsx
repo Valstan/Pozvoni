@@ -17,7 +17,7 @@ import {
   siteHref,
   type EntryCategory,
 } from "@/lib/sites";
-import { CATEGORY_LABELS, shelfByKey } from "@/lib/shelves";
+import { CATEGORY_LABELS, DIRECTORY_SLICE, shelfByKey } from "@/lib/shelves";
 import { crowdReady, entryStats } from "@/lib/crowd-signals";
 import { currentUser } from "@/lib/session";
 import { marketReady, myClaims } from "@/lib/market";
@@ -123,7 +123,7 @@ export default async function NomeraPage({
     collection: "entries",
     overrideAccess: false,
     ...(categories ? { where: { category: { in: categories } } } : {}),
-    limit: 500,
+    limit: DIRECTORY_SLICE,
     sort: "name",
     depth: 0, // owner — id, не документ: посетителю чужой пользователь не отдаётся
   });
@@ -137,7 +137,7 @@ export default async function NomeraPage({
   // Комментарии (2026-09-10): одно число на карточку, сама лента грузится по нажатию.
   const comments = (await commentsReady()) ? await commentCounts(docs) : undefined;
 
-  // Фильтр применяется к уже прочитанному срезу (≤500): лишних запросов в базу нет,
+  // Фильтр применяется к уже прочитанному срезу (≤DIRECTORY_SLICE): лишних запросов в базу нет,
   // агрегаты (сигналы, рейтинги, карма, комментарии) посчитаны заранее по всем id и
   // для видимого подмножества берутся из тех же карт. Ищет по названию, адресу,
   // примечанию и номерам; цифры ищутся и без форматирования («8912» находит
