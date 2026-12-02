@@ -40,6 +40,21 @@ export function shelfByKey(scope: string | string[] | null | undefined): Shelf |
 /** Ключ остаточной полки в адресе `?scope=`. */
 const REST_SHELF = "other";
 
+/**
+ * Сколько записей справочника показывает страница `/nomera` за раз.
+ *
+ * ⚠️ Число было написано в ДВУХ местах: как `limit` выборки в `app/(app)/nomera/page.tsx`
+ * и как порог подписи «500+ номеров» здесь. Правило одно и то же — «справочник на странице
+ * показывается срезом в 500 записей», — а писать его дважды значит, что правка одной
+ * половины разъедется с другой молча: страница начнёт отдавать 500 записей, а подпись
+ * продолжит обещать «500+», либо наоборот. Тот же класс, что линза называет «правка в
+ * одном месте ничего не скажет остальным», и потому проверяется гейтом, а не дисциплиной.
+ *
+ * Поведение прежнее: страница берёт 500 записей, подпись полки говорит «500+ номеров»
+ * там, где записей больше.
+ */
+export const DIRECTORY_SLICE = 500;
+
 export interface Shelf {
   /** Значение `?scope=`: id категорийного сайта либо имя категории для остатка. */
   key: string;
@@ -101,8 +116,17 @@ function shelfTitle(s: Site): string {
  * которая просит номер, — вербует. Полка с номерами ведёт на свой домен, если он заведён,
  * и внутрь текущего, пока нет: ссылка на несуществующий поддомен это ошибка DNS у человека
  * в браузере, а не «пока не доехало».
+ *
+ * ⚠️ `count` — это `number | undefined`, и «неизвестно» НЕ равно «нулю».
+ *
+ * `undefined` означает «счётчик не прочитан» (база была недоступна, запрос упал) — и тогда
+ * плашка ведёт на ПОЛКУ, а не на форму предложения: человек пришёл за номером, а полка
+ * вряд ли пуста. Нулевой счётчик — это другое: полка правда пуста, и звать туда некого.
+ * Раньше потребитель превращал «не знаю» в «ноль» (`counts.get(key) ?? 0`), и витрина
+ * врала посетителю: обещала «Собираем — добавьте первый номер» и уводила на форму
+ * предложения полку, в которой полсотни номеров.
  */
-export function shelfHref(from: Site, shelf: Shelf, count: number): string {
+export function shelfHref(from: Site, shelf: Shelf, count: number | undefined): string {
   if (count === 0) return `/nomera?scope=${shelf.key}#predlozhit`;
   if (!shelf.site) return `/nomera?scope=${shelf.key}`;
   return siteHref(from, shelf.site, "/", `/nomera?scope=${shelf.key}`);
@@ -113,12 +137,17 @@ export function shelfHref(from: Site, shelf: Shelf, count: number): string {
  * размере полки ДО тапа: человек, тапнувший «Магазины» и увидевший два номера, второй
  * раз не тапнет ничего.
  *
- * ⚠️ Потолок 500 — не украшение: справочник на странице показывается срезом в 500 записей,
- * и обещать «12 номеров, все внутри» можно только до этой границы.
+ * ⚠️ Потолок — не украшение: справочник на странице показывается срезом в `DIRECTORY_SLICE`
+ * записей, и обещать «12 номеров, все внутри» можно только до этой границы. Порог берётся
+ * из того же места, что и сам срез страницы, — иначе подпись и страница сказали бы разное.
+ *
+ * ⚠️ `undefined` — счётчик НЕ ПРОЧИТАН, и подпись молчит: пустой счётчик означал бы
+ * «полка пуста», а это неправда. Молчание честнее лжи (см. `shelfHref`).
  */
-export function shelfCount(count: number): string {
+export function shelfCount(count: number | undefined): string {
+  if (count === undefined) return "";
   if (count === 0) return "Собираем — добавьте первый номер";
-  if (count > 500) return "500+ номеров";
+  if (count > DIRECTORY_SLICE) return `${DIRECTORY_SLICE}+ номеров`;
   // Форма слова — общим правилом (`lib/plural.ts`), а не своей таблицей хвостов: правило
   // «одна / две-четыре / много» было написано здесь вторым экземпляром.
   return `${count} ${["номер", "номера", "номеров"][pluralIndex(count)]}`;
@@ -144,25 +173,51 @@ export function shelfCount(count: number): string {
  * значит расхождения «на плашке 12, внутри 7» быть не может: второй копии условия
  * «опубликовано» в проекте не появляется. Payload импортируется динамически, чтобы модуль
  * оставался пригодным там, где базы нет.
+ *
+ * ⚠️ Полки считаются ПО ОДНОЙ, и отказ одной полки не отменяет остальные.
+ *
+ * Раньше счётчики брались одним `Promise.all`, и падение одного запроса отменяло ВСЕ:
+ * карта оставалась пустой (или неполной), а витрина рисовала по ней «Собираем — добавьте
+ * первый номер» и уводила на форму предложения. То есть отказ базы на полке превращался
+ * в ложь посетителю о конкретной полке — вместо честного «счётчик не прочитан».
+ *
+ * Теперь каждая полка считается отдельно (`Promise.allSettled`), отказ попадает в журнал
+ * громко, а полка без счётчика просто остаётся БЕЗ счётчика — потребитель отличает
+ * «не знаю» от «ноль» (см. `shelfCount` и `shelfHref`).
+ *
+ * Отсутствующий ключ в карте — это «счётчик не прочитан», а не «полка пуста».
  */
-export async function shelfCounts(list: Shelf[] = shelves()): Promise<Map<string, number>> {
+export async function shelfCounts(
+  list: Shelf[] = shelves(),
+  log: (message: string) => void = () => {},
+): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   try {
     const { getPayload } = await import("payload");
     const { default: config } = await import("@payload-config");
     const payload = await getPayload({ config });
-    await Promise.all(
+    const settled = await Promise.allSettled(
       list.map(async (shelf) => {
         const { totalDocs } = await payload.count({
           collection: "entries",
           overrideAccess: false,
           where: { category: { in: shelf.categories } },
         });
-        out.set(shelf.key, totalDocs);
+        return totalDocs;
       }),
     );
-  } catch {
-    // База недоступна — витрина рисуется без счётчиков, а не падает вместе со страницей.
+    settled.forEach((s, i) => {
+      const shelf = list[i];
+      if (s.status === "fulfilled") out.set(shelf.key, s.value);
+      else {
+        const reason = s.reason instanceof Error ? s.reason.message : String(s.reason);
+        log(`витрина полок: счётчик полки «${shelf.title}» не прочитан: ${reason}`);
+      }
+    });
+  } catch (e) {
+    // База недоступна целиком — витрина рисуется без счётчиков, а не падает вместе со
+    // страницей. Отказ пишется в журнал: молчание здесь выглядело бы как «полки пусты».
+    log(`витрина полок: счётчики не прочитаны: ${e instanceof Error ? e.message : String(e)}`);
   }
   return out;
 }

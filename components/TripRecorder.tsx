@@ -7,11 +7,32 @@ import {
   closeSegment,
   decide,
   newSamplerState,
+  POLICY,
   toApiPoint,
   type Fix,
   type SamplerState,
 } from "@/lib/track-sampling";
-import { MAX_BATCH } from "@/lib/track-limits";
+import {
+  IDLE,
+  idleClear,
+  idleReset,
+  idleTick,
+  newIdleState,
+  type IdleState,
+} from "@/lib/track-idle";
+import {
+  browserStore,
+  clearSession,
+  createQueueRunner,
+  deliverThenClose,
+  loadQueue,
+  loadSession,
+  saveQueue,
+  saveSession,
+  type QueuedPoint,
+  type QueueRunner,
+  type TripSession,
+} from "@/lib/track-client";
 
 // Клиент записи поездки — M0.A §2.1 (политика записи) и §2.5 (батарея).
 //
@@ -24,24 +45,17 @@ import { MAX_BATCH } from "@/lib/track-limits";
 
 type Phase = "idle" | "recording" | "paused" | "finished";
 
-type Queued = { seq: number; point: ReturnType<typeof toApiPoint> };
-
-type Session = {
-  tripId: number;
-  writeToken: string;
-  startedAtMs: number;
-  nextSeq: number;
-};
-
-const LS_SESSION = "taksi.trip.session";
-const LS_QUEUE = "taksi.trip.queue";
+/** Сессия поездки на устройстве — общее правило (`lib/track-client.ts`). */
+type Session = TripSession;
+/** Точка в очереди на отправку — общее правило (`lib/track-client.ts`). */
+type Queued = QueuedPoint;
 
 /** Отправляем накопленное не чаще этого — пачками, а не по точке. */
 const FLUSH_MS = 15_000;
 /** ...и не реже, чем накопится столько точек. */
 const FLUSH_POINTS = 25;
 
-// Лестница «человек забыл выключить запись».
+// Лестница «человек забыл выключить запись» — это НЕ удобство, а половина «мёртвой руки».
 //
 // Мировая практика трекеров (Strava, Runkeeper, Garmin, водительские приложения) сводится к
 // трём шагам: автопауза на околонулевой скорости через минуты, напоминание через десяток
@@ -50,48 +64,19 @@ const FLUSH_POINTS = 25;
 // все забыли, обесценивает саму идею — доверенный контакт видит запись там, где давно ничего
 // не происходит.
 //
-// ⚠️ Тот же механизм — половина «мёртвой руки» (M0.A §5.3). Неподвижность и молчание
-// означают ЛИБО «забыл выключить», ЛИБО «что-то случилось», и различить их нельзя ничем,
-// кроме вопроса самому человеку. Поэтому напоминания — это не удобство, а дискриминатор:
-// ответил — забыл; не ответил трижды — повод для тревоги, и завершение помечается `idle`.
+// ⚠️ Сами пороги и вся лестница — общее правило (`lib/track-idle.ts`). Здесь только браузерная
+// обвязка: когда человек едет, когда он ответил «я здесь» и что показать на экране.
 //
-// ⚠️ Числа подлежат настройке на реальных поездках: M0.A §5.3 прямо называет порог
-// «норма или тревога» центральной нерешённой задачей, а §8.6 оставляет бюджет ложных
-// срабатываний за владельцем. Здесь они собраны в одном месте, чтобы правка была правкой
-// числа, а не поиском по коду.
-const IDLE = {
-  /** Ниже этой скорости считаем, что стоим (та же величина, что в политике выборки). */
-  speedMs: 1,
-  /** Сколько стоять до первого напоминания. */
-  firstMs: 10 * 60_000,
-  /** Пауза между напоминаниями. */
-  repeatMs: 5 * 60_000,
-  /** Сколько напоминаний до автозавершения. */
-  count: 3,
-} as const;
-
-function readLS<T>(key: string): T | null {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeLS(key: string, value: unknown) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    /* приватный режим или переполнение — запись продолжится, досылка потеряется */
-  }
-}
+// ⚠️ Неподвижность и молчание означают ЛИБО «забыл выключить», ЛИБО «что-то случилось», и
+// различить их нельзя ничем, кроме вопроса самому человеку. Поэтому напоминания — это не
+// удобство, а дискриминатор: ответил — забыл; не ответил трижды — повод для тревоги, и
+// завершение помечается `idle`.
 
 export default function TripRecorder({ loginHref }: { loginHref: string }) {
   // Компонент грузится только в браузере (ssr: false на странице), поэтому localStorage
   // читается при инициализации состояния, а не эффектом: эффект дал бы лишний рендер и
   // мигание пустого поля, а правило react-hooks/set-state-in-effect право по существу.
-  const [phase, setPhase] = useState<Phase>(() => (readLS<Session>(LS_SESSION) ? "paused" : "idle"));
+  const [phase, setPhase] = useState<Phase>(() => (loadSession(browserStore()) ? "paused" : "idle"));
   const [error, setError] = useState<string | null>(null);
   const [needLogin, setNeedLogin] = useState(false);
   /**
@@ -101,7 +86,7 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
    */
   const [starting, setStarting] = useState(false);
   const [recorded, setRecorded] = useState(0);
-  const [queued, setQueued] = useState(() => readLS<Queued[]>(LS_QUEUE)?.length ?? 0);
+  const [queued, setQueued] = useState(() => loadQueue(browserStore()).length);
   /** Сколько напоминаний «вы ещё пишете?» уже показано без ответа. */
   const [nagCount, setNagCount] = useState(0);
   /** Поездку закрыл таймер, а не человек — это надо сказать прямо, а не молча закрыть. */
@@ -113,7 +98,7 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
    * Зеркало `session` для рендера: панель «поделиться» — часть разметки, а читать ref во
    * время рендера нельзя. Меняется вместе с session в start/finish.
    */
-  const [activeTrip, setActiveTrip] = useState<Session | null>(() => readLS<Session>(LS_SESSION));
+  const [activeTrip, setActiveTrip] = useState<Session | null>(() => loadSession(browserStore()));
   /** Последняя завершённая поездка — ссылки на неё работают и после конца (M0.A §6.4). */
   const [lastTrip, setLastTrip] = useState<Session | null>(null);
 
@@ -121,8 +106,8 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
   // а ссылки заводятся уже этим значением. Так нет ни setState в эффекте, ни правки ref
   // во время рендера — оба правила линтера правы по существу.
   const [restored] = useState(() => ({
-    session: readLS<Session>(LS_SESSION),
-    queue: readLS<Queued[]>(LS_QUEUE) ?? [],
+    session: loadSession(browserStore()),
+    queue: loadQueue(browserStore()),
   }));
 
   const sampler = useRef<SamplerState>(newSamplerState());
@@ -134,17 +119,31 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
   const watchId = useRef<number | null>(null);
   const wakeLock = useRef<WakeLockSentinel | null>(null);
   const lastFixAt = useRef<number | null>(null);
-  const flushing = useRef(false);
   /**
-   * Когда в последний раз наблюдалось движение — от него отсчитывается неподвижность.
-   * `null` до старта поездки: `Date.now()` в теле рендера — нечистый вызов, и лестница
-   * напоминаний всё равно начинает считать только с момента старта.
+   * Отправитель очереди — на поездку, а не на компонент: у каждой поездки свой ключ
+   * записи, и отправитель прошлой поездки нельзя направить в новую.
+   *
+   * ⚠️ Правило доставки — в `lib/track-client.ts` (`createQueueRunner`): пачки идут по
+   * одной, следующая ждёт предыдущую, и отправленные точки снимаются с очереди на месте.
+   * Здесь живёт только привязка отправителя к поездке.
    */
-  const movingSince = useRef<number | null>(null);
-  /** Когда показано последнее напоминание; null — лестница не начата. */
-  const nagAt = useRef<number | null>(null);
-  /** Счётчик напоминаний в ссылке: состояние нужно только для показа, решение — по нему. */
-  const nagCountRef = useRef(0);
+  const runner = useRef<{ tripId: number; run: QueueRunner } | null>(null);
+  /**
+   * Часы неподвижности — общее правило (`lib/track-idle.ts`).
+   *
+   * ⚠️ Раньше это были три отдельных `useRef` прямо здесь, и из-за этого две беды.
+   *
+   * Первая: правило «когда спросить человека» было написано в трёх местах сразу (с какого
+   * момента стоим, когда спросили, сколько раз спросили) плюс числа порогов — то есть
+   * правка одной половины ничего не сказала бы остальным, а само правило нельзя было
+   * проверить: состояние жило в React, и сценарий «человек стоит, а приложение молчит» был
+   * виден только глазами на живом прогоне.
+   *
+   * Вторая, и она дороже: часы не переживали разрыв записи. Поездка переживает перезагрузку
+   * страницы (сессия лежит в хранилище), а после перезагрузки отсчёт был пуст — и лестница
+   * не срабатывала НИКОГДА, до первого зафиксированного движения. Подробнее — у `resume`.
+   */
+  const idle = useRef<IdleState>(newIdleState());
 
   // Возраст последнего фикса — то самое «явное состояние записи» (M0.A §2.1): человек
   // должен видеть, что запись идёт, а не догадываться.
@@ -154,7 +153,11 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
       setLastFixAgoS(lastFixAt.current === null ? null : Math.round((now - lastFixAt.current) / 1000));
       // Считается здесь, а не в рендере: и `Date.now()`, и чтение ссылки во время рендера —
       // нечистые операции, и правило линтера про это право по существу.
-      setStillMin(movingSince.current === null ? 0 : Math.floor((now - movingSince.current) / 60_000));
+      setStillMin(
+        idle.current.stillSince === null
+          ? 0
+          : Math.floor((now - idle.current.stillSince) / 60_000),
+      );
     }, 1000);
     return () => clearInterval(t);
   }, []);
@@ -173,30 +176,48 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     return (await res.json()) as Record<string, unknown>;
   }, []);
 
+  /**
+   * Отправитель очереди для поездки — один на поездку.
+   *
+   * ⚠️ Ключ записи у поездки свой, поэтому отправитель прошлой поездки нельзя
+   * направить в новую: точки ушли бы не туда. Отсюда и проверка по `tripId`.
+   */
+  const runnerFor = useCallback(
+    (s: Session): QueueRunner => {
+      if (runner.current?.tripId !== s.tripId) {
+        runner.current = {
+          tripId: s.tripId,
+          run: createQueueRunner(async (batch) => {
+            await api({ action: "points", tripId: s.tripId, writeToken: s.writeToken, points: batch });
+          }),
+        };
+      }
+      return runner.current.run;
+    },
+    [api],
+  );
+
+  /**
+   * Отправить накопленное.
+   *
+   * ⚠️ Правило доставки — в `lib/track-client.ts`, а не здесь: пачки по одной, по пределу
+   * сервера, следующая отправка ждёт предыдущую. Отправленные точки снимаются с очереди
+   * на месте — снимать их должен тот, кто их отправил, иначе счётчик разойдётся с базой.
+   */
   const flush = useCallback(async () => {
     const s = session.current;
-    if (!s || flushing.current || queue.current.length === 0) return;
-    flushing.current = true;
-    // ⚠️ Размер пачки — общий предел (`MAX_BATCH`, `lib/track-limits.ts`), а не число,
-    // написанное здесь: сервер отвечает на пачку больше своего предела отказом, и своя
-    // копия числа разошлась бы с ним молча — точки копились бы и не уходили.
-    const batch = queue.current.slice(0, MAX_BATCH);
-    try {
-      await api({ action: "points", tripId: s.tripId, writeToken: s.writeToken, points: batch });
-      // Снимаем с очереди только то, что подтвердил сервер. Приём идемпотентен, поэтому
-      // повтор безопасен — а вот потерять точки при обрыве нельзя.
-      queue.current = queue.current.slice(batch.length);
-      writeLS(LS_QUEUE, queue.current);
-      setQueued(queue.current.length);
-      setError(null);
-    } catch {
-      // Молча оставляем в очереди: связь пропала — это штатное состояние (M0.A §2.1),
-      // а не ошибка, которую надо показывать тревожно.
-      setError("нет связи — точки копятся и уйдут сами");
-    } finally {
-      flushing.current = false;
-    }
-  }, [api]);
+    if (!s || queue.current.length === 0) return;
+    const delivery = await runnerFor(s).send(queue.current);
+    saveQueue(browserStore(), queue.current);
+    setQueued(queue.current.length);
+    setError(
+      delivery.complete
+        ? null
+        // Молча оставляем в очереди: связь пропала — это штатное состояние (M0.A §2.1),
+        // а не ошибка, которую надо показывать тревожно.
+        : "нет связи — точки копятся и уйдут сами",
+    );
+  }, [runnerFor]);
 
   useEffect(() => {
     if (phase !== "recording") return;
@@ -211,19 +232,33 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     setAccuracyM(Math.round(pos.coords.accuracy));
 
     // Движение сбрасывает лестницу напоминаний: человек явно едет, спрашивать не о чем.
+    //
+    // ⚠️ Порог «едем / стоим» — ТОТ ЖЕ, что в политике записи точек (`POLICY.stopSpeedMs`,
+    // `lib/track-sampling.ts`): «ниже этой скорости считаем, что стоим». Политика и лестница
+    // отвечают на один вопрос (стоит человек или едет), и потому порог должен быть один.
+    //
+    // Раньше он был написан здесь руками (`IDLE.speedMs`), и комментарий прямо говорил, что
+    // это «та же величина, что в политике выборки» — то есть автор знал, что правило одно, и
+    // всё равно продублировал его. Стоило порогу сдвинуться в политике — и лестница
+    // напоминаний продолжала бы считать движением по старой мере: человек едет, а приложение
+    // спрашивает «вы ещё записываете?». Теперь обе половины берут канонический экземпляр.
     const speed = typeof pos.coords.speed === "number" && !Number.isNaN(pos.coords.speed)
       ? pos.coords.speed : null;
-    if (speed !== null && speed >= IDLE.speedMs) {
-      movingSince.current = Date.now();
-      if (nagAt.current !== null) { nagAt.current = null; setNagCount(0); }
+    if (speed !== null && speed >= POLICY.stopSpeedMs) {
+      // Движение сбрасывает лестницу: человек явно едет, спрашивать не о чем. Правило
+      // сброса — общее (`lib/track-idle.ts`), как и сами часы.
+      const hadNag = idle.current.lastNagAt !== null;
+      idleReset(idle.current, Date.now());
+      if (hadNag) setNagCount(0);
     }
 
     const fix: Fix = {
       lat: pos.coords.latitude,
       lng: pos.coords.longitude,
       accuracyM: pos.coords.accuracy,
-      speedMs: typeof pos.coords.speed === "number" && !Number.isNaN(pos.coords.speed)
-        ? pos.coords.speed : null,
+      // Скорость уже посчитана выше — то же самое выражение было написано дважды, и две
+      // копии разошлись бы при первой же правке проверки «браузер дал скорость или нет».
+      speedMs: speed,
       tMs: Date.now() - s.startedAtMs,
     };
 
@@ -232,8 +267,8 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
 
     queue.current.push({ seq: s.nextSeq, point: toApiPoint(fix, d) });
     s.nextSeq += 1;
-    writeLS(LS_SESSION, s);
-    writeLS(LS_QUEUE, queue.current);
+    saveSession(browserStore(), s);
+    saveQueue(browserStore(), queue.current);
     setQueued(queue.current.length);
     setRecorded((n) => n + 1);
     if (queue.current.length >= FLUSH_POINTS) void flush();
@@ -294,6 +329,26 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, [flush, stopWatch]);
 
+  /**
+   * Перевести запись в режим «идёт».
+   *
+   * ⚠️ Это ЕДИНСТВЕННОЕ место, где запись начинается: и старт новой поездки, и возобновление
+   * прерванной идут через него. Пока их было две, возобновление забывало запускать отсчёт
+   * неподвижности — и лестница напоминаний после перезагрузки страницы не срабатывала
+   * никогда (подробнее — у `resume`).
+   *
+   * Здесь же отсчёт начинается заново, потому что в разрыве записи мы НЕ ЗНАЕМ, стоял
+   * человек или ехал, — и считать не с чего, кроме момента, когда наблюдение возобновилось.
+   * Тот же довод, что у отсчёта стоянки (`closeSegment`, `lib/track-sampling.ts`).
+   */
+  const beginRecording = useCallback(async () => {
+    idleReset(idle.current, Date.now());
+    setNagCount(0);
+    setPhase("recording");
+    await acquireWakeLock();
+    startWatch();
+  }, [acquireWakeLock, startWatch]);
+
   async function start() {
     if (starting) return;
     setError(null);
@@ -301,26 +356,23 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     setStarting(true);
     try {
       const r = await api({ action: "start", installId: installId() });
-      session.current = {
+      const s: Session = {
         tripId: Number(r.tripId),
         writeToken: String(r.writeToken),
         startedAtMs: Date.now(),
         nextSeq: 0,
       };
-      writeLS(LS_SESSION, session.current);
-      setActiveTrip(session.current);
+      session.current = s;
+      // Отправитель очереди — на эту поездку: ключ записи у неё свой.
+      runnerFor(s);
+      saveSession(browserStore(), s);
+      setActiveTrip(s);
       sampler.current = newSamplerState();
       queue.current = [];
-      writeLS(LS_QUEUE, []);
+      saveQueue(browserStore(), []);
       setRecorded(0);
       setQueued(0);
-      setNagCount(0);
-      nagCountRef.current = 0;
-      nagAt.current = null;
-      movingSince.current = Date.now();
-      setPhase("recording");
-      await acquireWakeLock();
-      startWatch();
+      await beginRecording();
     } catch (e) {
       const code = e instanceof Error ? e.message : "";
       if (code === "401") {
@@ -342,33 +394,85 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
   async function resume() {
     setError(null);
     closeSegment(sampler.current);
-    setPhase("recording");
-    await acquireWakeLock();
-    startWatch();
+    // Отправитель очереди — на восстановленную поездку: её точки лежат в очереди из
+    // хранилища и должны уйти в эту поездку, а не в какую-нибудь другую.
+    const s = session.current;
+    if (s) runnerFor(s);
+    // ⚠️ Отсчёт неподвижности начинается здесь же — как и при старте. Раньше возобновление
+    // его не запускало, и поездка, продолженная после перезагрузки страницы, НИКОГДА не
+    // спрашивала «вы ещё записываете?» — до первого зафиксированного движения.
+    //
+    // Чем это обернулось: человек мог доехать, забыть выключить запись, и поездка висела до
+    // серверного автозакрытия через шесть часов. Доверенный контакт всё это время видел
+    // тревогу, а потом раскрытие маршрута, — вместо вопроса, который человек мог бы
+    // услышать и ответить на. То есть ровно тот случай, ради которого лестница существует.
+    //
+    // Причина та же, что у отсчёта стоянки (`closeSegment`, `lib/track-sampling.ts`): в
+    // разрыве записи мы не знали, стоял человек или ехал, — и потому считаем заново.
+    await beginRecording();
     void flush();
   }
 
+  /**
+   * Завершить поездку.
+   *
+   * ⚠️ ПОРЯДОК ЗНАЧИМ, и он теперь такой: сначала уходит очередь, потом — закрытие.
+   *
+   * Что было. Очередь отправлялась отдельно от закрытия, и закрытие её обгоняло: сервер
+   * закрывает поездку, а закрытая поездка точки не принимает («поездка уже закрыта»).
+   * Отсюда две настоящие потери:
+   *
+   *   • пачка, которая была в пути в момент нажатия: отправка видела «занято» и выходила
+   *     молча, а закрытие поездки уходило вперёд — и пачка отклонялась навсегда;
+   *   • очередь длиннее одной пачки: уходила только первая пачка, остальное терялось при
+   *     закрытии.
+   *
+   * Обе потери молчали: человек видел «Поездка завершена» и счётчик точек, часть которых
+   * никто никогда не получил, — а доверенный контакт потом смотрел на трассу с дырой в
+   * самом важном месте (последние минуты поездки).
+   *
+   * Теперь очередь уходит целиком, несколькими пачками, и только потом поездка закрывается.
+   */
   const finish = useCallback(async (reason: "user" | "idle" = "user") => {
     stopWatch();
     closeSegment(sampler.current);
-    await flush();
     const s = session.current;
+    // Сессию снимаем СРАЗУ: фикс, пришедший между отправкой и закрытием, записался бы в
+    // очередь уже закрытой поездки — и потерялся бы вместе с ней.
+    session.current = null;
     if (s) {
-      try {
-        await api({ action: "finish", tripId: s.tripId, writeToken: s.writeToken, reason });
-      } catch { /* не дошло — закроет серверное автозакрытие через 6 ч */ }
+      const { delivery } = await deliverThenClose(
+        queue.current,
+        runnerFor(s),
+        async () => {
+          await api({ action: "finish", tripId: s.tripId, writeToken: s.writeToken, reason });
+        },
+      );
+      saveQueue(browserStore(), queue.current);
+      setQueued(queue.current.length);
+      // Честно: поездка закрыта, и уйти точкам больше некуда. Обещать «уйдут сами» здесь
+      // нельзя — обещание было бы ложью ровно тогда, когда человек уже закрыл поездку и
+      // думает, что всё записано. А ушли все — сообщения о связи быть не должно.
+      setError(
+        delivery.complete
+          ? null
+          : "точки не все ушли: нет связи — поездка закрыта, эти точки потеряны",
+      );
     }
     try { await wakeLock.current?.release(); } catch { /* уже отпущен */ }
     wakeLock.current = null;
-    localStorage.removeItem(LS_SESSION);
+    // Хранилище — через правило (`clearSession`): доступ к нему бросает в приватном
+    // режиме, а бросок здесь прерывал завершение на полпути — поездка на сервере уже
+    // закрыта, а экран продолжал показывать «идёт запись».
+    clearSession(browserStore());
+    runner.current = null;
     setLastTrip(s);
     setActiveTrip(null);
-    session.current = null;
-    nagAt.current = null;
+    idleClear(idle.current);
     setNagCount(0);
     setPhase("finished");
     setAutoFinished(reason === "idle");
-  }, [api, flush, stopWatch]);
+  }, [api, runnerFor, stopWatch]);
 
   /** Напоминание должно быть заметно с закрытыми глазами: вибрация плюс короткий сигнал. */
   const nudge = useCallback(() => {
@@ -398,23 +502,16 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
   useEffect(() => {
     if (phase !== "recording") return;
     const t = setInterval(() => {
-      if (movingSince.current === null || Date.now() - movingSince.current < IDLE.firstMs) return;
-
-      const since = nagAt.current;
-      if (since === null) {
-        nagAt.current = Date.now();
-        nagCountRef.current = 1;
-        setNagCount(1);
-        nudge();
+      // Решение лестницы — общее правило (`lib/track-idle.ts`): там и пороги, и счётчик
+      // напоминаний, и «пора ли спросить». Здесь только браузерная обвязка.
+      const v = idleTick(idle.current, Date.now());
+      if (v === "wait") return;
+      setNagCount(idle.current.nags);
+      if (v === "auto-finish") {
+        void finish("idle");
         return;
       }
-      if (Date.now() - since < IDLE.repeatMs) return;
-
-      nagAt.current = Date.now();
-      nagCountRef.current += 1;
-      setNagCount(nagCountRef.current);
-      if (nagCountRef.current > IDLE.count) void finish("idle");
-      else nudge();
+      nudge();
     }, 10_000);
     return () => clearInterval(t);
   }, [phase, nudge, finish]);
@@ -425,9 +522,7 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
    * тревогу контактам (M0.A §5.3, окно отмены).
    */
   const stillHere = useCallback(() => {
-    movingSince.current = Date.now();
-    nagAt.current = null;
-    nagCountRef.current = 0;
+    idleReset(idle.current, Date.now());
     setNagCount(0);
     const s = session.current;
     if (s) void api({ action: "ok", tripId: s.tripId, writeToken: s.writeToken }).catch(() => {});

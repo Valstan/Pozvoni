@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import type { ShareView } from "@/lib/track-share";
+import { timeRu } from "@/lib/format";
 import TripChat from "@/components/TripChat";
 
 const MapView = dynamic(() => import("@/components/MapView"), {
@@ -26,25 +27,24 @@ function age(s: number | null): string {
   return `${Math.round(s / 360) / 10} ч назад`;
 }
 
-function when(iso: string | null): string {
-  if (!iso) return "";
-  return new Date(iso).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
-}
-
 export default function TripView({ lookup }: { lookup: string }) {
   const [view, setView] = useState<ShareView | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Открытие уже состоялось — дальше страница только опрашивает сервер. Опрос не должен
+  // попасть в счётчик просмотров, который пассажир видит в своей панели.
+  const opened = useRef(false);
 
   const load = useCallback(async () => {
     // Verifier живёт во фрагменте и уходит только телом POST — не в адресе (M0.A §6.3).
     const verifier = window.location.hash.replace(/^#/, "") || null;
+    const poll = opened.current;
     try {
       const res = await fetch(`/api/t/${encodeURIComponent(lookup)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         credentials: "same-origin",
         cache: "no-store",
-        body: JSON.stringify({ verifier }),
+        body: JSON.stringify({ verifier, poll }),
       });
       if (res.status === 410) { setError("Доступ к этой поездке отозван."); return; }
       if (res.status === 429) { setError("Слишком много запросов — подождите минуту."); return; }
@@ -54,6 +54,8 @@ export default function TripView({ lookup }: { lookup: string }) {
           : "В ссылке нет ключа доступа. Откройте её целиком, как получили.");
         return;
       }
+      // Открытие засчитано: отныне все запросы — опросы того же открытого документа.
+      opened.current = true;
       setView((await res.json()) as ShareView);
       setError(null);
     } catch {
@@ -72,7 +74,7 @@ export default function TripView({ lookup }: { lookup: string }) {
   if (!view) return <p className="page-sub">Загружается…</p>;
 
   const last = view.track.length ? view.track[view.track.length - 1] : null;
-  const started = when(view.startedAt);
+  const started = timeRu(view.startedAt);
 
   const headline: Record<ShareView["status"], string> = {
     recording: "Поездка идёт",
@@ -91,11 +93,11 @@ export default function TripView({ lookup }: { lookup: string }) {
 
       <p className="page-sub">
         Началась в {started}.{" "}
-        {view.status === "finished" && <>Завершена в {when(view.endedAt)} — человек нажал «завершить» сам.</>}
+        {view.status === "finished" && <>Завершена в {timeRu(view.endedAt)} — человек нажал «завершить» сам.</>}
         {view.status === "recording" && <>Последняя точка: <b>{age(view.lastPointAgeS)}</b>.</>}
         {view.status === "silent" && (
           <>
-            Последняя точка: <b>{age(view.lastPointAgeS)}</b>. Тревога с {when(view.alarmAt)}. Если через
+            Последняя точка: <b>{age(view.lastPointAgeS)}</b>. Тревога с {timeRu(view.alarmAt)}. Если через
             несколько минут он не подтвердит, что всё в порядке, маршрут откроется здесь сам.
           </>
         )}
@@ -106,12 +108,12 @@ export default function TripView({ lookup }: { lookup: string }) {
               : view.finishReason === "abandoned"
                 ? "Записи не было шесть часов, и поездка закрыта сервером."
                 : "Данные перестали поступать, подтверждения не было."}{" "}
-            Маршрут открыт с {when(view.disclosedAt)}. Последняя известная точка —{" "}
+            Маршрут открыт с {timeRu(view.disclosedAt)}. Последняя известная точка —{" "}
             <b>{age(view.lastPointAgeS)}</b>; это не «где он сейчас», а где телефон был в последний раз.
           </>
         )}
         {view.status === "abandoned" && <>Точек не было шесть часов; сервер закрыл запись.</>}
-        {view.allOkAt && <> Он сообщил «всё в порядке» в {when(view.allOkAt)}.</>}
+        {view.allOkAt && <> Он сообщил «всё в порядке» в {timeRu(view.allOkAt)}.</>}
       </p>
 
       {view.trackVisible ? (

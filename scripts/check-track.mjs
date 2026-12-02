@@ -269,6 +269,37 @@ try {
     eq((await share.resolveShare(lookup, null, 7)).ok, true, "дальше — по сессии без ключа");
     eq((await share.resolveShare(lookup, null, 8)).ok, false, "чужая сессия — нет");
 
+    // ⚠️ Привязка — к ТОМУ, к кому привязана, а не «к кому-то». «Поездки знакомых»
+    // отбираются по `viewer_user_id = вошедший`, и обещание «эта поездка есть и в вашем
+    // списке» при чужой привязке — враньё: человек ждёт поездку там, где её нет.
+    // Раньше признак стоял «привязана к кому угодно», и второй зритель с тем же ключом
+    // видел чужое обещание.
+    v = await share.resolveShare(lookup, verifier, 8, startedAt);
+    eq(v.ok, true, "чужой вошедший с ключом поездку видит");
+    eq(v.ok && v.view.boundToViewer, false, "но привязка — не его: в «поездках знакомых» её нет");
+    v = await share.resolveShare(lookup, verifier, null, startedAt);
+    eq(v.ok && v.view.boundToViewer, false, "анонимному зрителю «есть в вашем списке» не обещают");
+    v = await share.resolveShare(lookup, null, 7, startedAt);
+    eq(v.ok && v.view.boundToViewer, true, "а привязанный видит: поездка в его списке есть");
+
+    // ⚠️ Счётчик просмотров считает ОТКРЫТИЯ, а не опросы страницы. Страница опрашивает
+    // сервер каждые 10 с (чат, живой трек), и пассажир в своей панели видел «открывали
+    // 47 раз» у одного человека — по шести в минуту. Опрос помечен клиентом; без метки
+    // поведение прежнее (считается), чтобы старый клиент не потерял открытия.
+    const { rows: [vc0] } = await pool.query(
+      `SELECT view_count, last_viewed_at FROM track.share WHERE lookup_id = $1`, [lookup]);
+    const later = new Date(startedAt.getTime() + 60_000);
+    await share.resolveShare(lookup, verifier, null, later, true);
+    const { rows: [vc1] } = await pool.query(
+      `SELECT view_count, last_viewed_at FROM track.share WHERE lookup_id = $1`, [lookup]);
+    eq(vc1.view_count, vc0.view_count, "опрос страницы не увеличивает счётчик открытий");
+    eq(vc1.last_viewed_at?.getTime(), vc0.last_viewed_at?.getTime(), "опрос не двигает время последнего просмотра");
+    await share.resolveShare(lookup, verifier, null, later, false);
+    const { rows: [vc2] } = await pool.query(
+      `SELECT view_count, last_viewed_at FROM track.share WHERE lookup_id = $1`, [lookup]);
+    eq(vc2.view_count, vc0.view_count + 1, "а обычное открытие — увеличивает счётчик");
+    eq(vc2.last_viewed_at?.getTime(), later.getTime(), "и двигает время последнего просмотра");
+
     // лестница на времени поездки: silenceMin молчания → тревога
     const min = (n) => new Date(startedAt.getTime() + n * 60_000);
     await pool.query(`UPDATE track.trip SET last_point_at = $2 WHERE id = $1`, [trip.id, startedAt]);
@@ -698,6 +729,13 @@ try {
       const w1 = await ratings.addWorker(1, "  водитель   Василий ");
       eq(w1?.name, "водитель Василий", "работник заведён, пробелы схлопнуты");
       eq(await ratings.addWorker(1, "В"), null, "имя из одной буквы — отказ");
+      // ⚠️ Длина имени работника — общим правилом (`MAX_WORKER_NAME`, `lib/form-limits.ts`):
+      // то же число стоит в форме кабинета, и правило обязано быть одно. Проверяем поведение:
+      // сервер обрезает имя по потолку, а не отказывает и не молчит.
+      const { MAX_WORKER_NAME } = await import("../lib/form-limits.ts");
+      const longNamed = await ratings.addWorker(1, "я".repeat(MAX_WORKER_NAME + 25));
+      eq(longNamed?.name.length, MAX_WORKER_NAME, "имя работника обрезано по потолку");
+      if (longNamed) await ratings.removeWorker(1, longNamed.id);
       const d = new Date("2026-09-07T12:00:00Z");
       eq(await ratings.rate(1, 0, "dev-A-0123456789abcdef", 5, d), "ok", "голос фирме");
       eq(await ratings.rate(1, 0, "dev-A-0123456789abcdef", 3, d), "ok", "передумал — тот же голос");
@@ -736,7 +774,10 @@ try {
       // отдельном соединении: пока он взят, добавление обязано ЖДАТЬ. Это и есть
       // утверждение «счёт и вставка идут под одним замком» — и оно проверяется точно.
       {
-        const cap = ratings.MAX_WORKERS;
+        // Потолок работников живёт в `lib/form-limits.ts` — тем же местом, что и границы
+        // форм, и потому читается оттуда, а не из модуля рейтингов.
+        const { MAX_WORKERS } = await import("../lib/form-limits.ts");
+        const cap = MAX_WORKERS;
         await pool.query(`DELETE FROM market.worker WHERE entry_id = $1`, [3]);
         for (let i = 0; i < cap - 1; i += 1) await ratings.addWorker(3, `Работник ${i}`);
         const filled = await pool.query(
@@ -932,6 +973,21 @@ try {
       eq(shelves.shelfCount(21), "21 номер", "подпись полки: 21 номер");
       eq(shelves.shelfCount(500), "500 номеров", "подпись полки: 500 номеров");
       eq(shelves.shelfCount(501), "500+ номеров", "подпись полки: потолок 500");
+
+      // ⚠️ «Счётчик не прочитан» — это НЕ «полка пуста».
+      //
+      // Раньше потребитель читал счётчик как `counts.get(key) ?? 0`, то есть «не знаю»
+      // превращалось в «ноль»: плашка обещала «Собираем — добавьте первый номер» и вела
+      // на форму предложения полку, в которой полсотни номеров. Счётчики полок брались
+      // одним `Promise.all`, и падение одного запроса отменяло ВСЕ — то есть отказ базы
+      // на полке превращался в ложь посетителю о конкретной полке.
+      eq(shelves.shelfCount(undefined), "", "подпись полки: счётчик не прочитан — молчим, а не «собираем»");
+      const { SITES } = await import("../lib/sites.ts");
+      const someShelf = shelves.shelves()[0];
+      eq(shelves.shelfHref(SITES[0], someShelf, 0).includes("#predlozhit"), true,
+        "пустая полка ведёт на форму предложения");
+      eq(shelves.shelfHref(SITES[0], someShelf, undefined).includes("#predlozhit"), false,
+        "полка с НЕИЗВЕСТНЫМ счётчиком не выдаётся за пустую");
     }
 
     // --- карма справочника: один голос на устройство, повтор отзывает
@@ -1631,6 +1687,7 @@ try {
 
     const r = await maint.runMaintenance(pool, startedAt);
     typeof r.runway === "number" ? ok(`прогон регламента вернул запас партиций: ${r.runway} сут`) : fail("прогон не вернул запас");
+    eq(r.failed.length, 0, "на здоровой базе ни один шаг регламента не отказал");
 
     const after = await sched.hoursSinceLastRun();
     (after !== null && after < 1)
@@ -1640,6 +1697,35 @@ try {
     const { rows: [audit] } = await pool.query(
       `SELECT count(*)::int n FROM track.maintenance_run WHERE job='ensure_partitions' AND ok`);
     audit.n > 0 ? ok("прогон записал строку аудита") : fail("прогон не оставил строки аудита");
+  }
+
+  // --- регламент: отказ одного шага — не отказ остальных
+  //
+  // ⚠️ Правило проекта: «отказ одной процедуры — не отказ всего прогона». Оно было
+  // применено на один уровень ниже (отказ одной поездки не отменяет свёртку остальных),
+  // а на уровне ПРОЦЕДУР — нет: один общий try/catch вокруг всего прогона отменял и
+  // удаление сырья, и погашение свёрнутых трасс, и чат, и вызовы, и рейтинги, и карму, и
+  // комментарии, и аккаунты. То есть одна битая строка в одной таблице выключала
+  // обещание срока хранения целиком.
+  //
+  // Проверка идёт на настоящей функции `runSteps` — с настоящим падающим шагом.
+  {
+    const order = [];
+    const logged = [];
+    const outcome = await maint.runSteps(
+      [
+        { name: "первый", run: async () => { order.push("первый"); } },
+        { name: "второй", run: async () => { order.push("второй"); throw new Error("сломался"); } },
+        { name: "третий", run: async () => { order.push("третий"); } },
+      ],
+      (m) => logged.push(m),
+    );
+    eq(order.join(","), "первый,второй,третий", "отказ шага не отменяет следующие шаги");
+    eq(outcome.done.length, 2, "отработавшие шаги засчитаны");
+    eq(outcome.failed.length, 1, "упавший шаг помечен");
+    eq(outcome.failed[0].name, "второй", "имя упавшего шага известно");
+    eq(logged.length, 1, "отказ написан в журнал, а не съеден молча");
+    eq(logged[0].includes("второй"), true, "в журнале названо, какой шаг отказал");
   }
 
   // --- автозакрытие

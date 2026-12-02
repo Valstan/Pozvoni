@@ -32,8 +32,11 @@ const ALGO = "chacha20-poly1305";
 
 /** Открытый текст точки — ровно 19 байт, little-endian. Ширина фиксирована: см. TRIP_SCHEMA.md. */
 const POINT_PLAINTEXT_BYTES = 19;
-/** Строка точки в базе: nonce ‖ ct ‖ tag. */
-const POINT_CIPHERTEXT_BYTES = NONCE + POINT_PLAINTEXT_BYTES + TAG; // 47
+// Строка точки в базе — nonce(12) ‖ ct(19) ‖ tag(16) = 47 байт. Число живёт в раскладке
+// (`NONCE`, `POINT_PLAINTEXT_BYTES`, `TAG`) и в DDL колонки `pt` (`lib/track-ddl.ts`).
+// Отдельной константой «47 байт» оно было написано — и НИКТОМ не читалось: мёртвый код,
+// который читается как часть контракта (тот же довод, что у неиспользуемых экспортов
+// из `lib/`, §5.6 гейта `check:brain`).
 
 export type TrackPoint = {
   /** мс от `trip.started_at`; отрицательных не бывает. */

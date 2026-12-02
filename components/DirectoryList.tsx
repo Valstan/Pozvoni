@@ -14,6 +14,7 @@ import { ratingLine, type RatingStats } from "@/lib/ratings";
 import { ORG_KEY } from "@/lib/phone-key";
 import type { EntryKarma, KarmaCount } from "@/lib/karma";
 import { isOfficialSource, updateMonth } from "@/lib/entry-trust";
+import { ownerIdOf } from "@/lib/entry-owner";
 
 export type Viewer = { id: number; role: string } | null;
 
@@ -32,7 +33,10 @@ function EntryCard({
 }) {
   const line = statsLine(stats);
   const stars = ratingLine(rating);
-  const ownerId = typeof entry.owner === "object" && entry.owner ? entry.owner.id : entry.owner;
+  // Владелец карточки — число или объект отношения: приводит к идентификатору общее правило
+  // (`ownerIdOf`, `lib/entry-owner.ts`). Своя копия разбора стояла здесь и в `lib/market.ts`,
+  // а правка правила в одном месте ничего не говорила бы остальным.
+  const ownerId = ownerIdOf(entry.owner);
   // Бейджи доверия (вскрытие 2026-10-07): свежесть правки и официальный источник.
   // «Проверено звонком» здесь нет — для него нужно поле и разметка владельцем.
   const fresh = updateMonth(entry.updatedAt);

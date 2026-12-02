@@ -5,6 +5,7 @@ import OrgPicker, { type OrgHit } from "@/components/OrgPicker";
 import { CATEGORY_LABELS } from "@/lib/category-labels";
 import { phoneKey } from "@/lib/phone-key";
 import { CATEGORIES } from "@/lib/sites";
+import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE, MAX_SUGGEST_PHONES } from "@/lib/form-limits";
 
 // Форма «предложить номер». Предложение уходит на проверку и публикуется только после
 // решения персонала — форма честно говорит об этом человеку.
@@ -14,14 +15,15 @@ import { CATEGORIES } from "@/lib/sites";
 // существующую — форма просит только номера и не спрашивает категорию (она у карточки уже
 // есть); не нашёл — это новая, и тогда нужна категория.
 
-const MAX_PHONES = 3;
+// ⚠️ Границы полей — общими правилами (`lib/form-limits.ts`): те же числа стоят в серверном
+// роуте, и правило обязано быть одно. Пока числа стояли здесь отдельно, правка серверной
+// половины разъезжалась с формой молча — сервер обрезал тихо, а форма показывала другое.
 
 /**
  * Один текст на все исходы. Сервер, не найдя организацию в подсказке, сам сверит название и
  * положит номер к существующей — и форма не должна подтверждать, нашлось ли что-то: иначе
  * она стала бы оракулом очереди модерации.
- */
-const DONE_TEXT =
+ */const DONE_TEXT =
   "Спасибо! Отправлено на проверку. Если такая организация у нас уже есть или уже " +
   "предложена — номер добавится к ней, а не появится вторая карточка.";
 
@@ -168,7 +170,7 @@ export default function SuggestForm({
                     setPhones((ps) => ps.map((x, j) => (j === i ? e.target.value : x)))
                   }
                   inputMode="tel"
-                  maxLength={30}
+                  maxLength={MAX_PHONE}
                   required={i === 0}
                   placeholder="+7 912 000-00-00"
                   aria-label={`Телефон ${i + 1}`}
@@ -185,7 +187,7 @@ export default function SuggestForm({
                 {isKnown(p) && <span className="share-meta">этот номер у неё уже есть</span>}
               </div>
             ))}
-            {phones.length < MAX_PHONES && (
+            {phones.length < MAX_SUGGEST_PHONES && (
               <button
                 type="button"
                 className="share-revoke"
@@ -203,7 +205,7 @@ export default function SuggestForm({
               <input
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
-                maxLength={200}
+                maxLength={MAX_ADDRESS}
                 placeholder="ул. Ленина, 31"
               />
             </label>
@@ -213,7 +215,7 @@ export default function SuggestForm({
             <input
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              maxLength={300}
+              maxLength={MAX_NOTE}
               placeholder="по городу от 100 ₽"
             />
           </label>

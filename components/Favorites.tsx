@@ -1,6 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import { telHref } from "@/lib/phone-key";
 
 // Избранное (B4): звезда на карточке и секция «Моё» на /nomera.
 //
@@ -13,7 +14,6 @@ import { useSyncExternalStore } from "react";
 // что в ThemeSwitch — линтер setState в эффекте не пропускает).
 
 const KEY = "pozvoni-fav";
-const EVENT = "pozvoni-fav";
 
 let cache: number[] | null = null;
 const listeners = new Set<() => void>();
@@ -40,22 +40,39 @@ function writeIds(ids: number[]) {
   } catch {
     // Приватный режим: звезда поработает до перезагрузки.
   }
-  window.dispatchEvent(new CustomEvent(EVENT));
+  // ⚠️ Своя запись НЕ сбрасывает кэш и НЕ рассылает второе уведомление.
+  //
+  // Раньше здесь стоял свой `CustomEvent` («pozvoni-fav»), а слушал его `onExternal` —
+  // тот же обработчик, что и нативное событие «storage» для чужой вкладки. Событие
+  // синхронное, и `onExternal` ставил `cache = null` — то есть СОБСТВЕННАЯ запись
+  // стирала кэш, который сама же только что заполнила, и заново уведомляла подписчиков
+  // (второе уведомление шло следом за прямым `listeners.forEach`).
+  //
+  // Чем это обернулось. `readIds` — это снимок (`getSnapshot`) у `useSyncExternalStore`, а
+  // React требует, чтобы снимок был КЭШИРОВАН: иначе он считает, что значение сменилось,
+  // и перерисовывает компонент (в разработке — с предупреждением «The result of getSnapshot
+  // should be cached to avoid an infinite loop»). После переключения звезды кэш был пуст,
+  // и каждый вызов `readIds` отдавал НОВЫЙ массив.
+  //
+  // Ровно как у `components/ThemeSwitch.tsx`, где тот же приём сделан правильно: своя
+  // запись — это `cached = mode` плюс уведомление подписчиков, а сброс кэша — только
+  // нативное «storage», то есть чужая вкладка. Свой `CustomEvent` не нужен был никогда:
+  // его слушал только этот же обработчик, а остальные подписчики той же вкладки
+  // получают уведомление напрямую.
   listeners.forEach((l) => l());
 }
 
 function subscribe(notify: () => void): () => void {
   listeners.add(notify);
-  const onExternal = () => {
+  // Чужая вкладка изменила список — подхватить и здесь. Только это и сбрасывает кэш.
+  const onStorage = () => {
     cache = null;
     notify();
   };
-  window.addEventListener(EVENT, onExternal);
-  window.addEventListener("storage", onExternal);
+  window.addEventListener("storage", onStorage);
   return () => {
     listeners.delete(notify);
-    window.removeEventListener(EVENT, onExternal);
-    window.removeEventListener("storage", onExternal);
+    window.removeEventListener("storage", onStorage);
   };
 }
 
@@ -98,7 +115,7 @@ export function FavoritesBar({ items }: { items: FavItem[] }) {
           <li key={it.id} className="favs-row">
             <span className="favs-name">{it.name}</span>
             {it.phones.map((p) => (
-              <a key={p} className="dir-phone" href={`tel:${p.replace(/[^\d+]/g, "")}`}>
+              <a key={p} className="dir-phone" href={telHref(p)}>
                 {p}
               </a>
             ))}

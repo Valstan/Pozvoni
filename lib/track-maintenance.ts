@@ -526,14 +526,113 @@ export async function pruneFolded(pool: Pool, now: Date): Promise<number> {
   }
 }
 
-/** Полный прогон регламента. Порядок значим: свёртка до удаления сырья. */
-export async function runMaintenance(pool: Pool, now = new Date()) {
-  const partitions = await ensurePartitions(pool, now);
-  const closed = await closeAbandoned(pool, now);
-  const fold = await foldDueTrips(pool, now);
-  const dropped = await dropAgedPartitions(pool, now);
-  const pruned = await pruneFolded(pool, now);
-  const runway = await partitionRunwayDays(pool, now);
+/**
+ * Шаг регламента: имя (для журнала) и действие.
+ */
+export type MaintenanceStep = { name: string; run: () => Promise<unknown> };
+
+/** Итог прогона шагов: что отработало и что нет. */
+export type StepOutcome = { done: string[]; failed: { name: string; error: string }[] };
+
+/**
+ * Прогон шагов по одному: отказ одного шага — не отказ остальных.
+ *
+ * ⚠️ Зачем это отдельное правило, а не «просто try/catch в каждом шаге».
+ *
+ * Правило проекта гласит: «отказ одной процедуры — не отказ всего прогона». Оно было
+ * применено на один уровень ниже (в `foldDueTrips`: отказ одной поездки не отменяет
+ * свёртку остальных), а на уровне самих ПРОЦЕДУР и второй половины тика — нет. Там стоял
+ * один общий `try/catch` вокруг всего прогона, и последствия были ровно те же, что
+ * описаны в шапке `foldDueTrips`: «одна битая строка в одной таблице выключала обещание
+ * срока хранения целиком» — удаление сырья, погашение свёрнутых трасс, чат, вызовы,
+ * заявки, рейтинги, краудсигналы, карма, комментарии и аккаунты.
+ *
+ * Порядок шагов сохраняется: он и дальше значим (свёртка — до удаления сырья).
+ * Изменилось только одно — упавший шаг больше не отменяет следующие.
+ *
+ * Отказ не глотается: он попадает в `failed` и пишется в журнал громко. Молчаливый
+ * прогон без части шагов — это ровно тот «тихий отказ», который проект уже называл
+ * недопустимым.
+ */
+export async function runSteps(
+  steps: MaintenanceStep[],
+  log: (message: string) => void = () => {},
+): Promise<StepOutcome> {
+  const done: string[] = [];
+  const failed: { name: string; error: string }[] = [];
+  for (const step of steps) {
+    try {
+      await step.run();
+      done.push(step.name);
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      failed.push({ name: step.name, error });
+      log(`регламент трасс: шаг «${step.name}» НЕ ОТРАБОТАЛ: ${error}`);
+    }
+  }
+  return { done, failed };
+}
+
+/**
+ * Полный прогон регламента. Порядок значим: свёртка до удаления сырья.
+ *
+ * ⚠️ Шаги изолированы: отказ одного не отменяет остальные (см. `runSteps`). Поведение
+ * успешного прогона прежнее — те же процедуры, тот же порядок, те же числа.
+ */
+export async function runMaintenance(
+  pool: Pool,
+  now = new Date(),
+  log: (message: string) => void = () => {},
+) {
+  let partitions: string[] = [];
+  let closed = { abandoned: 0, voided: 0 };
+  let fold: FoldResult = { folded: 0, failed: 0, damaged: 0 };
+  let dropped: string[] = [];
+  let pruned = 0;
+  let runway = 0;
+
+  const outcome = await runSteps(
+    [
+      {
+        name: "партиции вперёд",
+        run: async () => {
+          partitions = await ensurePartitions(pool, now);
+        },
+      },
+      {
+        name: "автозакрытие поездок",
+        run: async () => {
+          closed = await closeAbandoned(pool, now);
+        },
+      },
+      {
+        name: "свёртка поездок",
+        run: async () => {
+          fold = await foldDueTrips(pool, now);
+        },
+      },
+      {
+        name: "удаление сырья по возрасту",
+        run: async () => {
+          dropped = await dropAgedPartitions(pool, now);
+        },
+      },
+      {
+        name: "холодный слой",
+        run: async () => {
+          pruned = await pruneFolded(pool, now);
+        },
+      },
+      {
+        name: "запас партиций",
+        run: async () => {
+          runway = await partitionRunwayDays(pool, now);
+        },
+      },
+    ],
+    log,
+  );
+
   return {
     partitions: partitions.length,
     ...closed,
@@ -546,5 +645,7 @@ export async function runMaintenance(pool: Pool, now = new Date()) {
     pruned,
     runway,
     epoch: currentEpoch(),
+    /** Шаги, которые не отработали: на здоровом прогоне — пусто. */
+    failed: outcome.failed,
   };
 }

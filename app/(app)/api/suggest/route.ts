@@ -8,6 +8,13 @@ import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
 import { CATEGORIES, type EntryCategory } from "@/lib/sites";
 import { honeypotFilled, idOf, textOf } from "@/lib/request-input";
+import {
+  MAX_ADDRESS,
+  MAX_NOTE,
+  MAX_ORG_NAME,
+  MAX_PHONE,
+  MAX_SUGGEST_PHONES,
+} from "@/lib/form-limits";
 
 // Приём предложений в справочник от посетителей.
 //
@@ -37,8 +44,6 @@ import { honeypotFilled, idOf, textOf } from "@/lib/request-input";
 // модерация.
 const WINDOW_MS = 60 * 60 * 1000;
 const MAX_PER_WINDOW = 30;
-/** Номеров за одно предложение — у одной службы бывает несколько, но не десяток. */
-const MAX_PHONES = 3;
 
 /** Один ответ на все исходы — см. комментарий в шапке про оракул очереди. */
 const done = () => NextResponse.json({ ok: true });
@@ -67,9 +72,12 @@ export async function POST(request: Request) {
   // на продукт — `honeypotFilled` (`lib/request-input.ts`); здесь оно было второй копией.
   if (honeypotFilled(body.website)) return done();
 
-  const name = textOf(body.name, 120);
-  const note = textOf(body.note, 300);
-  const address = textOf(body.address, 200);
+  // ⚠️ Границы полей — общими правилами (`lib/form-limits.ts`): те же числа стоят в форме
+  // предложения, и правило обязано быть одно. Правка одной половины разъезжалась с другой
+  // молча: сервер обрезал тихо, а форма показывала другое.
+  const name = textOf(body.name, MAX_ORG_NAME);
+  const note = textOf(body.note, MAX_NOTE);
+  const address = textOf(body.address, MAX_ADDRESS);
   const category: EntryCategory = CATEGORIES.find((c) => c === body.category) ?? "other";
 
   // Номеров до трёх за раз. Старое поле `phone` понимаем, чтобы вкладка с прежней формой,
@@ -78,11 +86,11 @@ export async function POST(request: Request) {
   const seen = new Set<string>();
   const phones: string[] = [];
   for (const p of rawPhones) {
-    const clean = textOf(p, 30);
+    const clean = textOf(p, MAX_PHONE);
     if (!acceptablePhone(clean) || seen.has(phoneKey(clean))) continue;
     seen.add(phoneKey(clean));
     phones.push(clean);
-    if (phones.length === MAX_PHONES) break;
+    if (phones.length === MAX_SUGGEST_PHONES) break;
   }
   if (phones.length === 0) {
     return NextResponse.json({ error: "Нужен хотя бы один телефон с номером." }, { status: 400 });

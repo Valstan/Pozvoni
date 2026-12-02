@@ -15,6 +15,7 @@ import {
 import { COMMENT_TEXT_MESSAGES } from "@/lib/comment-text";
 import { isRealPhone, ORG_KEY, phoneKey } from "@/lib/phone-key";
 import { publishedEntry } from "@/lib/published-entry";
+import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
 import { idFromText, idOf, honeypotFilled, installIdOf, textOf } from "@/lib/request-input";
 
@@ -60,10 +61,34 @@ export async function GET(request: Request) {
   if (entryId === null || beforeBad) {
     return bad("Нужен entryId.");
   }
+
+  // ⚠️ У ЛЕНТЫ потолка не было вовсе, и это стоило дороже, чем кажется на первый взгляд.
+  //
+  // Лента — самый частый анонимный путь в приложении: открыл карточку, раскрыл комментарии.
+  // И он ходит в ТОТ ЖЕ пул подключений, что принимает точки записи поездок
+  // (`lib/track-db.ts`, `max: 4`), — дважды на запрос: `commentsReady` (`to_regclass`) и
+  // `listComments` — плюс запрос к Payload за самой карточкой. Ровно тот довод, который
+  // записан в `/api/signal` («анонимный флуд здесь бьёт не по счётчику, а по приёму трасс у
+  // человека, который уже едет») и в `/api/order`. У ветки POST потолок был (`cmt:all` и
+  // потолок карточки), у ветки GET — ни одного: правило «у публичного эндпоинта есть свой
+  // потолок» было написано по одному разу на роут и вот здесь не дописано.
+  //
+  // Общий (сайтовый) потолок стоит РАНЬШЕ и списывается всегда — он защищает сайт от
+  // нагрузки, а карточный — карточку от чужих запросов (тот же порядок, что у POST).
+  if (limited("cmt-feed:all", 600)) {
+    return bad("Слишком часто — попробуйте позже.", 429);
+  }
   if (!(await commentsReady())) return bad("Комментарии пока недоступны.", 503);
 
-  const entry = await publishedEntry(entryId);
-  if (!entry) return bad("Карточка не найдена.", 404);
+  // ⚠️ Потолок карточки — ПОСЛЕ подтверждения карточки (общее правило —
+  // `chargeCardBudget`, `lib/card-limit.ts`), и это ОТДЕЛЬНОЕ правило от публикации:
+  // свой ключ (`cmt-feed:` против `cmt:`), свои числа, своё окно. Смешивать их нельзя —
+  // чтение ленты съедало бы потолок публикации, и человек, открывший карточку, получал бы
+  // отказ «слишком часто» при публикации своего комментария.
+  const charged = await chargeCardBudget("cmt-feed", entryId, 60, () => publishedEntry(entryId));
+  if (charged.over) return bad("Слишком часто — попробуйте позже.", 429);
+  if (!charged.card) return bad("Карточка не найдена.", 404);
+  const entry = charged.card;
 
   const limit = before === null ? PAGE_FIRST : PAGE_MORE;
   const rows = await listComments(entryId, phoneKeysOf(entry.phones), before, limit + 1);
@@ -123,12 +148,20 @@ export async function POST(request: Request) {
   // Ключ — ресурс, не клиент: адресов посетителей у приложения нет. Пять в минуту на
   // карточку и шестьдесят в час на весь сайт — своё число, а не списанное с /api/suggest:
   // комментариев к одной карточке законно больше, чем предложений на весь справочник.
-  if (limited(`cmt:${entryId}`, 5) || limited("cmt:all", 60, 60 * 60_000)) {
+  //
+  // ⚠️ Потолок карточки — ПОСЛЕ подтверждения карточки (общее правило —
+  // `chargeCardBudget`, `lib/card-limit.ts`). Идентификатор карточки приходит из тела, и
+  // пять запросов в минуту к произвольному целому числу выжигали лимит чужой карточки:
+  // её посетитель получал 429 и не мог написать комментарий. Общий (сайтовый) потолок
+  // стоит раньше и списывается всегда — он защищает сайт от нагрузки.
+  if (limited("cmt:all", 60, 60 * 60_000)) {
     return bad("Слишком много комментариев подряд — попробуйте позже.", 429);
   }
 
-  const entry = await publishedEntry(entryId);
-  if (!entry) return bad("Карточка не найдена.", 404);
+  const charged = await chargeCardBudget("cmt", entryId, 5, () => publishedEntry(entryId));
+  if (charged.over) return bad("Слишком много комментариев подряд — попробуйте позже.", 429);
+  if (!charged.card) return bad("Карточка не найдена.", 404);
+  const entry = charged.card;
 
   let key = ORG_KEY;
   const phoneRaw = typeof body.phone === "string" ? body.phone : "";

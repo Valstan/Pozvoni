@@ -3,6 +3,9 @@
 import { useState } from "react";
 import type { Claim } from "@/lib/market";
 import type { EntryEdit } from "@/lib/entry-edits";
+import { telHref } from "@/lib/phone-key";
+import { dateTimeRu } from "@/lib/format";
+import { postJson } from "@/lib/client-post";
 
 // Персоналу: заявки «это мой бизнес». Подтверждение — только после звонка по номеру из
 // справочника: тот, кто отвечает по номеру, и есть бизнес. Кнопка так и подписана.
@@ -18,37 +21,65 @@ const EDIT_SAID: Record<string, string> = {
   rejected: "отклонено",
 };
 
-const when = (iso: string) =>
-  new Date(iso).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" });
-
-const tel = (raw: string) => "tel:" + raw.replace(/[^\d+]/g, "");
-
 export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits: EntryEdit[] }) {
   const [done, setDone] = useState<Record<number, "approved" | "rejected">>({});
   const [editDone, setEditDone] = useState<Record<number, string>>({});
-  const [note, setNote] = useState<string | null>(null);
+  /**
+   * Отказ — СВОЙ у каждой очереди.
+   *
+   * ⚠️ Здесь ДВЕ очереди (новые номера к организациям и заявки на владение), а отказ был
+   * ОДНИМ на обе. Он и рисовался внизу второй очереди — то есть отказ от действия в первой
+   * («У карточки уже 10 номеров — поправьте её в админке») человек видел под заголовком
+   * «Заявки на владение», под чужим списком. Нажавший рядом с кнопкой не видел причины
+   * своего отказа нигде, и персонал гадал, что кнопка не сработала.
+   *
+   * Ровно то, что `components/EntryActions.tsx` уже развёл на два поля: ошибку одной формы
+   * нельзя затирать ошибкой другой.
+   */
+  const [editNote, setEditNote] = useState<string | null>(null);
+  const [claimNote, setClaimNote] = useState<string | null>(null);
+
+  /**
+   * Один запрос к кабинету — сеть, разбор тела и причина отказа в одном месте.
+   *
+   * ⚠️ Раньше здесь жили две почти одинаковые функции (`act` и `actEdit`), и обе молчали о
+   * сети: `fetch` бросал, исключение уходило из обработчика нажатия в никуда (вызывался он
+   * через `void`), и персонал видел ровно ничего — заявка не подтверждена, а интерфейс молчал.
+   *
+   * ⚠️ И вторая беда: `act` тело ответа не читала вовсе, поэтому отказ с осмысленным
+   * текстом («У этой карточки уже есть владелец — заявку подтвердить нельзя») показывался
+   * безликим «не получилось — обновите страницу». Ровно то же делал `actEdit` — но правильно,
+   * то есть логика «прочитать причину отказа» жила в двух местах и в двух видах.
+   *
+   * Теперь механизм общий (`postJson`, `lib/client-post.ts`) — а слова здесь те же, что и
+   * были: «не получилось — обновите страницу» и «нет связи — попробуйте ещё раз».
+   */
+  async function post(body: Record<string, unknown>) {
+    const r = await postJson("/api/cabinet", body, { notOk: "не получилось — обновите страницу" });
+    const j = r.body as { result?: string; error?: string };
+    if (!r.ok) return { ok: false as const, error: r.error, j };
+    return { ok: true as const, error: null, j };
+  }
 
   async function act(id: number, action: "approve" | "reject") {
-    const r = await fetch("/api/cabinet", {
-      method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
-      body: JSON.stringify({ action, id }),
-    });
-    if (r.ok) setDone((d) => ({ ...d, [id]: action === "approve" ? "approved" : "rejected" }));
-    else setNote("не получилось — обновите страницу");
+    const r = await post({ action, id });
+    if (!r.ok) {
+      setClaimNote(r.error);
+      return;
+    }
+    setClaimNote(null);
+    setDone((d) => ({ ...d, [id]: action === "approve" ? "approved" : "rejected" }));
   }
 
   async function actEdit(id: number, action: "edit_approve" | "edit_reject") {
-    const r = await fetch("/api/cabinet", {
-      method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
-      body: JSON.stringify({ action, id }),
-    });
-    const j = (await r.json().catch(() => ({}))) as { result?: string; error?: string };
-    if (r.ok) {
-      const key = action === "edit_reject" ? "rejected" : (j.result ?? "added");
-      setEditDone((d) => ({ ...d, [id]: EDIT_SAID[key] ?? EDIT_SAID.added }));
-    } else {
-      setNote(j.error ?? "не получилось — обновите страницу");
+    const r = await post({ action, id });
+    if (!r.ok) {
+      setEditNote(r.error);
+      return;
     }
+    setEditNote(null);
+    const key = action === "edit_reject" ? "rejected" : (r.j.result ?? "added");
+    setEditDone((d) => ({ ...d, [id]: EDIT_SAID[key] ?? EDIT_SAID.added }));
   }
 
   return (
@@ -69,7 +100,7 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
                   <span className="share-meta"> · карточка ещё черновик</span>
                 )}
                 <br />
-                новый номер: <a href={tel(e.raw)}>{e.raw}</a>
+                новый номер: <a href={telHref(e.raw)}>{e.raw}</a>
                 {e.entryPhones.length > 0 && (
                   <>
                     <br />
@@ -83,7 +114,7 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
                   </>
                 )}
                 <br />
-                <span className="share-meta">{when(e.at)}</span>
+                <span className="share-meta">{dateTimeRu(e.at)}</span>
               </div>
               {editDone[e.id] ? (
                 <span className="share-meta">{editDone[e.id]}</span>
@@ -100,6 +131,9 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
             </li>
           ))}
         </ul>
+        {/* Отказ — под своей очередью: нажавший «Позвонил, добавляю» должен видеть причину
+            отказа здесь, а не под заголовком другой очереди. */}
+        {editNote && <p className="rec-error">{editNote}</p>}
       </section>
 
       <section className="cab">
@@ -111,7 +145,7 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
               <div>
                 <b>{c.entryName}</b> — {c.entryPhones.join(", ")}
                 <br />
-                <span className="share-meta">заявил: {c.userLabel} · {when(c.at)}</span>
+                <span className="share-meta">заявил: {c.userLabel} · {dateTimeRu(c.at)}</span>
               </div>
               {done[c.id] ? (
                 <span className="share-meta">{done[c.id] === "approved" ? "подтверждено" : "отклонено"}</span>
@@ -124,7 +158,7 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
             </li>
           ))}
         </ul>
-        {note && <p className="rec-error">{note}</p>}
+        {claimNote && <p className="rec-error">{claimNote}</p>}
       </section>
     </>
   );

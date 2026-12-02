@@ -5,6 +5,17 @@ import type { Entry } from "@/payload-types";
 import type { RequestRow } from "@/lib/market";
 import type { RatingStats } from "@/lib/ratings";
 import CabinetWorkers from "@/components/CabinetWorkers";
+import { telHref } from "@/lib/phone-key";
+import { dateTimeRu } from "@/lib/format";
+import { postJson } from "@/lib/client-post";
+import {
+  MAX_ADDRESS,
+  MAX_DESCRIPTION,
+  MAX_HOURS,
+  MAX_PRICE_LABEL,
+  MAX_PRICE_VALUE,
+  MAX_PRICES,
+} from "@/lib/form-limits";
 
 // Кабинет владельца: карточка (описание, адрес, часы, цены) и вызовы с адресом.
 //
@@ -21,14 +32,41 @@ function CardForm({ entry, rating }: { entry: Entry; rating?: RatingStats }) {
     (entry.prices ?? []).map((p) => ({ label: p.label, value: p.value })),
   );
   const [state, setState] = useState<"idle" | "busy" | "saved" | "error">("idle");
+  /**
+   * Что сервер сказал о сохранении. Отдельное поле, а не вывод из `state`: сохранение может
+   * быть и «сохранилось, но часть цен отброшена» — это не отказ.
+   */
+  const [note, setNote] = useState<string | null>(null);
 
   async function save() {
     setState("busy");
-    const r = await fetch("/api/cabinet", {
-      method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
-      body: JSON.stringify({ action: "card", id: entry.id, description, address, hours, prices }),
-    });
-    setState(r.ok ? "saved" : "error");
+    setNote(null);
+    // ⚠️ Сеть, разбор тела и причина отказа — общим правилом (`postJson`,
+    // `lib/client-post.ts`): сеть ловится, тело читается, отказ называется словами сервера.
+    const r = await postJson(
+      "/api/cabinet",
+      { action: "card", id: entry.id, description, address, hours, prices },
+      {
+        notOk: "Не сохранилось — попробуйте ещё раз.",
+        offline: "Нет связи — карточка не сохранена. Попробуйте ещё раз.",
+      },
+    );
+    if (!r.ok) {
+      setNote(r.error);
+      setState("error");
+      return;
+    }
+    const j = r.body as { prices?: PriceRow[]; dropped?: number; incomplete?: number };
+    // ⚠️ Список цен приводится к ответу сервера: сервер — источник правды о том, что
+    // сохранилось, а строка без заполненной части ценой не является и в базе её нет.
+    // Оставить её в форме значило бы показать владельцу цену, которой не существует.
+    if (Array.isArray(j.prices)) setPrices(j.prices);
+    if (j.incomplete) {
+      setNote("Часть цен не сохранилась: у цены нужны и название, и значение.");
+    } else if (j.dropped) {
+      setNote(`Часть цен не сохранилась: у карточки помещается не больше ${MAX_PRICES} цен.`);
+    }
+    setState("saved");
   }
 
   return (
@@ -38,35 +76,39 @@ function CardForm({ entry, rating }: { entry: Entry; rating?: RatingStats }) {
       <div className="suggest-form">
         <label>
           Описание (что делаете, куда ездите)
-          <textarea className="cab-textarea" maxLength={600} value={description} onChange={(e) => setDescription(e.target.value)} />
+          <textarea className="cab-textarea" maxLength={MAX_DESCRIPTION} value={description} onChange={(e) => setDescription(e.target.value)} />
         </label>
         <label>
           Адрес
-          <input maxLength={200} placeholder="ул. Ленина, 31" value={address} onChange={(e) => setAddress(e.target.value)} />
+          <input maxLength={MAX_ADDRESS} placeholder="ул. Ленина, 31" value={address} onChange={(e) => setAddress(e.target.value)} />
         </label>
         <label>
           Часы работы
-          <input maxLength={120} placeholder="круглосуточно / 8:00–20:00" value={hours} onChange={(e) => setHours(e.target.value)} />
+          <input maxLength={MAX_HOURS} placeholder="круглосуточно / 8:00–20:00" value={hours} onChange={(e) => setHours(e.target.value)} />
         </label>
         <div>
           <span className="share-meta">Цены (справочные, не оферта)</span>
           {prices.map((p, i) => (
             <div key={i} className="rec-row cab-price">
-              <input maxLength={80} placeholder="по городу" value={p.label}
+              <input maxLength={MAX_PRICE_LABEL} placeholder="по городу" value={p.label}
                 onChange={(e) => setPrices(prices.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))} />
-              <input maxLength={40} placeholder="от 100 ₽" value={p.value}
+              <input maxLength={MAX_PRICE_VALUE} placeholder="от 100 ₽" value={p.value}
                 onChange={(e) => setPrices(prices.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))} />
               <button className="share-revoke" type="button" onClick={() => setPrices(prices.filter((_, j) => j !== i))}>убрать</button>
             </div>
           ))}
-          {prices.length < 20 && (
+          {/* ⚠️ Потолок цен — общий (`MAX_PRICES`, `lib/form-limits.ts`): сервер обрезает список
+              по тому же числу. Пока число стояло здесь отдельно, снижение потолка приводило бы
+              к тихой потере цен — форма показывала бы «сохранено», а пропало бы всё сверх. */}
+          {prices.length < MAX_PRICES && (
             <button className="share-revoke" type="button" onClick={() => setPrices([...prices, { label: "", value: "" }])}>+ добавить цену</button>
           )}
         </div>
         <button type="button" disabled={state === "busy"} onClick={() => void save()}>
           {state === "busy" ? "Сохраняю…" : state === "saved" ? "Сохранено" : "Сохранить"}
         </button>
-        {state === "error" && <p className="suggest-error">Не сохранилось — попробуйте ещё раз.</p>}
+        {state === "error" && <p className="suggest-error">{note ?? "Не сохранилось — попробуйте ещё раз."}</p>}
+        {state === "saved" && note && <p className="share-meta">{note}</p>}
       </div>
       <CabinetWorkers entryId={entry.id} workers={rating?.workers ?? []} avg={rating?.avg ?? 0} count={rating?.count ?? 0} />
     </div>
@@ -75,17 +117,46 @@ function CardForm({ entry, rating }: { entry: Entry; rating?: RatingStats }) {
 
 export default function CabinetOwner({ entries, requests, ratings }: { entries: Entry[]; requests: RequestRow[]; ratings?: Map<number, RatingStats> }) {
   const [rows, setRows] = useState(requests);
+  /**
+   * Ответ на отметку о вызове. Отдельное поле, а не вывод из `rows`: отметка может и не
+   * поставить (вызов не найден, связь оборвалась) — и это надо сказать, а не промолчать.
+   */
+  const [note, setNote] = useState<string | null>(null);
   const names = new Map(entries.map((e) => [e.id, e.name]));
 
+  /**
+   * Отметка о вызове: «видел» и «выполнен».
+   *
+   * ⚠️ Раньше здесь стоял СВОЙ `fetch` без обработки, в отличие от `save()` выше: обрыв
+   * связи бросал исключение, оно уходило из обработчика нажатия в никуда (вызывался он
+   * через `void`), и владелец видел ровно ничего — отметка не поставлена, а интерфейс молчал.
+   * И тело ответа не читалось ВОВСЕ, то есть причина отказа («Вызов не найден.»)
+   * терялась: человек гадал, куда делась его отметка.
+   *
+   * Теперь сеть, тело и причина отказа — общим правилом (`postJson`, `lib/client-post.ts`).
+   */
   async function mark(id: number, what: "seen" | "done") {
-    const r = await fetch("/api/cabinet", {
-      method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
-      body: JSON.stringify({ action: what, id }),
-    });
-    if (r.ok) {
-      const now = new Date().toISOString();
-      setRows(rows.map((x) => (x.id === id ? { ...x, seenAt: x.seenAt ?? now, doneAt: what === "done" ? now : x.doneAt } : x)));
+    const r = await postJson(
+      "/api/cabinet",
+      { action: what, id },
+      {
+        notOk: "Вызов не найден — попробуйте ещё раз.",
+        offline: "Нет связи — отметка не поставлена. Попробуйте ещё раз.",
+      },
+    );
+    if (!r.ok) {
+      setNote(r.error);
+      return;
     }
+    setNote(null);
+    const now = new Date().toISOString();
+    // Функциональная форма: `rows` из замыкания — снимок на момент нажатия, а отметки
+    // можно жать подряд («видел», потом «выполнен»), и вторая затирала бы первую.
+    setRows((prev) =>
+      prev.map((x) =>
+        x.id === id ? { ...x, seenAt: x.seenAt ?? now, doneAt: what === "done" ? now : x.doneAt } : x,
+      ),
+    );
   }
 
   return (
@@ -104,10 +175,10 @@ export default function CabinetOwner({ entries, requests, ratings }: { entries: 
                 <b>{r.address}</b>
                 {entries.length > 1 && <span className="share-meta"> · {names.get(r.entryId)}</span>}
                 <br />
-                <a className="dir-phone" href={`tel:${r.phone.replace(/[^\d+]/g, "")}`}>{r.phone}</a>
+                <a className="dir-phone" href={telHref(r.phone)}>{r.phone}</a>
                 {r.note && <span className="share-meta"> · {r.note}</span>}
                 <br />
-                <span className="share-meta">{new Date(r.at).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" })}{r.doneAt ? " · выполнен" : r.seenAt ? " · просмотрен" : " · новый"}</span>
+                <span className="share-meta">{dateTimeRu(r.at)}{r.doneAt ? " · выполнен" : r.seenAt ? " · просмотрен" : " · новый"}</span>
               </div>
               {!r.doneAt && (
                 <div className="rec-row">
@@ -118,6 +189,8 @@ export default function CabinetOwner({ entries, requests, ratings }: { entries: 
             </li>
           ))}
         </ul>
+        {/* Ответ на отметку: отказ или обрыв связи — это ответ, а не тишина. */}
+        {note && <p className="rec-error">{note}</p>}
       </section>
 
       <section className="cab">

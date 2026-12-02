@@ -19,6 +19,7 @@ import { randomBytes } from "node:crypto";
 import type { Pool } from "pg";
 import { trackPool } from "./track-db.ts";
 import { secretHash } from "./track-crypto.ts";
+import { MAX_LABEL } from "./track-limits.ts";
 import { readTripPoints } from "./track-points.ts";
 import { authorizeTrip, authorizeWrite } from "./track-trips.ts";
 import { judgeShareAccess } from "./track-access.ts";
@@ -42,11 +43,53 @@ export const ALARM = {
 
 const b64 = (b: Buffer) => b.toString("base64url");
 
-/** Разбор lookup из пути: 16 байт base64url, иначе null. */
+/**
+ * Каноничная запись ссылки — по РАЗБИТЫМ байтам.
+ *
+ * ⚠️ Зачем она отдельная. base64url неоднозначен: 22 символа кодируют 16 байт, то есть
+ * последние 4 бита последнего символа НЕ используются, и разбор их молча игнорирует. Поэтому
+ * у одной ссылки ШЕСТНАДЦАТЬ записей: все шестнадцать разбирались в один и тот же буфер, и
+ * ссылка, выданная человеку, открывалась шестнадцатью разными адресами.
+ *
+ * Чем это было плохо. Потолок на ссылку («30 просмотров в минуту на ссылку», «20 сообщений
+ * в минуту») считался по СТРОКЕ из адреса, а поездка опознавалась по РАЗБИТЫМ байтам. Шестнадцать
+ * записей одной ссылки давали шестнадцать отдельных счётчиков, и потолок, обещанный на
+ * ссылку, держался в шестнадцать раз слабее обещанного. Ровно тот класс, что закрыт для
+ * карточного потолка (промт КАРМАНА #888): ресурс защищают по ресурсу, а не по тому, как он
+ * написан в адресе.
+ */
+function lookupKey(lookup: Buffer): string {
+  return lookup.toString("base64url");
+}
+
+/**
+ * Разбор lookup из пути: 16 байт base64url в КАНОНИЧНОЙ записи, иначе null.
+ *
+ * ⚠️ Каноничной — потому что запись ссылки это токен, а у токена одна запись. Пока разбор
+ * принимал любую из шестнадцати, у одной ссылки было шестнадцать адресов (см. `lookupKey`).
+ * Мы выдаём только каноничные (`createShare` и «поездки знакомых» кодируют байты сами), и
+ * ни одну из остальных мы никогда не выдавали.
+ */
 export function parseLookup(raw: string): Buffer | null {
   if (!/^[A-Za-z0-9_-]{22}$/.test(raw)) return null;
   const b = Buffer.from(raw, "base64url");
-  return b.length === 16 ? b : null;
+  if (b.length !== 16) return null;
+  return lookupKey(b) === raw ? b : null;
+}
+
+/**
+ * Ключ потолка на ссылку — по РАЗБИТЫМ байтам ссылки, а не по строке из адреса.
+ *
+ * ⚠️ Правило одно, и оно в одном месте. Потолок на ссылку обещан на ССЫЛКУ («окно — на
+ * ссылку, не на клиента»), а ссылка — это буфер байтов, а не её запись в адресе. Пока ключ
+ * строился из строки (`view:${raw}`), у одной ссылки было шестнадцать счётчиков вместо
+ * одного, и потолок можно было обойти, не тронув его ни разу.
+ *
+ * `prefix` — имя правила («view», «chat»): это РАЗНЫЕ правила с разными числами и разными
+ * окнами, и смешивать их нельзя. Общее у них одно — ресурс, и общее место — здесь.
+ */
+export function shareLimitKey(prefix: string, lookup: Buffer): string {
+  return `${prefix}:${lookupKey(lookup)}`;
 }
 
 /**
@@ -72,7 +115,12 @@ export type ShareInfo = {
   revokedAt: string | null;
   viewCount: number;
   lastViewedAt: string | null;
-  /** Открывал ли ссылку вошедший в ПОЗВОНИ человек — тогда она есть и в его списке. */
+  /**
+   * Привязана ли ссылка к вошедшему зрителю — тогда у него она есть в «поездках знакомых».
+   * ⚠️ Здесь это «к кому-то» (взгляд пассажира на свои ссылки), а в `ShareView` — «к тебе
+   * самому» (взгляд зрителя на открытую ссылку). Правило одно: список «поездки знакомых»
+   * отбирается по `viewer_user_id = вошедший`.
+   */
   boundToViewer: boolean;
 };
 
@@ -88,7 +136,7 @@ export async function createShare(
   if (!(await authorizeWrite(tripId, writeToken))) return { ok: false };
   const lookup = randomBytes(16);
   const verifier = b64(randomBytes(32));
-  const clean = textOf(label, 40) || null;
+  const clean = textOf(label, MAX_LABEL) || null;
   const { rows: [r] } = await trackPool().query<{ id: number; created_at: Date }>(
     `INSERT INTO track.share (trip_id, lookup_id, verifier_hash, label)
      VALUES ($1, $2, $3, $4) RETURNING id, created_at`,
@@ -260,7 +308,15 @@ export type ShareView = {
   track: ViewPoint[];
   /** Сырьё удалено по сроку, трасса недоступна (§3.1). */
   trackExpired: boolean;
-  /** Ссылка привязана к вошедшему знакомому — есть в его списке. */
+  /**
+   * Ссылка привязана к ВАМ — к этой сессии. Тогда она есть и в вашем списке «поездки
+   * знакомых», и обещание на экране правдиво.
+   *
+   * ⚠️ Не «привязана к кому-то». Список «поездки знакомых» отбирается по
+   * `viewer_user_id = этот вошедший`, и привязка к другому человеку в списке знакомых
+   * поездки не даёт. Раньше здесь стояло «привязана к кому угодно» — и второй зритель с
+   * тем же ключом видел «эта поездка есть и в вашем списке», хотя её там не было.
+   */
   boundToViewer: boolean;
   /** Переписка (спринт 6); после свёртки пусто. */
   messages: ChatMessage[];
@@ -305,14 +361,21 @@ export function tripStatus(t: {
 /**
  * Открыть поездку по ссылке. Доступ даёт verifier из фрагмента ЛИБО сессия знакомого,
  * который уже открывал эту ссылку с verifier'ом (тогда она «его», §8.8: трекер в
- * приложении). Каждое открытие считается — журнал просмотров показывается пассажиру
+ * приложении). Каждое ОТКРЫТИЕ считается — журнал просмотров показывается пассажиру
  * постфактум, push в момент просмотра не шлётся (§5.5).
+ *
+ * ⚠️ `poll` — страница перечитывает тот же открытый документ (чат, живой трек) и зовёт
+ * сервер каждые 10 секунд. Опрос — не открытие: счётчик просмотров и времена просмотров
+ * он не двигает. Без этой метки «открывали N раз» росло бы на шесть в минуту у одного
+ * человека, и пассажиру показывалось бы то, чего не было. Старый клиент (без метки)
+ * считается как раньше — правило по умолчанию «считать», а не «не считать».
  */
 export async function resolveShare(
   lookup: Buffer,
   verifier: string | null,
   viewerUserId: number | null,
   now = new Date(),
+  poll = false,
 ): Promise<ResolveResult> {
   const pool = trackPool();
   const { rows } = await pool.query<ShareRow>(
@@ -334,15 +397,20 @@ export async function resolveShare(
 
   // Привязка к вошедшему знакомому — один раз, по первому открытию с verifier'ом.
   const bind = byVerifier && viewerUserId !== null && r.viewer_user_id === null;
-  await pool.query(
+  const { rows: updated } = await pool.query<{ viewer_user_id: number | null }>(
     `UPDATE track.share
-        SET view_count = view_count + 1,
-            first_viewed_at = COALESCE(first_viewed_at, $2),
-            last_viewed_at = $2,
+        SET view_count = view_count + CASE WHEN $4::boolean THEN 0 ELSE 1 END,
+            first_viewed_at = CASE WHEN $4::boolean THEN first_viewed_at ELSE COALESCE(first_viewed_at, $2) END,
+            last_viewed_at = CASE WHEN $4::boolean THEN last_viewed_at ELSE $2 END,
             viewer_user_id = COALESCE(viewer_user_id, $3)
-      WHERE id = $1`,
-    [r.share_id, now, bind ? viewerUserId : null],
+      WHERE id = $1
+      RETURNING viewer_user_id`,
+    [r.share_id, now, bind ? viewerUserId : null, poll],
   );
+  // Кому ссылка привязана — из базы, а не из намерения. При одновременном открытии
+  // привязку получает тот, кто записался первым (COALESCE не переписывает), и второй
+  // зритель увидит честное «это не твоя поездка», а не обещание, которого нет.
+  const boundViewerId = updated[0]?.viewer_user_id ?? r.viewer_user_id;
 
   const status: TripStatus = tripStatus(r);
 
@@ -378,7 +446,7 @@ export async function resolveShare(
       live: r.live_share,
       track,
       trackExpired,
-      boundToViewer: r.viewer_user_id !== null || bind,
+      boundToViewer: viewerUserId !== null && boundViewerId === viewerUserId,
       messages,
       contactPhone,
       chatClosed: r.rolled_at !== null,

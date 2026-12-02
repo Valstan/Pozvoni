@@ -13,13 +13,14 @@ import { esaLinkAllowed } from "../lib/esa-link-rule.ts";
 import { Users } from "../collections/Users.ts";
 import { Entries } from "../collections/Entries.ts";
 import { limited, rateLimitSize } from "../lib/rate-limit.ts";
-import { isOwnCard } from "../lib/rating-self-vote.ts";
+import { chargeCardBudget } from "../lib/card-limit.ts";
+import { isOwnCard, ownerIdOf } from "../lib/entry-owner.ts";
 import { judgeOrigin } from "../lib/request-origin.ts";
 import { ROOT_SITE, SITES, resolveScope } from "../lib/sites.ts";
 import { safeNext, nextUrl } from "../lib/safe-next.ts";
 import { decodeFlowCookie, flowCookieOptions, parseFlow } from "../lib/oidc-flow.ts";
 import { acceptablePhone } from "../lib/entry-edits.ts";
-import { parseLookup, parseVerifier } from "../lib/track-share.ts";
+import { parseLookup, parseVerifier, shareLimitKey } from "../lib/track-share.ts";
 import { addWorker, rate, removeWorker } from "../lib/ratings.ts";
 import {
   clearSessionCookies,
@@ -34,6 +35,14 @@ import { publishedEntry } from "../lib/published-entry.ts";
 import { updateMonth } from "../lib/entry-trust.ts";
 import { utcDay, utcDayStart } from "../lib/day.ts";
 import { cleanText } from "../lib/comment-text.ts";
+import {
+  MAX_ADDRESS,
+  MAX_DESCRIPTION,
+  MAX_HOURS,
+  MAX_PRICE_LABEL,
+  MAX_PRICE_VALUE,
+  MAX_PRICES,
+} from "../lib/form-limits.ts";
 
 let failed = 0;
 const ok = (m) => console.log(`✓ ${m}`);
@@ -226,9 +235,52 @@ eq(own.has("/api/[...slug]"), true, "сборка: catch-all Payload на мес
     "срок ключа: истёкло по СВОЕМУ окну (минута), а не по окну вызова (час)");
 }
 
+// ── 6.1 Потолок карточки списывается только тем запросом, который доказал, что карточка есть ─
+//
+// ⚠️ Что здесь. Потолок карточки живёт ключом «<правило>:<entryId>», а идентификатор
+// карточки приходит ИЗ ТЕЛА запроса. Пока потолок списывался ДО подтверждения карточки,
+// любой анонимный посетитель мог выжечь лимит чужой карточки (120 запросов в минуту к
+// произвольному целому числу), а её посетитель получал 429 — то есть интерфейс врал человеку
+// о состоянии.
+//
+// Правило одно — `lib/card-limit.ts`: подтверждение и списание в одной функции. Проверяется
+// вызовом настоящей функции, а не чтением её текста: счётчик — тот же, что у настоящего
+// потолка (`lib/rate-limit.ts`), и общий потолок сайта помощник не трогает.
+{
+  const CARD = 987_654;
+  const MAX = 5;
+  const PREFIX = "гейт-карточка";
+  const present = async () => ({ id: CARD });
+  const absent = async () => null;
+
+  // Чужие запросы к несуществующей карточке — many, и ни один не должен тронуть её потолок.
+  for (let i = 0; i < MAX * 3; i++) {
+    const r = await chargeCardBudget(PREFIX, CARD, MAX, absent);
+    if (r.over) fail("потолок карточки: запрос к несуществующей карточке вернул «слишком часто»");
+  }
+  const first = await chargeCardBudget(PREFIX, CARD, MAX, present);
+  eq(first.over, false, "потолок карточки: запросы к несуществующей карточке не выжгли лимит карточки");
+  eq(first.card?.id, CARD, "потолок карточки: карточка вернулась");
+
+  // Существующая карточка — потолок тратит: на MAX+1-м обращении он выбран.
+  let last = null;
+  for (let i = 0; i < MAX; i++) last = await chargeCardBudget(PREFIX, CARD, MAX, present);
+  eq(last?.over, true, "потолок карточки: потолок карточки выбран на лишнем обращении");
+  eq(last?.card, null, "потолок карточки: при выбранном потолке карточка не возвращается");
+
+  // Ключ потолка карточки — канонический: «<правило>:<entryId>». Проверяется тем же
+  // счётчиком, что и настоящий потолок: значит правило (форма ключа) — одно, а не
+  // копия в потребителе.
+  const CARD2 = 555_777;
+  await chargeCardBudget(PREFIX, CARD2, MAX, present);
+  eq(limited(`${PREFIX}:${CARD2}`, 1), true, "потолок карточки: ключ — «<правило>:<entryId>», счётчик общий");
+  // Общая полка сайта помощник не трогает: её защита от нагрузки — другое правило.
+  eq(limited(`${PREFIX}:all`, 1), false, "потолок карточки: общая полка сайта не тронута");
+}
+
 // ── 7. Владелец не оценивает свою карточку ──────────────────────────────────────────────
 // Правило одно на две формы значения `owner` (число при depth: 0 и объект отношения при
-// большей глубине) и на четыре формы id сессии. Что НЕ закрыто — см. lib/rating-self-vote.ts:
+// большей глубине) и на четыре формы id сессии. Что НЕ закрыто — см. lib/entry-owner.ts:
 // вышедший из аккаунта владелец остаётся анонимным, и это решение владельца про анонимные
 // голоса, а не изъян гейта.
 
@@ -260,6 +312,22 @@ eq(own.has("/api/[...slug]"), true, "сборка: catch-all Payload на мес
     "звёзды: id за пределом int4 — не идентификатор (Number.isInteger тут истина)");
   eq(isOwnCard(String(DB_INT_MAX + 1), String(DB_INT_MAX + 1)), false,
     "звёзды: id за пределом int4 строкой — тоже не идентификатор");
+
+  // Тот же разбор значения — отдельной функцией: «кто владелец» нужен и сам по себе
+  // (витрина решает, рисувать ли виджет звёзд), и без сверки с сессией.
+  //
+  // ⚠️ Правило «владелец — это число или объект» было написано в трёх местах и в трёх
+  // видах: в `lib/market.ts` (`Number(cur.owner) !== userId`), здесь и в
+  // `components/DirectoryList.tsx`. Теперь оно одно — в `lib/entry-owner.ts`, а гейт
+  // `check:brain` следит, чтобы копия не появилась снова.
+  eq(ownerIdOf(7), 7, "владелец карточки: число — само себе идентификатор");
+  eq(ownerIdOf({ id: 7 }), 7, "владелец карточки: объект отношения — берём его id");
+  eq(ownerIdOf("7"), 7, "владелец карточки: числовая строка — тот же идентификатор");
+  eq(ownerIdOf(null), null, "владелец карточки: владельца нет — это не идентификатор");
+  eq(ownerIdOf(undefined), null, "владелец карточки: поля нет — это не идентификатор");
+  eq(ownerIdOf("abc"), null, "владелец карточки: нечисловая строка — не идентификатор");
+  eq(ownerIdOf(7.5), null, "владелец карточки: дробный id — не идентификатор");
+  eq(ownerIdOf(DB_INT_MAX + 1), null, "владелец карточки: id за пределом int4 — не идентификатор");
 }
 
 // ── 8. Чужая страница не пишет от имени вошедшего ───────────────────────────────────────
@@ -467,7 +535,7 @@ eq(acceptablePhone(""), false, "номер в очередь правок: пу�
     },
   };
 
-  eq(await updateOwnCard(payload, 42, 7, { description: "  своё описание  " }), true,
+  eq((await updateOwnCard(payload, 42, 7, { description: "  своё описание  " })).ok, true,
     "правка карточки: владелец своей карточки — можно");
   eq(updates.length, 1, "правка карточки: запись одна");
   eq(updates[0].collection, "entries", "правка карточки: пишем в entries");
@@ -477,13 +545,110 @@ eq(acceptablePhone(""), false, "номер в очередь правок: пу�
   eq("name" in updates[0].data, false, "правка карточки: название не трогаем");
   eq("owner" in updates[0].data, false, "правка карточки: владельца не трогаем");
 
-  eq(await updateOwnCard(payload, 42, 8, { description: "подмена" }), false,
+  eq((await updateOwnCard(payload, 42, 8, { description: "подмена" })).ok, false,
     "правка карточки: чужая карточка — отказ");
   eq(updates.length, 1, "правка карточки: чужую карточку не пишем (записи не добавилось)");
 
-  eq(await updateOwnCard(payload, 42, 99, { description: "нет такой" }), false,
+  eq((await updateOwnCard(payload, 42, 99, { description: "нет такой" })).ok, false,
     "правка карточки: несуществующей карточки — отказ");
   eq(updates.length, 1, "правка карточки: несуществующую тоже не пишем");
+}
+
+// ── 12a. Границы формы карточки — обрезка ровно по тем числам, что и раньше ─────────────
+//
+// ⚠️ Правка перевела числа границ в `lib/form-limits.ts` (одно место вместо двух-трёх),
+// и внешнее поведение обязано остаться прежним ДО СИМВОЛЯ. Проверка зовёт настоящую
+// функцию с подставным payload и меряет, что именно попало в запись: обрезка по краям,
+// потолок цен, длины полей.
+//
+// Это не «проверка константы на равенство» (такая проверка заморозила бы числа и мешала
+// владельцу их менять) — это проверка ПОВЕДЕНИЯ: столько-то символов обрезано, столько-то
+// цен записано.
+{
+  const updates = [];
+  const payload = {
+    findByID: async () => ({ id: 7, owner: 42, phones: [] }),
+    update: async (args) => {
+      updates.push(args);
+      return { docs: [] };
+    },
+  };
+
+  const longPrices = Array.from({ length: MAX_PRICES + 5 }, (_, i) => ({
+    label: `Цена ${i}`,
+    value: "от 100 ₽",
+  }));
+  await updateOwnCard(payload, 42, 7, {
+    description: "я".repeat(MAX_DESCRIPTION + 40),
+    address: "у".repeat(MAX_ADDRESS + 40),
+    hours: "ч".repeat(MAX_HOURS + 40),
+    prices: longPrices,
+  });
+  const data = updates[updates.length - 1].data;
+
+  eq(data.description.length, MAX_DESCRIPTION, "граница формы: описание обрезано по потолку");
+  eq(data.address.length, MAX_ADDRESS, "граница формы: адрес обрезан по потолку");
+  eq(data.hours.length, MAX_HOURS, "граница формы: часы обрезаны по потолку");
+  eq(data.prices.length, MAX_PRICES, "граница формы: цен записано ровно до потолка");
+  eq(data.prices[0].label, "Цена 0", "граница формы: первые цены не тронуты");
+
+  await updateOwnCard(payload, 42, 7, {
+    prices: [{ label: "я".repeat(MAX_PRICE_LABEL + 20), value: "я".repeat(MAX_PRICE_VALUE + 20) }],
+  });
+  const one = updates[updates.length - 1].data.prices[0];
+  eq(one.label.length, MAX_PRICE_LABEL, "граница формы: название цены обрезано по потолку");
+  eq(one.value.length, MAX_PRICE_VALUE, "граница формы: значение цены обрезано по потолку");
+
+  // Пустой список цен — это решение владельца «убрать все», а не «не трогать».
+  await updateOwnCard(payload, 42, 7, { prices: [] });
+  eq(updates[updates.length - 1].data.prices.length, 0,
+    "граница формы: пустой список цен затирает цены, а не молчит");
+}
+
+// ── 12b. Правда о сохранении цен: неполная цена не сохраняется — и об этом сказано ──────
+//
+// ⚠️ Что было. Правило «какая строка считается ценой» отбрасывало строку без заполненной
+// части (у карточки оба поля обязательны — такую цену сохранить нельзя), а ответ модуля и
+// роута был «да/нет»: владелец видел «Сохранено» при пропавших ценах, и после перезагрузки
+// страницы цен не было.
+//
+// Это проверка ПОВЕДЕНИЯ, а не константы: неполная цена не пишется в базу, а сервер
+// возвращает, сколько строк отбросил и почему (не заполнено / не поместилось в потолок).
+
+{
+  const updates = [];
+  const payload = {
+    findByID: async () => ({ id: 7, owner: 42, phones: [] }),
+    update: async (args) => {
+      updates.push(args);
+      return { docs: [] };
+    },
+  };
+
+  const r = await updateOwnCard(payload, 42, 7, {
+    prices: [
+      { label: "по городу", value: "от 100 ₽" },
+      { label: "подъезд", value: "" },
+      { label: "", value: "от 50 ₽" },
+      { label: "   ", value: "от 50 ₽" },
+    ],
+  });
+  eq(r.ok, true, "цены: сохранение своей карточки — можно");
+  eq(updates[updates.length - 1].data.prices.length, 1, "цены: неполные строки в базу не попали");
+  eq(updates[updates.length - 1].data.prices[0].label, "по городу", "цены: полная цена на месте");
+  eq(r.incomplete, 3, "цены: сервер сказал, сколько строк отброшено за неполноту");
+  eq(r.dropped, 3, "цены: отброшенные посчитаны все");
+  eq(r.prices.length, 1, "цены: в ответе — что сохранилось");
+
+  // Потолок цен — по-прежнему потолок, и строки сверх него тоже считаются отброшенными.
+  const many = Array.from({ length: MAX_PRICES + 3 }, (_, i) => ({
+    label: `Цена ${i}`,
+    value: "от 100 ₽",
+  }));
+  const over = await updateOwnCard(payload, 42, 7, { prices: many });
+  eq(updates[updates.length - 1].data.prices.length, MAX_PRICES, "цены: потолок соблюдён");
+  eq(over.incomplete, 0, "цены: потолок — это не неполнота");
+  eq(over.dropped, 3, "цены: строки сверх потолка посчитаны отброшенными");
 }
 
 // ── 13. Правила доступа коллекции `entries` — самой большой поверхности записи ─────────
@@ -602,6 +767,23 @@ eq(idFromText("abc"), null, "id из строки запроса: не числ�
 eq(idFromText(""), null, "id из строки запроса: пусто — null");
 eq(idFromText(null), null, "id из строки запроса: параметра нет — null");
 
+// ⚠️ Разбор строки — ТОТ ЖЕ правило, что и разбор числа из тела. Прежде здесь стояло
+// `Number(raw)`, а `Number` понимает больше, чем целое: « 12 » — это 12, «0x10» — это 16,
+// «1e3» — это 1000, а « » (один пробел) — это НОЛЬ. То есть пустой параметр становился
+// идентификатором 0, а правило «целое, которое примет база» обходилось мимо: модуль
+// обещал разобрать строку тем же правилом, что и число из тела, а разбирал её совсем
+// другим.
+eq(idFromText(" "), null, "id из строки запроса: пробел — null (Number() читал его как 0)");
+eq(idFromText("  7  "), null, "id из строки запроса: число с пробелами — null");
+eq(idFromText("0x10"), null, "id из строки запроса: шестнадцатеричная запись — null");
+eq(idFromText("1e3"), null, "id из строки запроса: экспоненциальная запись — null");
+eq(idFromText("+7"), null, "id из строки запроса: со знаком — null");
+eq(idFromText("-7"), null, "id из строки запроса: отрицательное — null");
+eq(idFromText("7.0"), null, "id из строки запроса: дробное — null");
+eq(idFromText("007"), 7, "id из строки запроса: ведущие нули — обычное число");
+eq(idFromText("2147483647"), DB_INT_MAX, "id из строки запроса: десять цифр — верхняя граница int4");
+eq(idFromText("21474836470"), null, "id из строки запроса: одиннадцать цифр — null");
+
 // Псевдоним устройства: правило одно, и раньше оно было написано в пяти роутах.
 eq(installIdOf("x".repeat(16)), "x".repeat(16), "installId: ровно 16 символов принимается");
 eq(installIdOf("x".repeat(128)), "x".repeat(128), "installId: ровно 128 символов принимается");
@@ -689,6 +871,39 @@ eq(await publishedEntry(DB_INT_MAX + 1), null,
   eq(parseLookup("A".repeat(21)), null, "lookup: не 22 символа — null");
   eq(parseLookup("A".repeat(23)), null, "lookup: 23 символа — null");
   eq(parseLookup("!".repeat(22)), null, "lookup: не base64url — null");
+
+  // ⚠️ У ссылки — ОДНА запись, и потолок на неё — ОДНО окно.
+  //
+  // base64url неоднозначен: 22 символа кодируют 16 байт, то есть последние 4 бита
+  // последнего символа не используются, и разбор их молча игнорирует. Поэтому у одной
+  // ссылки ШЕСТНАДЦАТЬ записей, и все они разбирались в один и тот же буфер.
+  //
+  // Чем это обернулось: потолок на ссылку («30 просмотров в минуту на ссылку», «20 сообщений
+  // в минуту») считался по СТРОКЕ из адреса, а поездка опознавалась по РАЗБИТЫМ байтам.
+  // Шестнадцать записей одной ссылки давали шестнадцать отдельных счётчиков, и потолок,
+  // обещанный на ссылку, держался в шестнадцать раз слабее обещанного.
+  {
+    const bytes = Buffer.from("0123456789abcdef", "utf8");
+    const canonical = bytes.toString("base64url");
+    eq(canonical.length, 22, "lookup: каноничная запись — 22 символа");
+    const aliases = [];
+    for (const ch of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") {
+      const candidate = canonical.slice(0, 21) + ch;
+      const b = Buffer.from(candidate, "base64url");
+      if (b.length === 16 && b.equals(bytes)) aliases.push(candidate);
+    }
+    eq(aliases.length, 16, "lookup: у одной ссылки шестнадцать записей (base64url неоднозначен)");
+    eq(aliases.includes(canonical), true, "lookup: каноничная запись — среди шестнадцати");
+    eq(parseLookup(canonical)?.equals(bytes), true, "lookup: каноничная запись разбирается");
+    for (const alias of aliases.filter((a) => a !== canonical)) {
+      eq(parseLookup(alias), null, `lookup: неканоничная запись «${alias}» — null`);
+    }
+    // И главное: потолок — ОДИН на все записи, потому что ключ строится по байтам.
+    const keys = new Set(aliases.map((a) => shareLimitKey("view", Buffer.from(a, "base64url"))));
+    eq(keys.size, 1, "потолок на ссылку: шестнадцать записей — одно окно");
+    eq(shareLimitKey("view", bytes), `view:${canonical}`, "потолок на ссылку: ключ — по каноничной записи");
+    eq(shareLimitKey("chat", bytes) === shareLimitKey("view", bytes), false, "потолок на ссылку: правила разные — ключи разные");
+  }
 }
 
 // ── 18. Текст от человека — одна обрезка ───────────────────────────────────────────────

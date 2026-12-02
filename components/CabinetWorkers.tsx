@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import type { WorkerStats } from "@/lib/ratings";
+import { MAX_WORKER_NAME } from "@/lib/form-limits";
+import { postJson } from "@/lib/client-post";
 
 // Работники в кабинете (спринт 9): заводит и убирает сам бизнес. Имя — его слово и его
 // ответственность; посетители работников не создают. Убрать — не удалить: голоса остаются
@@ -15,24 +17,38 @@ export default function CabinetWorkers({ entryId, workers, avg, count }: {
   const [note, setNote] = useState<string | null>(null);
 
   async function act(body: Record<string, unknown>) {
-    const r = await fetch("/api/cabinet", {
-      method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
-      body: JSON.stringify({ ...body, id: entryId }),
-    });
-    const j = (await r.json().catch(() => ({}))) as { error?: string; worker?: WorkerStats };
-    if (!r.ok) { setNote(j.error ?? "не получилось"); return null; }
+    // ⚠️ Сеть, разбор тела и причина отказа — общим правилом (`postJson`,
+    // `lib/client-post.ts`). Раньше `fetch` бросал, исключение уходило из обработчика
+    // нажатия (а вызывался он через `void`, то есть в никуда), и человек видел ровно
+    // ничего: работник не добавлен, а интерфейс молчал. Отказ — это ответ, а не тишина.
+    const r = await postJson("/api/cabinet", { ...body, id: entryId }, { notOk: "не получилось" });
+    const j = r.body as { error?: string; worker?: WorkerStats };
+    if (!r.ok) {
+      setNote(r.error);
+      return null;
+    }
     setNote(null);
     return j;
   }
 
   async function add() {
     const j = await act({ action: "worker_add", name });
-    if (j?.worker) { setList([...list, { ...j.worker, avg: 0, count: 0 }]); setName(""); }
+    const w = j?.worker;
+    // ⚠️ Функциональная форма: `list` из замыкания — снимок на момент нажатия, а ответ
+    // приходит ПОСЛЕ сетевого запроса. Пока здесь стояло `setList([...list, …])`, два
+    // действия подряд (добавить и убрать) затирали друг друга: второе опиралось на список,
+    // каким он был ДО первого, — и интерфейс показывал не то, что в базе.
+    if (w) {
+      setList((prev) => [...prev, { ...w, avg: 0, count: 0 }]);
+      setName("");
+    }
   }
 
   async function remove(workerId: number) {
     const j = await act({ action: "worker_remove", workerId });
-    if (j) setList(list.filter((w) => w.id !== workerId));
+    // То же и здесь: убранный работник возвращался в список, если параллельно с ним
+    // убрали другого — список правился по снимку, а не по актуальному состоянию.
+    if (j) setList((prev) => prev.filter((w) => w.id !== workerId));
   }
 
   return (
@@ -53,7 +69,7 @@ export default function CabinetWorkers({ entryId, workers, avg, count }: {
         </ul>
       )}
       <div className="rec-row">
-        <input className="share-input" maxLength={60} placeholder="водитель Василий" value={name} onChange={(e) => setName(e.target.value)} />
+        <input className="share-input" maxLength={MAX_WORKER_NAME} placeholder="водитель Василий" value={name} onChange={(e) => setName(e.target.value)} />
         <button className="rec-btn" type="button" disabled={name.trim().length < 2} onClick={() => void add()}>Добавить работника</button>
       </div>
       <p className="share-meta">Имя работника вы вписываете сами и отвечаете за него; посетители смогут ставить ему звёзды.</p>

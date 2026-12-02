@@ -1,6 +1,6 @@
 import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
-import { partitionRunwayDays, runMaintenance } from "./track-maintenance.ts";
+import { partitionRunwayDays, runMaintenance, runSteps } from "./track-maintenance.ts";
 import { escalateTrips } from "./track-share.ts";
 import { crowdReady, pruneCrowdSignals } from "./crowd-signals.ts";
 import { karmaReady, pruneKarma } from "./karma.ts";
@@ -65,13 +65,16 @@ async function tick(log: Logger): Promise<void> {
       );
     }
 
-    const r = await runMaintenance(trackPool());
+    const r = await runMaintenance(trackPool(), new Date(), (m) => log.error(m));
     // Строка в журнал уходит всегда, даже когда делать было нечего: её ОТСУТСТВИЕ и есть
     // сигнал о поломке расписания (M0.A §3.4), а значит молчание при успехе недопустимо.
     log.info(
       `регламент трасс: партиций ${r.partitions}, закрыто ${r.abandoned}, удалено пустых ` +
         `${r.voided}, свёрнуто ${r.folded}, партиций удалено ${r.dropped.length}, ` +
-        `погашено ${r.pruned}, запас партиций ${r.runway} сут`,
+        `погашено ${r.pruned}, запас партиций ${r.runway} сут` +
+        (r.failed.length
+          ? `, НЕ ОТРАБОТАЛО шагов: ${r.failed.map((f) => f.name).join(", ")}`
+          : ""),
     );
     // Отказ свёртки — не отказ всего прогона, но громкий: сырьё этих поездок ждёт
     // следующего прогона, и молчать об этом нельзя (то же правило, что у партиций).
@@ -87,101 +90,132 @@ async function tick(log: Logger): Promise<void> {
           `прошла, но трасса этих поездок неполна`,
       );
     }
-    // Чат (спринт 6): переписка и номер для связи умирают со свёрткой поездки.
-    try {
-      const chatPruned = await pruneChat(trackPool());
-      if (chatPruned) log.info(`чат поездок: удалено со свёрткой ${chatPruned}`);
-    } catch (e) {
-      // Таблицы ещё может не быть (миграция не применена) — не роняем регламент.
-      log.error(`чат поездок: чистка не прошла: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    // Вызовы (спринт 8): телефон клиента не лежит дольше 30 суток.
-    if (await marketReady(trackPool())) {
-      const reqPruned = await pruneRequests(trackPool());
-      if (reqPruned) log.info(`вызовы: удалено по сроку ${reqPruned}`);
-      // Заявки на владение, до которых персонал не дошёл за срок (решение владельца
-      // 2026-09-03). Гасим, а не удаляем: заявитель должен увидеть, что произошло, и иметь
-      // возможность подать снова. Заодно это снимает исключение из ретеншна аккаунтов —
-      // иначе оно было бы бессрочным и отменяло сам срок.
-      const expired = await expireStaleClaims(trackPool());
-      if (expired) log.info(`заявки на владение: истекло без ответа ${expired}`);
-      // Новые номера к организациям (2026-09-10): не дошли руки за срок — гасим; решённые
-      // старше срока — удаляем (в примечании свободный текст, бессрочно он не лежит).
-      if (await entryEditsReady(trackPool())) {
-        const ee = await expireStaleEntryEdits(trackPool());
-        const ep = await pruneEntryEdits(trackPool());
-        if (ee || ep) log.info(`правки справочника: погашено ${ee}, удалено ${ep}`);
-      }
-    }
-    // Рейтинги (спринт 9): голоса старше года — вон.
-    if (await ratingsReady(trackPool())) {
-      const rp = await pruneRatings(trackPool());
-      if (rp) log.info(`рейтинги: удалено по сроку ${rp}`);
-    }
-    // Краудсигналы (спринт 5): строки старше срока — вон. Своя схема, свой guard.
-    if (await crowdReady(trackPool())) {
-      const pruned = await pruneCrowdSignals(trackPool());
-      if (pruned) log.info(`краудсигналы: удалено по сроку ${pruned}`);
-    }
-    // Карма (решение владельца 2026-09-10): голоса старше года — вон. Свой гейт
-    // готовности, как у соседей: не подтверждена схема — прогон пропускается целиком.
-    if (await karmaReady(trackPool())) {
-      const kp = await pruneKarma(trackPool());
-      if (kp) log.info(`карма: удалено по сроку ${kp}`);
-    }
-    // Комментарии (2026-09-10): видимые живут год, скрытые — месяц (включая нерассмотренные:
-    // скрытое навсегда было бы тихим удалением), к удалённым записям — до ближайшего прогона.
-    if (await commentsReady(trackPool())) {
-      const cp = await pruneComments(trackPool());
-      if (cp.visible || cp.hidden || cp.orphans) {
-        log.info(
-          `комментарии: удалено по сроку видимых ${cp.visible}, скрытых ${cp.hidden}, ` +
-            `к удалённым записям ${cp.orphans}`,
-        );
-      }
-    }
-    // Аккаунты посетителей (решение владельца 2026-09-03): 12 месяцев без входа — удаление.
-    // Гейт готовности снаружи, как у вызовов, рейтингов и краудсигналов: не подтверждена
-    // схема — прогон пропускается целиком, а не идёт по ослабленному условию.
-    // Payload берём динамическим импортом по той же причине, что и в lib/track-gate.ts:
-    // `@payload-config` — алиас сборщика, и обычный node его не резолвит, а модуль должен
-    // оставаться пригодным для проверок, где Payload не поднимают.
-    if (await accountRetentionReady(trackPool())) {
-      try {
-        const { getPayload } = await import("payload");
-        const { default: config } = await import("@payload-config");
-        const acc = await pruneVisitorAccounts(
-          await getPayload({ config }),
-          trackPool(),
-          ACCOUNT_RETENTION_MONTHS,
-          (m) => log.error(m),
-        );
-        if (acc.deleted || acc.keptInUse || acc.orphans) {
-          log.info(
-            `аккаунты посетителей: удалено по сроку ${acc.deleted} ` +
-              `(${ACCOUNT_RETENTION_MONTHS} мес), оставлено используемых ${acc.keptInUse}, ` +
-              `подметено висячих ссылок ${acc.orphans}`,
-          );
-        }
-        if (acc.failed) {
-          log.error(
-            `аккаунты посетителей: НЕ УДАЛОСЬ удалить ${acc.failed} — они остались в базе ` +
-              `со своими данными, срок по ним не исполнен`,
-          );
-        }
-      } catch (e) {
-        // Не роняем весь регламент: срок трасс важнее и не должен зависеть от Payload.
-        log.error(
-          `аккаунты посетителей: чистка НЕ ОТРАБОТАЛА: ${e instanceof Error ? e.message : String(e)}`,
-        );
-      }
-    }
     if (r.runway < RUNWAY_ALERT_DAYS) {
       log.error(
         `регламент трасс: запас партиций всего ${r.runway} суток — приём точек скоро начнёт ` +
           `падать с «для строки не найдена секция»`,
       );
     }
+
+    // ⚠️ Вторая половина прогона — те же сроки, и она стоит ТОЖЕ изолированно.
+    //
+    // Раньше всё это лежало в одном общем `try/catch` вместе с первыми процедурами, и
+    // отказ любой из них отменял ВСЮ вторую половину: чат, вызовы, заявки, правки
+    // справочника, рейтинги, краудсигналы, карма, комментарии и аккаунты. То есть одно
+    // битое место в одной таблице выключало все остальные обещания срока — ровно тот
+    // класс, который уже закрыт на один уровень ниже (`foldDueTrips`: «отказ одной
+    // поездки — не отказ всего прогона»), но на уровне процедур он оставался открытым.
+    //
+    // Порядок шагов сохранён, готовность схем — та же (каждый блок по-прежнему спрашивает
+    // свою), числа — те же. Изменилось одно: упавший шаг больше не отменяет следующие.
+    await runSteps(
+      [
+        {
+          name: "чат поездок",
+          run: async () => {
+            const chatPruned = await pruneChat(trackPool());
+            if (chatPruned) log.info(`чат поездок: удалено со свёрткой ${chatPruned}`);
+          },
+        },
+        {
+          name: "вызовы и заявки на владение",
+          run: async () => {
+            if (!(await marketReady(trackPool()))) return;
+            const reqPruned = await pruneRequests(trackPool());
+            if (reqPruned) log.info(`вызовы: удалено по сроку ${reqPruned}`);
+            // Заявки на владение, до которых персонал не дошёл за срок (решение владельца
+            // 2026-09-03). Гасим, а не удаляем: заявитель должен увидеть, что произошло, и иметь
+            // возможность подать снова. Заодно это снимает исключение из ретеншна аккаунтов —
+            // иначе оно было бы бессрочным и отменяло сам срок.
+            const expired = await expireStaleClaims(trackPool());
+            if (expired) log.info(`заявки на владение: истекло без ответа ${expired}`);
+          },
+        },
+        {
+          name: "правки справочника",
+          run: async () => {
+            if (!(await marketReady(trackPool()))) return;
+            if (!(await entryEditsReady(trackPool()))) return;
+            // Новые номера к организациям (2026-09-10): не дошли руки за срок — гасим; решённые
+            // старше срока — удаляем (в примечании свободный текст, бессрочно он не лежит).
+            const ee = await expireStaleEntryEdits(trackPool());
+            const ep = await pruneEntryEdits(trackPool());
+            if (ee || ep) log.info(`правки справочника: погашено ${ee}, удалено ${ep}`);
+          },
+        },
+        {
+          name: "рейтинги",
+          run: async () => {
+            if (!(await ratingsReady(trackPool()))) return;
+            const rp = await pruneRatings(trackPool());
+            if (rp) log.info(`рейтинги: удалено по сроку ${rp}`);
+          },
+        },
+        {
+          name: "краудсигналы",
+          run: async () => {
+            if (!(await crowdReady(trackPool()))) return;
+            const pruned = await pruneCrowdSignals(trackPool());
+            if (pruned) log.info(`краудсигналы: удалено по сроку ${pruned}`);
+          },
+        },
+        {
+          name: "карма",
+          run: async () => {
+            if (!(await karmaReady(trackPool()))) return;
+            const kp = await pruneKarma(trackPool());
+            if (kp) log.info(`карма: удалено по сроку ${kp}`);
+          },
+        },
+        {
+          name: "комментарии",
+          run: async () => {
+            if (!(await commentsReady(trackPool()))) return;
+            const cp = await pruneComments(trackPool());
+            if (cp.visible || cp.hidden || cp.orphans) {
+              log.info(
+                `комментарии: удалено по сроку видимых ${cp.visible}, скрытых ${cp.hidden}, ` +
+                  `к удалённым записям ${cp.orphans}`,
+              );
+            }
+          },
+        },
+        {
+          name: "аккаунты посетителей",
+          run: async () => {
+            // Аккаунты посетителей (решение владельца 2026-09-03): 12 месяцев без входа — удаление.
+            // Гейт готовности снаружи, как у вызовов, рейтингов и краудсигналов: не подтверждена
+            // схема — прогон пропускается целиком, а не идёт по ослабленному условию.
+            // Payload берём динамическим импортом по той же причине, что и в lib/track-gate.ts:
+            // `@payload-config` — алиас сборщика, и обычный node его не резолвит, а модуль должен
+            // оставаться пригодным для проверок, где Payload не поднимают.
+            if (!(await accountRetentionReady(trackPool()))) return;
+            const { getPayload } = await import("payload");
+            const { default: config } = await import("@payload-config");
+            const acc = await pruneVisitorAccounts(
+              await getPayload({ config }),
+              trackPool(),
+              ACCOUNT_RETENTION_MONTHS,
+              (m) => log.error(m),
+            );
+            if (acc.deleted || acc.keptInUse || acc.orphans) {
+              log.info(
+                `аккаунты посетителей: удалено по сроку ${acc.deleted} ` +
+                  `(${ACCOUNT_RETENTION_MONTHS} мес), оставлено используемых ${acc.keptInUse}, ` +
+                  `подметено висячих ссылок ${acc.orphans}`,
+              );
+            }
+            if (acc.failed) {
+              log.error(
+                `аккаунты посетителей: НЕ УДАЛОСЬ удалить ${acc.failed} — они остались в базе ` +
+                  `со своими данными, срок по ним не исполнен`,
+              );
+            }
+          },
+        },
+      ],
+      (m) => log.error(m),
+    );
   } catch (e) {
     // Громко, а не тихо: сообщение уходит в журнал systemd, где его видно рядом с
     // падениями службы. Тихий отказ ретеншна — это молча нарушенное обещание срока.

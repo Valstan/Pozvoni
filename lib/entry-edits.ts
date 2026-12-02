@@ -13,6 +13,7 @@ import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
 import { phoneKey, isRealPhone } from "./phone-key.ts";
 import { textOf } from "./request-input.ts";
+import { MAX_NOTE, MAX_PHONE } from "./form-limits.ts";
 
 /** Сколько правка ждёт персонал, прежде чем погаснуть автоматом. */
 export const EDIT_GRACE_DAYS = 60;
@@ -61,13 +62,17 @@ export async function createEntryEdit(
   note: string | null,
   pool: Pool = trackPool(),
 ): Promise<"created" | "exists" | "bad_phone"> {
-  const clean = textOf(raw, 30);
+  // ⚠️ Границы номера и примечания — общими правилами (`lib/form-limits.ts`). Те же числа
+  // стоят в форме предложения и в её роуте, а правило обязано быть одно: правка одной
+  // половины разъезжалась бы с другой молча, и очередь правок принимала бы номер, который
+  // форма уже не показывает.
+  const clean = textOf(raw, MAX_PHONE);
   if (!acceptablePhone(clean)) return "bad_phone";
   const r = await pool.query(
     `INSERT INTO market.entry_edit (entry_id, kind, value, raw, note)
      VALUES ($1, 0, $2, $3, $4)
      ON CONFLICT (entry_id, kind, value) WHERE status = 0 DO NOTHING`,
-    [entryId, phoneKey(clean), clean, textOf(note, 300) || null],
+    [entryId, phoneKey(clean), clean, textOf(note, MAX_NOTE) || null],
   );
   return (r.rowCount ?? 0) > 0 ? "created" : "exists";
 }

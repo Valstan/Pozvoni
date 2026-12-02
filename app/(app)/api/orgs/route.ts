@@ -3,6 +3,7 @@ import { publishedOrgs } from "@/lib/org-cache";
 import { searchOrgs } from "@/lib/org-search";
 import { limited } from "@/lib/rate-limit";
 import { CATEGORIES } from "@/lib/sites";
+import { MAX_ORG_QUERY } from "@/lib/form-limits";
 
 // Подсказки организаций для формы «предложить номер»: GET /api/orgs?q=…&category=…
 //
@@ -24,7 +25,9 @@ const noStore = { "Cache-Control": "no-store" };
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
-  const q = (url.searchParams.get("q") ?? "").slice(0, 80);
+  // ⚠️ Длина запроса — общим правилом (`MAX_ORG_QUERY`, `lib/form-limits.ts`): сервер
+  // обрезает запрос по этому числу, и число должно быть одно, а не написанное здесь.
+  const q = (url.searchParams.get("q") ?? "").slice(0, MAX_ORG_QUERY);
   const cat = url.searchParams.get("category");
   const category = CATEGORIES.find((c) => c === cat);
 
