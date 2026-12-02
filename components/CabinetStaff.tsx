@@ -25,27 +25,47 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
   const [editDone, setEditDone] = useState<Record<number, string>>({});
   const [note, setNote] = useState<string | null>(null);
 
+  /**
+   * Один запрос к кабинету — сеть, разбор тела и причина отказа в одном месте.
+   *
+   * ⚠️ Раньше здесь жили две почти одинаковые функции (`act` и `actEdit`), и обе молчали о
+   * сети: `fetch` бросал, исключение уходило из обработчика нажатия в никуда (вызывался он
+   * через `void`), и персонал видел ровно ничего — заявка не подтверждена, а интерфейс молчал.
+   *
+   * ⚠️ И вторая беда: `act` тело ответа не читала вовсе, поэтому отказ с осмысленным
+   * текстом («У этой карточки уже есть владелец — заявку подтвердить нельзя») показывался
+   * безликим «не получилось — обновите страницу». Ровно то же делал `actEdit` — но правильно,
+   * то есть логика «прочитать причину отказа» жила в двух местах и в двух видах.
+   */
+  async function post(body: Record<string, unknown>) {
+    try {
+      const r = await fetch("/api/cabinet", {
+        method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
+        body: JSON.stringify(body),
+      });
+      const j = (await r.json().catch(() => ({}))) as { result?: string; error?: string };
+      if (!r.ok) {
+        setNote(j.error ?? "не получилось — обновите страницу");
+        return { ok: false as const, j };
+      }
+      setNote(null);
+      return { ok: true as const, j };
+    } catch {
+      setNote("нет связи — попробуйте ещё раз");
+      return { ok: false as const, j: {} as { result?: string; error?: string } };
+    }
+  }
+
   async function act(id: number, action: "approve" | "reject") {
-    const r = await fetch("/api/cabinet", {
-      method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
-      body: JSON.stringify({ action, id }),
-    });
+    const r = await post({ action, id });
     if (r.ok) setDone((d) => ({ ...d, [id]: action === "approve" ? "approved" : "rejected" }));
-    else setNote("не получилось — обновите страницу");
   }
 
   async function actEdit(id: number, action: "edit_approve" | "edit_reject") {
-    const r = await fetch("/api/cabinet", {
-      method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
-      body: JSON.stringify({ action, id }),
-    });
-    const j = (await r.json().catch(() => ({}))) as { result?: string; error?: string };
-    if (r.ok) {
-      const key = action === "edit_reject" ? "rejected" : (j.result ?? "added");
-      setEditDone((d) => ({ ...d, [id]: EDIT_SAID[key] ?? EDIT_SAID.added }));
-    } else {
-      setNote(j.error ?? "не получилось — обновите страницу");
-    }
+    const r = await post({ action, id });
+    if (!r.ok) return;
+    const key = action === "edit_reject" ? "rejected" : (r.j.result ?? "added");
+    setEditDone((d) => ({ ...d, [id]: EDIT_SAID[key] ?? EDIT_SAID.added }));
   }
 
   return (

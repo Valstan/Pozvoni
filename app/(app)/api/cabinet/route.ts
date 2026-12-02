@@ -48,8 +48,18 @@ export async function POST(request: Request) {
             }))
           : undefined,
       };
-      const ok = await updateOwnCard(payload, userId, id, patch);
-      return ok ? NextResponse.json({ ok: true }) : bad("Это не ваша карточка.", 403);
+      const r = await updateOwnCard(payload, userId, id, patch);
+      if (!r.ok) return bad("Это не ваша карточка.", 403);
+      // ⚠️ Ответ говорит, что СОХРАНИЛОСЬ: правило «какая строка считается ценой» отбрасывает
+      // строку без заполненной части (у карточки оба поля обязательны), и прежде владелец
+      // видел «Сохранено» при пропавших ценах. Теперь сервер возвращает, что сохранил и
+      // сколько строк отбросил, а форма приводит свой список к этому ответу.
+      return NextResponse.json({
+        ok: true,
+        prices: r.prices,
+        dropped: r.dropped,
+        incomplete: r.incomplete,
+      });
     }
     case "seen":
     case "done": {
