@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import type { WorkerStats } from "@/lib/ratings";
+import { MAX_WORKER_NAME } from "@/lib/form-limits";
 
 // Работники в кабинете (спринт 9): заводит и убирает сам бизнес. Имя — его слово и его
 // ответственность; посетители работников не создают. Убрать — не удалить: голоса остаются
@@ -53,7 +54,7 @@ export default function CabinetWorkers({ entryId, workers, avg, count }: {
         </ul>
       )}
       <div className="rec-row">
-        <input className="share-input" maxLength={60} placeholder="водитель Василий" value={name} onChange={(e) => setName(e.target.value)} />
+        <input className="share-input" maxLength={MAX_WORKER_NAME} placeholder="водитель Василий" value={name} onChange={(e) => setName(e.target.value)} />
         <button className="rec-btn" type="button" disabled={name.trim().length < 2} onClick={() => void add()}>Добавить работника</button>
       </div>
       <p className="share-meta">Имя работника вы вписываете сами и отвечаете за него; посетители смогут ставить ему звёзды.</p>

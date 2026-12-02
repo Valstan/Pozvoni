@@ -19,6 +19,7 @@ import { randomBytes } from "node:crypto";
 import type { Pool } from "pg";
 import { trackPool } from "./track-db.ts";
 import { secretHash } from "./track-crypto.ts";
+import { MAX_LABEL } from "./track-limits.ts";
 import { readTripPoints } from "./track-points.ts";
 import { authorizeTrip, authorizeWrite } from "./track-trips.ts";
 import { judgeShareAccess } from "./track-access.ts";
@@ -88,7 +89,7 @@ export async function createShare(
   if (!(await authorizeWrite(tripId, writeToken))) return { ok: false };
   const lookup = randomBytes(16);
   const verifier = b64(randomBytes(32));
-  const clean = textOf(label, 40) || null;
+  const clean = textOf(label, MAX_LABEL) || null;
   const { rows: [r] } = await trackPool().query<{ id: number; created_at: Date }>(
     `INSERT INTO track.share (trip_id, lookup_id, verifier_hash, label)
      VALUES ($1, $2, $3, $4) RETURNING id, created_at`,

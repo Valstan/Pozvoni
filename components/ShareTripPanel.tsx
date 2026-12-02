@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ShareInfo } from "@/lib/track-share";
 import type { ChatMessage } from "@/lib/track-chat";
+import { MAX_CONTACT_PHONE, MAX_LABEL } from "@/lib/track-limits";
 import TripChat from "@/components/TripChat";
 
 // Панель «поделиться поездкой» внутри записи (M0.A §5.2, §8.7: сильный дефолт, но не гейт).
@@ -109,7 +110,7 @@ export default function ShareTripPanel({
           <input
             className="share-input"
             placeholder="кому: маме, Ивану…"
-            maxLength={40}
+            maxLength={MAX_LABEL}
             value={label}
             onChange={(e) => setLabel(e.target.value)}
           />
@@ -167,7 +168,7 @@ export default function ShareTripPanel({
                 className="share-input"
                 inputMode="tel"
                 placeholder="+7 912 000-00-00"
-                maxLength={20}
+                maxLength={MAX_CONTACT_PHONE}
                 value={phone}
                 onChange={(e) => { setPhone(e.target.value); setPhoneSaved(false); }}
               />
