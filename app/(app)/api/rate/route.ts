@@ -5,6 +5,7 @@ import { limited } from "@/lib/rate-limit";
 import { isOwnCard } from "@/lib/entry-owner";
 import { sessionUserId } from "@/lib/session";
 import { idOf, installIdOf } from "@/lib/request-input";
+import { MAX_STARS, MIN_STARS } from "@/lib/form-limits";
 
 // Звёзды бизнесу или его работнику (спринт 9). Тело: { entryId, workerId?, stars, installId }.
 // Анонимно — решение владельца 2026-09-10; один голос на устройство в день — первичный ключ.
@@ -52,7 +53,9 @@ export async function POST(request: Request) {
   }
 
   const r = await rate(entryId, workerId, installId, stars);
-  if (r === "bad_stars") return bad("Звёзды — от 1 до 5.");
+  // Текст отказа называет те же числа, что и проверяет сервер, — они живут в общем
+  // модуле (`MIN_STARS`/`MAX_STARS`, `lib/form-limits.ts`), а не написаны здесь словами.
+  if (r === "bad_stars") return bad(`Звёзды — от ${MIN_STARS} до ${MAX_STARS}.`);
   if (r === "no_worker") return bad("Такого работника нет.", 404);
   return NextResponse.json({ ok: true });
 }
