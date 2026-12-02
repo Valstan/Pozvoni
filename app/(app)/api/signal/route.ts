@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { crowdReady, recordAnswer, recordCall, type Outcome } from "@/lib/crowd-signals";
 import { publishedEntry } from "@/lib/published-entry";
+import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
 import { idOf, installIdOf } from "@/lib/request-input";
 
@@ -33,14 +34,22 @@ export async function POST(request: Request) {
   // соединений — тот же, что принимает точки записи поездок, `max: 4` (`lib/track-db.ts`).
   // Анонимный флуд здесь бьёт не по счётчику, а по приёму трасс у человека, который уже
   // едет. Ключ — ресурс, а не клиент: адресов посетителей у приложения нет намеренно.
-  if (limited(`sig:${entryId}`, 30) || limited("sig:all", 600, 60 * 60_000)) {
+  //
+  // ⚠️ Потолок КАРТОЧКИ — после подтверждения карточки (общее правило —
+  // `chargeCardBudget`, `lib/card-limit.ts`): идентификатор карточки приходит из тела, и
+  // 30 запросов в минуту к произвольному целому числу выжигали лимит чужой карточки, а
+  // её посетитель получал 429. Общий потолок стоит раньше и списывается всегда — он
+  // защищает сайт от нагрузки.
+  if (limited("sig:all", 600, 60 * 60_000)) {
     return bad("Слишком часто — попробуйте позже.", 429);
   }
 
   if (!(await crowdReady())) return bad("Сигналы пока недоступны.", 503);
 
   // Опубликованность проверяется теми же access-правилами, что и для всего мира.
-  if (!(await publishedEntry(entryId))) return bad("Номер не найден.", 404);
+  const charged = await chargeCardBudget("sig", entryId, 30, () => publishedEntry(entryId));
+  if (charged.over) return bad("Слишком часто — попробуйте позже.", 429);
+  if (!charged.card) return bad("Номер не найден.", 404);
 
   if (body.action === "call") {
     await recordCall(entryId, installId);

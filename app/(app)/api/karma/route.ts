@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { karmaReady, vote, type Vote } from "@/lib/karma";
 import { publishedEntry } from "@/lib/published-entry";
+import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
 import { isRealPhone, phoneKey } from "@/lib/phone-key";
 import { phoneKeysOf } from "@/lib/comments";
@@ -43,17 +44,24 @@ export async function POST(request: Request) {
     return bad("Нужны entryId и installId.");
   }
   if (value === null) return bad("Голос — только +1 или −1.");
-  // ⚠️ Потолок сюда, а не после проверки записи. Раньше `limited('karma:<entryId>')` стоял
-  // ДО того, как мы убеждались, что карточка вообще существует, а `entryId` приходит из
-  // тела: 120 запросов в минуту к произвольному целому числу выжигали лимит чужой карточки,
-  // и легитимный посетитель этой карточки получал 429.
-  if (limited(`karma:${entryId}`, 120) || limited("karma:all", 900, 60 * 60_000)) {
+  // ⚠️ Потолок карточки — ПОСЛЕ того, как карточка подтверждена (общее правило —
+  // `chargeCardBudget`, `lib/card-limit.ts`). Идентификатор карточки приходит из тела, и
+  // пока потолок списывался ДО проверки, 120 запросов в минуту к произвольному целому
+  // числу выжигали лимит чужой карточки, а легитимный посетитель этой карточки получал
+  // 429. Теперь потолок тратит только тот запрос, который доказал, что карточка есть.
+  //
+  // Общий (сайтовый) потолок — наоборот, стоит РАНЬШЕ и списывается всегда: он защищает
+  // сайт от нагрузки, а не карточку от чужих запросов. Раньше он стоял в одной строке с
+  // карточным, и короткое замыкание съедало его при превышении карточного.
+  if (limited("karma:all", 900, 60 * 60_000)) {
     return bad("Слишком часто — попробуйте позже.", 429);
   }
   if (!(await karmaReady())) return bad("Оценки пока недоступны.", 503);
 
-  const entry = await publishedEntry(entryId);
-  if (!entry) return bad("Номер не найден.", 404);
+  const charged = await chargeCardBudget("karma", entryId, 120, () => publishedEntry(entryId));
+  if (charged.over) return bad("Слишком часто — попробуйте позже.", 429);
+  if (!charged.card) return bad("Номер не найден.", 404);
+  const entry = charged.card;
 
   // Ключ номера приходит из тела, а раньше только нормализовался: любую строку с цифрой
   // можно было записать в `crowd.karma` как `phone_key`, которого на карточке нет. На

@@ -15,6 +15,7 @@ import {
 import { COMMENT_TEXT_MESSAGES } from "@/lib/comment-text";
 import { isRealPhone, ORG_KEY, phoneKey } from "@/lib/phone-key";
 import { publishedEntry } from "@/lib/published-entry";
+import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
 import { idFromText, idOf, honeypotFilled, installIdOf, textOf } from "@/lib/request-input";
 
@@ -123,12 +124,20 @@ export async function POST(request: Request) {
   // Ключ — ресурс, не клиент: адресов посетителей у приложения нет. Пять в минуту на
   // карточку и шестьдесят в час на весь сайт — своё число, а не списанное с /api/suggest:
   // комментариев к одной карточке законно больше, чем предложений на весь справочник.
-  if (limited(`cmt:${entryId}`, 5) || limited("cmt:all", 60, 60 * 60_000)) {
+  //
+  // ⚠️ Потолок карточки — ПОСЛЕ подтверждения карточки (общее правило —
+  // `chargeCardBudget`, `lib/card-limit.ts`). Идентификатор карточки приходит из тела, и
+  // пять запросов в минуту к произвольному целому числу выжигали лимит чужой карточки:
+  // её посетитель получал 429 и не мог написать комментарий. Общий (сайтовый) потолок
+  // стоит раньше и списывается всегда — он защищает сайт от нагрузки.
+  if (limited("cmt:all", 60, 60 * 60_000)) {
     return bad("Слишком много комментариев подряд — попробуйте позже.", 429);
   }
 
-  const entry = await publishedEntry(entryId);
-  if (!entry) return bad("Карточка не найдена.", 404);
+  const charged = await chargeCardBudget("cmt", entryId, 5, () => publishedEntry(entryId));
+  if (charged.over) return bad("Слишком много комментариев подряд — попробуйте позже.", 429);
+  if (!charged.card) return bad("Карточка не найдена.", 404);
+  const entry = charged.card;
 
   let key = ORG_KEY;
   const phoneRaw = typeof body.phone === "string" ? body.phone : "";

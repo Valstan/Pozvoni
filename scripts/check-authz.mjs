@@ -13,6 +13,7 @@ import { esaLinkAllowed } from "../lib/esa-link-rule.ts";
 import { Users } from "../collections/Users.ts";
 import { Entries } from "../collections/Entries.ts";
 import { limited, rateLimitSize } from "../lib/rate-limit.ts";
+import { chargeCardBudget } from "../lib/card-limit.ts";
 import { isOwnCard, ownerIdOf } from "../lib/entry-owner.ts";
 import { judgeOrigin } from "../lib/request-origin.ts";
 import { ROOT_SITE, SITES, resolveScope } from "../lib/sites.ts";
@@ -232,6 +233,49 @@ eq(own.has("/api/[...slug]"), true, "сборка: catch-all Payload на мес
   eq(limited("срок-свой", 1, MIN, t2), true, "срок ключа: потолок выбит");
   eq(limited("срок-свой", 1, HOUR, t2 + MIN + 1), false,
     "срок ключа: истёкло по СВОЕМУ окну (минута), а не по окну вызова (час)");
+}
+
+// ── 6.1 Потолок карточки списывается только тем запросом, который доказал, что карточка есть ─
+//
+// ⚠️ Что здесь. Потолок карточки живёт ключом «<правило>:<entryId>», а идентификатор
+// карточки приходит ИЗ ТЕЛА запроса. Пока потолок списывался ДО подтверждения карточки,
+// любой анонимный посетитель мог выжечь лимит чужой карточки (120 запросов в минуту к
+// произвольному целому числу), а её посетитель получал 429 — то есть интерфейс врал человеку
+// о состоянии.
+//
+// Правило одно — `lib/card-limit.ts`: подтверждение и списание в одной функции. Проверяется
+// вызовом настоящей функции, а не чтением её текста: счётчик — тот же, что у настоящего
+// потолка (`lib/rate-limit.ts`), и общий потолок сайта помощник не трогает.
+{
+  const CARD = 987_654;
+  const MAX = 5;
+  const PREFIX = "гейт-карточка";
+  const present = async () => ({ id: CARD });
+  const absent = async () => null;
+
+  // Чужие запросы к несуществующей карточке — many, и ни один не должен тронуть её потолок.
+  for (let i = 0; i < MAX * 3; i++) {
+    const r = await chargeCardBudget(PREFIX, CARD, MAX, absent);
+    if (r.over) fail("потолок карточки: запрос к несуществующей карточке вернул «слишком часто»");
+  }
+  const first = await chargeCardBudget(PREFIX, CARD, MAX, present);
+  eq(first.over, false, "потолок карточки: запросы к несуществующей карточке не выжгли лимит карточки");
+  eq(first.card?.id, CARD, "потолок карточки: карточка вернулась");
+
+  // Существующая карточка — потолок тратит: на MAX+1-м обращении он выбран.
+  let last = null;
+  for (let i = 0; i < MAX; i++) last = await chargeCardBudget(PREFIX, CARD, MAX, present);
+  eq(last?.over, true, "потолок карточки: потолок карточки выбран на лишнем обращении");
+  eq(last?.card, null, "потолок карточки: при выбранном потолке карточка не возвращается");
+
+  // Ключ потолка карточки — канонический: «<правило>:<entryId>». Проверяется тем же
+  // счётчиком, что и настоящий потолок: значит правило (форма ключа) — одно, а не
+  // копия в потребителе.
+  const CARD2 = 555_777;
+  await chargeCardBudget(PREFIX, CARD2, MAX, present);
+  eq(limited(`${PREFIX}:${CARD2}`, 1), true, "потолок карточки: ключ — «<правило>:<entryId>», счётчик общий");
+  // Общая полка сайта помощник не трогает: её защита от нагрузки — другое правило.
+  eq(limited(`${PREFIX}:all`, 1), false, "потолок карточки: общая полка сайта не тронута");
 }
 
 // ── 7. Владелец не оценивает свою карточку ──────────────────────────────────────────────

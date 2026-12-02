@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createRequest, marketReady } from "@/lib/market";
+import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
 import { publishedEntry } from "@/lib/published-entry";
 import { idOf, honeypotFilled, textOf } from "@/lib/request-input";
@@ -34,14 +35,30 @@ export async function POST(request: Request) {
   if (entryId === null) return bad("Нужен entryId.");
   if (address.length < 3) return bad("Нужен адрес.");
   if (!/\d{6,}/.test(phone.replace(/\D/g, ""))) return bad("Нужен телефон для обратного звонка.");
-  if (limited(`order:${entryId}`, 20)) return bad("Слишком много вызовов подряд — позвоните по номеру.", 429);
+
+  // ⚠️ Общего (сайтового) потолка у этого эндпоинта не было — единственного POST без него.
+  // Каждый вызов пишет в `market.request` через общий с приёмом трасс пул (`max: 4`,
+  // `lib/track-db.ts`), то есть анонимный флуд здесь бьёт по приёму точек у человека, который
+  // уже едет, — ровно то, о чём сказано в потолке краудсигналов. Число взято из соседних
+  // полок того же назначения (`sig:all`, 600 в час): потолок должен быть выше любого живого
+  // потока и ниже, чтобы флуд не прошёл.
+  if (limited("order:all", 600, 60 * 60_000)) {
+    return bad("Слишком много вызовов подряд — позвоните по номеру.", 429);
+  }
   if (!(await marketReady())) return bad("Вызовы пока недоступны.", 503);
 
   // Опубликованность — теми же access-правилами, что и для всего мира. Своя копия этого
   // запроса здесь была третьей копией одного и того же чтения; модуль `lib/published-entry.ts`
   // существует ровно для того, чтобы копия была одна.
-  const entry = await publishedEntry(entryId);
-  if (!entry) return bad("Номер не найден.", 404);
+  //
+  // ⚠️ Потолок карточки — ПОСЛЕ подтверждения карточки (общее правило —
+  // `chargeCardBudget`, `lib/card-limit.ts`): идентификатор карточки приходит из тела, и
+  // 20 запросов подряд к произвольному целому числу выжигали лимит чужой карточки — а её
+  // посетитель получал 429 и не мог вызвать бизнес.
+  const charged = await chargeCardBudget("order", entryId, 20, () => publishedEntry(entryId));
+  if (charged.over) return bad("Слишком много вызовов подряд — позвоните по номеру.", 429);
+  if (!charged.card) return bad("Номер не найден.", 404);
+  const entry = charged.card;
   // Вызов имеет смысл только туда, где его увидят: у карточки должен быть владелец.
   if (!entry.owner) return bad("Этот бизнес пока не принимает вызовы из приложения — позвоните.", 409);
 
