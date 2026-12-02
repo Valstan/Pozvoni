@@ -23,6 +23,7 @@
     "check:assets": "node scripts/check-assets.mjs",
     "check:track": "node scripts/check-track.mjs",
     "check:sampling": "node scripts/check-sampling.mjs",
+    "check:client": "node scripts/check-client.mjs",
     "check:authz": "node scripts/check-authz.mjs",
     "check:brain": "node scripts/check-brain.mjs"
   },
