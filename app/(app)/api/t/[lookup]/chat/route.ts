@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { contactSend } from "@/lib/track-chat";
-import { parseLookup, parseVerifier } from "@/lib/track-share";
+import { parseLookup, parseVerifier, shareLimitKey } from "@/lib/track-share";
 import { sessionUserId } from "@/lib/session";
 import { limited } from "@/lib/rate-limit";
 import { chatTextProblem, MAX_TEXT } from "@/lib/track-limits";
@@ -18,7 +18,11 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
   const lookup = parseLookup(raw);
   if (!lookup) return NextResponse.json({ error: "not_found" }, { status: 404, headers });
   // Отдельное окно от просмотра: 20 сообщений в минуту на ссылку — больше человек не пишет.
-  if (limited(`chat:${raw}`, 20)) return NextResponse.json({ error: "too_many" }, { status: 429, headers });
+  //
+  // ⚠️ Ключ — по РАЗБИТЫМ байтам ссылки (`shareLimitKey`), а не по строке из адреса: у одной
+  // ссылки шестнадцать адресов (base64url неоднозначен), и на каждый был свой счётчик —
+  // потолок «20 сообщений в минуту на ссылку» держался в шестнадцать раз слабее обещанного.
+  if (limited(shareLimitKey("chat", lookup), 20)) return NextResponse.json({ error: "too_many" }, { status: 429, headers });
 
   let verifier: string | null = null;
   let text = "";

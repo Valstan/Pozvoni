@@ -20,7 +20,7 @@ import { ROOT_SITE, SITES, resolveScope } from "../lib/sites.ts";
 import { safeNext, nextUrl } from "../lib/safe-next.ts";
 import { decodeFlowCookie, flowCookieOptions, parseFlow } from "../lib/oidc-flow.ts";
 import { acceptablePhone } from "../lib/entry-edits.ts";
-import { parseLookup, parseVerifier } from "../lib/track-share.ts";
+import { parseLookup, parseVerifier, shareLimitKey } from "../lib/track-share.ts";
 import { addWorker, rate, removeWorker } from "../lib/ratings.ts";
 import {
   clearSessionCookies,
@@ -767,6 +767,23 @@ eq(idFromText("abc"), null, "id из строки запроса: не числ�
 eq(idFromText(""), null, "id из строки запроса: пусто — null");
 eq(idFromText(null), null, "id из строки запроса: параметра нет — null");
 
+// ⚠️ Разбор строки — ТОТ ЖЕ правило, что и разбор числа из тела. Прежде здесь стояло
+// `Number(raw)`, а `Number` понимает больше, чем целое: « 12 » — это 12, «0x10» — это 16,
+// «1e3» — это 1000, а « » (один пробел) — это НОЛЬ. То есть пустой параметр становился
+// идентификатором 0, а правило «целое, которое примет база» обходилось мимо: модуль
+// обещал разобрать строку тем же правилом, что и число из тела, а разбирал её совсем
+// другим.
+eq(idFromText(" "), null, "id из строки запроса: пробел — null (Number() читал его как 0)");
+eq(idFromText("  7  "), null, "id из строки запроса: число с пробелами — null");
+eq(idFromText("0x10"), null, "id из строки запроса: шестнадцатеричная запись — null");
+eq(idFromText("1e3"), null, "id из строки запроса: экспоненциальная запись — null");
+eq(idFromText("+7"), null, "id из строки запроса: со знаком — null");
+eq(idFromText("-7"), null, "id из строки запроса: отрицательное — null");
+eq(idFromText("7.0"), null, "id из строки запроса: дробное — null");
+eq(idFromText("007"), 7, "id из строки запроса: ведущие нули — обычное число");
+eq(idFromText("2147483647"), DB_INT_MAX, "id из строки запроса: десять цифр — верхняя граница int4");
+eq(idFromText("21474836470"), null, "id из строки запроса: одиннадцать цифр — null");
+
 // Псевдоним устройства: правило одно, и раньше оно было написано в пяти роутах.
 eq(installIdOf("x".repeat(16)), "x".repeat(16), "installId: ровно 16 символов принимается");
 eq(installIdOf("x".repeat(128)), "x".repeat(128), "installId: ровно 128 символов принимается");
@@ -854,6 +871,39 @@ eq(await publishedEntry(DB_INT_MAX + 1), null,
   eq(parseLookup("A".repeat(21)), null, "lookup: не 22 символа — null");
   eq(parseLookup("A".repeat(23)), null, "lookup: 23 символа — null");
   eq(parseLookup("!".repeat(22)), null, "lookup: не base64url — null");
+
+  // ⚠️ У ссылки — ОДНА запись, и потолок на неё — ОДНО окно.
+  //
+  // base64url неоднозначен: 22 символа кодируют 16 байт, то есть последние 4 бита
+  // последнего символа не используются, и разбор их молча игнорирует. Поэтому у одной
+  // ссылки ШЕСТНАДЦАТЬ записей, и все они разбирались в один и тот же буфер.
+  //
+  // Чем это обернулось: потолок на ссылку («30 просмотров в минуту на ссылку», «20 сообщений
+  // в минуту») считался по СТРОКЕ из адреса, а поездка опознавалась по РАЗБИТЫМ байтам.
+  // Шестнадцать записей одной ссылки давали шестнадцать отдельных счётчиков, и потолок,
+  // обещанный на ссылку, держался в шестнадцать раз слабее обещанного.
+  {
+    const bytes = Buffer.from("0123456789abcdef", "utf8");
+    const canonical = bytes.toString("base64url");
+    eq(canonical.length, 22, "lookup: каноничная запись — 22 символа");
+    const aliases = [];
+    for (const ch of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") {
+      const candidate = canonical.slice(0, 21) + ch;
+      const b = Buffer.from(candidate, "base64url");
+      if (b.length === 16 && b.equals(bytes)) aliases.push(candidate);
+    }
+    eq(aliases.length, 16, "lookup: у одной ссылки шестнадцать записей (base64url неоднозначен)");
+    eq(aliases.includes(canonical), true, "lookup: каноничная запись — среди шестнадцати");
+    eq(parseLookup(canonical)?.equals(bytes), true, "lookup: каноничная запись разбирается");
+    for (const alias of aliases.filter((a) => a !== canonical)) {
+      eq(parseLookup(alias), null, `lookup: неканоничная запись «${alias}» — null`);
+    }
+    // И главное: потолок — ОДИН на все записи, потому что ключ строится по байтам.
+    const keys = new Set(aliases.map((a) => shareLimitKey("view", Buffer.from(a, "base64url"))));
+    eq(keys.size, 1, "потолок на ссылку: шестнадцать записей — одно окно");
+    eq(shareLimitKey("view", bytes), `view:${canonical}`, "потолок на ссылку: ключ — по каноничной записи");
+    eq(shareLimitKey("chat", bytes) === shareLimitKey("view", bytes), false, "потолок на ссылку: правила разные — ключи разные");
+  }
 }
 
 // ── 18. Текст от человека — одна обрезка ───────────────────────────────────────────────
