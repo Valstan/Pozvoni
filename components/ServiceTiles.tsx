@@ -29,7 +29,10 @@ export default function ServiceTiles({
     if (exclude && s.site?.id === exclude) return false;
     // Пустые полки показываем — они вербуют. Кроме остаточной: звать людей нести номера
     // в «Разное» бессмысленно, у этой полки нет собственного смысла, только остаток.
-    if ((counts.get(s.key) ?? 0) === 0 && s.site === null) return false;
+    //
+    // ⚠️ Пусто — это РОВНО ноль. Отсутствующий счётчик («счётчик не прочитан») — это
+    // «не знаю», и такую полку прятать нельзя: скорее всего, в ней есть номера.
+    if (counts.get(s.key) === 0 && s.site === null) return false;
     return true;
   });
 
@@ -40,7 +43,10 @@ export default function ServiceTiles({
       {title && <h2 className="tiles-title">{title}</h2>}
       <ul className="tiles">
         {list.map((shelf) => {
-          const count = counts.get(shelf.key) ?? 0;
+          // ⚠️ `undefined` — счётчик не прочитан. Раньше здесь стояло `?? 0`, то есть
+          // «не знаю» превращалось в «ноль»: плашка обещала «Собираем — добавьте первый
+          // номер» и вела на форму предложения полку, в которой полсотни номеров.
+          const count = counts.get(shelf.key);
           const href = shelfHref(from, shelf, count);
           const className = count === 0 ? "tile tile-empty" : "tile";
           const inner = (
