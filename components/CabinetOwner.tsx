@@ -31,14 +31,45 @@ function CardForm({ entry, rating }: { entry: Entry; rating?: RatingStats }) {
     (entry.prices ?? []).map((p) => ({ label: p.label, value: p.value })),
   );
   const [state, setState] = useState<"idle" | "busy" | "saved" | "error">("idle");
+  /**
+   * Что сервер сказал о сохранении. Отдельное поле, а не вывод из `state`: сохранение может
+   * быть и «сохранилось, но часть цен отброшена» — это не отказ.
+   */
+  const [note, setNote] = useState<string | null>(null);
 
   async function save() {
     setState("busy");
-    const r = await fetch("/api/cabinet", {
-      method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
-      body: JSON.stringify({ action: "card", id: entry.id, description, address, hours, prices }),
-    });
-    setState(r.ok ? "saved" : "error");
+    setNote(null);
+    try {
+      const r = await fetch("/api/cabinet", {
+        method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
+        body: JSON.stringify({ action: "card", id: entry.id, description, address, hours, prices }),
+      });
+      const j = (await r.json().catch(() => ({}))) as {
+        error?: string; prices?: PriceRow[]; dropped?: number; incomplete?: number;
+      };
+      if (!r.ok) {
+        setNote(j.error ?? "Не сохранилось — попробуйте ещё раз.");
+        setState("error");
+        return;
+      }
+      // ⚠️ Список цен приводится к ответу сервера: сервер — источник правды о том, что
+      // сохранилось, а строка без заполненной части ценой не является и в базе её нет.
+      // Оставить её в форме значило бы показать владельцу цену, которой не существует.
+      if (Array.isArray(j.prices)) setPrices(j.prices);
+      if (j.incomplete) {
+        setNote("Часть цен не сохранилась: у цены нужны и название, и значение.");
+      } else if (j.dropped) {
+        setNote(`Часть цен не сохранилась: у карточки помещается не больше ${MAX_PRICES} цен.`);
+      }
+      setState("saved");
+    } catch {
+      // ⚠️ Сеть моргнула. Раньше исключение уходило из `save()` наружу, состояние навсегда
+      // оставалось «busy», кнопка «Сохраняю…» не отпускала — и владелец не мог сохранить
+      // карточку до перезагрузки страницы.
+      setNote("Нет связи — карточка не сохранена. Попробуйте ещё раз.");
+      setState("error");
+    }
   }
 
   return (
@@ -79,7 +110,8 @@ function CardForm({ entry, rating }: { entry: Entry; rating?: RatingStats }) {
         <button type="button" disabled={state === "busy"} onClick={() => void save()}>
           {state === "busy" ? "Сохраняю…" : state === "saved" ? "Сохранено" : "Сохранить"}
         </button>
-        {state === "error" && <p className="suggest-error">Не сохранилось — попробуйте ещё раз.</p>}
+        {state === "error" && <p className="suggest-error">{note ?? "Не сохранилось — попробуйте ещё раз."}</p>}
+        {state === "saved" && note && <p className="share-meta">{note}</p>}
       </div>
       <CabinetWorkers entryId={entry.id} workers={rating?.workers ?? []} avg={rating?.avg ?? 0} count={rating?.count ?? 0} />
     </div>

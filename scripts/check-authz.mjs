@@ -13,7 +13,7 @@ import { esaLinkAllowed } from "../lib/esa-link-rule.ts";
 import { Users } from "../collections/Users.ts";
 import { Entries } from "../collections/Entries.ts";
 import { limited, rateLimitSize } from "../lib/rate-limit.ts";
-import { isOwnCard } from "../lib/rating-self-vote.ts";
+import { isOwnCard, ownerIdOf } from "../lib/entry-owner.ts";
 import { judgeOrigin } from "../lib/request-origin.ts";
 import { ROOT_SITE, SITES, resolveScope } from "../lib/sites.ts";
 import { safeNext, nextUrl } from "../lib/safe-next.ts";
@@ -236,7 +236,7 @@ eq(own.has("/api/[...slug]"), true, "сборка: catch-all Payload на мес
 
 // ── 7. Владелец не оценивает свою карточку ──────────────────────────────────────────────
 // Правило одно на две формы значения `owner` (число при depth: 0 и объект отношения при
-// большей глубине) и на четыре формы id сессии. Что НЕ закрыто — см. lib/rating-self-vote.ts:
+// большей глубине) и на четыре формы id сессии. Что НЕ закрыто — см. lib/entry-owner.ts:
 // вышедший из аккаунта владелец остаётся анонимным, и это решение владельца про анонимные
 // голоса, а не изъян гейта.
 
@@ -268,6 +268,22 @@ eq(own.has("/api/[...slug]"), true, "сборка: catch-all Payload на мес
     "звёзды: id за пределом int4 — не идентификатор (Number.isInteger тут истина)");
   eq(isOwnCard(String(DB_INT_MAX + 1), String(DB_INT_MAX + 1)), false,
     "звёзды: id за пределом int4 строкой — тоже не идентификатор");
+
+  // Тот же разбор значения — отдельной функцией: «кто владелец» нужен и сам по себе
+  // (витрина решает, рисувать ли виджет звёзд), и без сверки с сессией.
+  //
+  // ⚠️ Правило «владелец — это число или объект» было написано в трёх местах и в трёх
+  // видах: в `lib/market.ts` (`Number(cur.owner) !== userId`), здесь и в
+  // `components/DirectoryList.tsx`. Теперь оно одно — в `lib/entry-owner.ts`, а гейт
+  // `check:brain` следит, чтобы копия не появилась снова.
+  eq(ownerIdOf(7), 7, "владелец карточки: число — само себе идентификатор");
+  eq(ownerIdOf({ id: 7 }), 7, "владелец карточки: объект отношения — берём его id");
+  eq(ownerIdOf("7"), 7, "владелец карточки: числовая строка — тот же идентификатор");
+  eq(ownerIdOf(null), null, "владелец карточки: владельца нет — это не идентификатор");
+  eq(ownerIdOf(undefined), null, "владелец карточки: поля нет — это не идентификатор");
+  eq(ownerIdOf("abc"), null, "владелец карточки: нечисловая строка — не идентификатор");
+  eq(ownerIdOf(7.5), null, "владелец карточки: дробный id — не идентификатор");
+  eq(ownerIdOf(DB_INT_MAX + 1), null, "владелец карточки: id за пределом int4 — не идентификатор");
 }
 
 // ── 8. Чужая страница не пишет от имени вошедшего ───────────────────────────────────────
@@ -475,7 +491,7 @@ eq(acceptablePhone(""), false, "номер в очередь правок: пу�
     },
   };
 
-  eq(await updateOwnCard(payload, 42, 7, { description: "  своё описание  " }), true,
+  eq((await updateOwnCard(payload, 42, 7, { description: "  своё описание  " })).ok, true,
     "правка карточки: владелец своей карточки — можно");
   eq(updates.length, 1, "правка карточки: запись одна");
   eq(updates[0].collection, "entries", "правка карточки: пишем в entries");
@@ -485,11 +501,11 @@ eq(acceptablePhone(""), false, "номер в очередь правок: пу�
   eq("name" in updates[0].data, false, "правка карточки: название не трогаем");
   eq("owner" in updates[0].data, false, "правка карточки: владельца не трогаем");
 
-  eq(await updateOwnCard(payload, 42, 8, { description: "подмена" }), false,
+  eq((await updateOwnCard(payload, 42, 8, { description: "подмена" })).ok, false,
     "правка карточки: чужая карточка — отказ");
   eq(updates.length, 1, "правка карточки: чужую карточку не пишем (записи не добавилось)");
 
-  eq(await updateOwnCard(payload, 42, 99, { description: "нет такой" }), false,
+  eq((await updateOwnCard(payload, 42, 99, { description: "нет такой" })).ok, false,
     "правка карточки: несуществующей карточки — отказ");
   eq(updates.length, 1, "правка карточки: несуществующую тоже не пишем");
 }
@@ -543,6 +559,52 @@ eq(acceptablePhone(""), false, "номер в очередь правок: пу�
   await updateOwnCard(payload, 42, 7, { prices: [] });
   eq(updates[updates.length - 1].data.prices.length, 0,
     "граница формы: пустой список цен затирает цены, а не молчит");
+}
+
+// ── 12b. Правда о сохранении цен: неполная цена не сохраняется — и об этом сказано ──────
+//
+// ⚠️ Что было. Правило «какая строка считается ценой» отбрасывало строку без заполненной
+// части (у карточки оба поля обязательны — такую цену сохранить нельзя), а ответ модуля и
+// роута был «да/нет»: владелец видел «Сохранено» при пропавших ценах, и после перезагрузки
+// страницы цен не было.
+//
+// Это проверка ПОВЕДЕНИЯ, а не константы: неполная цена не пишется в базу, а сервер
+// возвращает, сколько строк отбросил и почему (не заполнено / не поместилось в потолок).
+
+{
+  const updates = [];
+  const payload = {
+    findByID: async () => ({ id: 7, owner: 42, phones: [] }),
+    update: async (args) => {
+      updates.push(args);
+      return { docs: [] };
+    },
+  };
+
+  const r = await updateOwnCard(payload, 42, 7, {
+    prices: [
+      { label: "по городу", value: "от 100 ₽" },
+      { label: "подъезд", value: "" },
+      { label: "", value: "от 50 ₽" },
+      { label: "   ", value: "от 50 ₽" },
+    ],
+  });
+  eq(r.ok, true, "цены: сохранение своей карточки — можно");
+  eq(updates[updates.length - 1].data.prices.length, 1, "цены: неполные строки в базу не попали");
+  eq(updates[updates.length - 1].data.prices[0].label, "по городу", "цены: полная цена на месте");
+  eq(r.incomplete, 3, "цены: сервер сказал, сколько строк отброшено за неполноту");
+  eq(r.dropped, 3, "цены: отброшенные посчитаны все");
+  eq(r.prices.length, 1, "цены: в ответе — что сохранилось");
+
+  // Потолок цен — по-прежнему потолок, и строки сверх него тоже считаются отброшенными.
+  const many = Array.from({ length: MAX_PRICES + 3 }, (_, i) => ({
+    label: `Цена ${i}`,
+    value: "от 100 ₽",
+  }));
+  const over = await updateOwnCard(payload, 42, 7, { prices: many });
+  eq(updates[updates.length - 1].data.prices.length, MAX_PRICES, "цены: потолок соблюдён");
+  eq(over.incomplete, 0, "цены: потолок — это не неполнота");
+  eq(over.dropped, 3, "цены: строки сверх потолка посчитаны отброшенными");
 }
 
 // ── 13. Правила доступа коллекции `entries` — самой большой поверхности записи ─────────

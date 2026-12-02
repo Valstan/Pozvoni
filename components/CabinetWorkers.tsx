@@ -16,14 +16,22 @@ export default function CabinetWorkers({ entryId, workers, avg, count }: {
   const [note, setNote] = useState<string | null>(null);
 
   async function act(body: Record<string, unknown>) {
-    const r = await fetch("/api/cabinet", {
-      method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
-      body: JSON.stringify({ ...body, id: entryId }),
-    });
-    const j = (await r.json().catch(() => ({}))) as { error?: string; worker?: WorkerStats };
-    if (!r.ok) { setNote(j.error ?? "не получилось"); return null; }
-    setNote(null);
-    return j;
+    // ⚠️ Сеть моргнула — раньше `fetch` бросал, исключение уходило из обработчика нажатия
+    // (а вызывался он через `void`, то есть в никуда), и человек видел ровно ничего: работник
+    // не добавлен, а интерфейс молчал. Отказ — это ответ, а не тишина.
+    try {
+      const r = await fetch("/api/cabinet", {
+        method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
+        body: JSON.stringify({ ...body, id: entryId }),
+      });
+      const j = (await r.json().catch(() => ({}))) as { error?: string; worker?: WorkerStats };
+      if (!r.ok) { setNote(j.error ?? "не получилось"); return null; }
+      setNote(null);
+      return j;
+    } catch {
+      setNote("нет связи — попробуйте ещё раз");
+      return null;
+    }
   }
 
   async function add() {

@@ -11,6 +11,7 @@ import type { Payload } from "payload";
 import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
 import { textOf, isDbInt } from "./request-input.ts";
+import { isOwnCard } from "./entry-owner.ts";
 import {
   MAX_ADDRESS,
   MAX_DESCRIPTION,
@@ -289,10 +290,82 @@ export type CardPatch = {
   prices?: { label: string; value: string }[];
 };
 
-/** Правка карточки владельцем: только эти поля, только своя запись. Статус не трогается. */
-export async function updateOwnCard(payload: Payload, userId: number, entryId: number, patch: CardPatch): Promise<boolean> {
+/**
+ * Итог правки карточки: что сохранилось и что сервер отбросил.
+ *
+ * ⚠️ Зачем итог, а не «да/нет». Правило «какая строка считается ценой» одно на продукт,
+ * и оно отбрасывает строку, у которой не заполнена часть (у коллекции `entries` оба поля
+ * обязательны, то есть такую цену сохранить НЕЛЬЗЯ). Прежде модуль возвращал только
+ * «да/нет», а роут — только `{ ok: true }`, и клиент показывал «Сохранено».
+ *
+ * Чем это обернулось. Владелец нажимает «+ добавить цену», вписывает только «подъезд» (или
+ * только «от 100 ₽»), жмёт «Сохранить» — и видит «Сохранено». Цены на карточке нет, и при
+ * перезагрузке страницы её тоже нет: строка была отброшена молча. Ровно тот симптом,
+ * который линза уже называла для потолка цен («владелец видел „Сохранено“ при пропавших
+ * ценах»), но в другой двери — и закрыт он был для потолка, а не для неполной строки.
+ *
+ * Теперь сервер говорит, что сохранил и сколько строк отбросил, а клиент приводит свой
+ * список к ответу сервера. Функциональность не убыла: неполная цена и раньше не
+ * публиковалась — теперь об этом известно.
+ */
+export type CardSave =
+  | {
+      ok: true;
+      /** Сохранённые цены; `null` — цены этим запросом не менялись. */
+      prices: { label: string; value: string }[] | null;
+      /** Сколько строк цен не сохранилось: без заполненной части или сверх потолка. */
+      dropped: number;
+      /** Из них — сколько без заполненной части (нет названия или нет значения). */
+      incomplete: number;
+    }
+  | { ok: false };
+
+/**
+ * Правило «какая строка считается ценой» — общий примитив кабинета.
+ *
+ * ⚠️ Одно место, а не по строке в потребителе. Три шага, и порядок значим:
+ *
+ *   1. обрезка по границам (`MAX_PRICE_LABEL`, `MAX_PRICE_VALUE`) — те же числа, что стоят в
+ *      форме кабинета, и правило одно на пару «сервер ↔ клиент»;
+ *   2. строка без заполненной части — не цена (у коллекции оба поля обязательны);
+ *   3. потолок `MAX_PRICES` — как и раньше, ПОСЛЕ отбрасывания неполных: иначе потолок
+ *      съедал бы место пустым строкам.
+ *
+ * Считаются и отброшенные: `incomplete` — без части, `dropped` — все отброшенные (включая
+ * те, что не поместились в потолок). Разные числа нужны, чтобы клиент сказал ЧЕГО не
+ * хватило, а не «часть цен не сохранилась».
+ */
+function normalizePrices(rows: { label: string; value: string }[]): {
+  prices: { label: string; value: string }[];
+  incomplete: number;
+  dropped: number;
+} {
+  const cut = rows.map((p) => ({
+    label: textOf(p.label, MAX_PRICE_LABEL),
+    value: textOf(p.value, MAX_PRICE_VALUE),
+  }));
+  const complete = cut.filter((p) => p.label && p.value);
+  const prices = complete.slice(0, MAX_PRICES);
+  const incomplete = cut.length - complete.length;
+  return { prices, incomplete, dropped: incomplete + (complete.length - prices.length) };
+}
+
+/**
+ * Правка карточки владельцем: только эти поля, только своя запись. Статус не трогается.
+ *
+ * ⚠️ «Только своя запись» — правило общее (`isOwnCard`, `lib/entry-owner.ts`), а не своя
+ * копия сравнения: прежде здесь стояло `Number(cur.owner) !== userId`, то есть форма
+ * значения (число или объект отношения) решалась здесь заново, а правка правила в
+ * потребителе ничего не сказала бы этому месту.
+ */
+export async function updateOwnCard(
+  payload: Payload,
+  userId: number,
+  entryId: number,
+  patch: CardPatch,
+): Promise<CardSave> {
   const cur = await payload.findByID({ collection: "entries", id: entryId, depth: 0, overrideAccess: true }).catch(() => null);
-  if (!cur || Number(cur.owner) !== userId) return false;
+  if (!cur || !isOwnCard(cur.owner, userId)) return { ok: false };
   // Правило обрезки текста — общее (`lib/request-input.ts`, `textOf`). Здесь оно нужно с
   // одним отличием: поле, которого нет, — это `undefined`, а не пустая строка, иначе
   // правка карточки затерла бы незатронутое поле пустым значением.
@@ -300,13 +373,8 @@ export async function updateOwnCard(payload: Payload, userId: number, entryId: n
   // ⚠️ Границы полей и потолок цен — общими правилами (`lib/form-limits.ts`), а не числами
   // здесь: те же числа стоят в форме кабинета, и правило обязано быть одно. Правка одной
   // половины разъезжалась с другой молча — сервер обрезал, а форма показывала другое.
-  const prices = patch.prices
-    ?.map((p) => ({
-      label: clean(p.label, MAX_PRICE_LABEL) ?? "",
-      value: clean(p.value, MAX_PRICE_VALUE) ?? "",
-    }))
-    .filter((p) => p.label && p.value)
-    .slice(0, MAX_PRICES);
+  const priced = patch.prices ? normalizePrices(patch.prices) : null;
+  const prices = priced?.prices;
   await payload.update({
     collection: "entries",
     id: entryId,
@@ -318,7 +386,12 @@ export async function updateOwnCard(payload: Payload, userId: number, entryId: n
     },
     overrideAccess: true,
   });
-  return true;
+  return {
+    ok: true,
+    prices: prices ?? null,
+    dropped: priced?.dropped ?? 0,
+    incomplete: priced?.incomplete ?? 0,
+  };
 }
 
 // --- вызовы -------------------------------------------------------------------------

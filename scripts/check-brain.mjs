@@ -521,20 +521,43 @@ const PRIMITIVES = [
     // «Целое» и «целое, которое примет база» — разные вещи: колонки идентификаторов
     // у нас `integer` (int4), а `Number.isInteger(2147483648)` — истина. Правило одно на
     // продукт, и свой экземпляр стоял в `lib/ratings.ts` (уже закрыт) и в
-    // `lib/rating-self-vote.ts` (закрыт этой сессией).
+    // `lib/entry-owner.ts` (бывший `lib/rating-self-vote.ts`, закрыт этой сессией).
     what: "идентификатор, который примет база",
     owner: "lib/request-input.ts",
     def: defOf("isDbInt"),
     users: [
       ["lib/ratings.ts", /from "\.\/request-input\.ts"/],
-      ["lib/rating-self-vote.ts", /from "\.\/request-input\.ts"/],
+      ["lib/entry-owner.ts", /from "\.\/request-input\.ts"/],
       ["lib/published-entry.ts", /from "\.\/request-input\.ts"/],
       ["lib/track-trips.ts", /from "\.\/request-input\.ts"/],
     ],
     // Своя проверка «целое» в модуле, который решает, чья это карточка: «свой экземпляр
     // правила» — это ровно тот класс, который линза называет «правка в одном месте
     // ничего не скажет остальным».
-    copies: [["lib/rating-self-vote.ts", /Number\.isInteger/]],
+    copies: [["lib/entry-owner.ts", /Number\.isInteger/]],
+  },
+  {
+    // Владелец карточки: «кто владелец» и «моя ли это карточка» — один и тот же вопрос,
+    // и он был написан в ТРЁХ местах и в трёх видах: `Number(cur.owner) !== userId` в
+    // `lib/market.ts`, `isOwnCard` в бывшем `lib/rating-self-vote.ts` и
+    // `typeof entry.owner === "object" ? … : entry.owner` в `components/DirectoryList.tsx`.
+    //
+    // Поведение у них одно, а правка одной копии ничего не сказала бы остальным — ровно тот
+    // класс, который линза называет «правка в одном месте ломает другой, а по diff'у это не
+    // видно». Теперь правило одно, в `lib/entry-owner.ts`.
+    what: "владелец карточки",
+    owner: "lib/entry-owner.ts",
+    def: defOf("isOwnCard"),
+    users: [
+      ["lib/market.ts", /from "\.\/entry-owner\.ts"/],
+      ["app/(app)/api/rate/route.ts", /from "@\/lib\/entry-owner"/],
+      ["scripts/check-authz.mjs", /from "\.\.\/lib\/entry-owner\.ts"/],
+    ],
+    // Свои копии разбора значения владельца — дефект: они тихо разъезжаются с правилом.
+    copies: [
+      ["lib/market.ts", /Number\(\s*cur\.owner\s*\)/],
+      ["components/DirectoryList.tsx", /typeof\s+entry\.owner\s*===\s*"object"/],
+    ],
   },
   {
     // Идентификатор из тела запроса: правило было написано в девяти роутах, и все девять

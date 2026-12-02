@@ -2,14 +2,14 @@ import { NextResponse } from "next/server";
 import { rate, ratingsReady } from "@/lib/ratings";
 import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
-import { isOwnCard } from "@/lib/rating-self-vote";
+import { isOwnCard } from "@/lib/entry-owner";
 import { sessionUserId } from "@/lib/session";
 import { idOf, installIdOf } from "@/lib/request-input";
 
 // Звёзды бизнесу или его работнику (спринт 9). Тело: { entryId, workerId?, stars, installId }.
 // Анонимно — решение владельца 2026-09-10; один голос на устройство в день — первичный ключ.
 // Только карточкам с владельцем: у кого нет кабинета, у того нет и рейтинга. И владелец не
-// оценивает себя (см. `lib/rating-self-vote.ts`).
+// оценивает себя (см. `lib/entry-owner.ts`).
 
 export const dynamic = "force-dynamic";
 const bad = (m: string, status = 400) => NextResponse.json({ error: m }, { status });
