@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { parseLookup, parseVerifier, resolveShare } from "@/lib/track-share";
+import { parseLookup, parseVerifier, resolveShare, shareLimitKey } from "@/lib/track-share";
 import { sessionUserId } from "@/lib/session";
 import { limited } from "@/lib/rate-limit";
 
@@ -25,7 +25,12 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
   const { lookup: raw } = await ctx.params;
   const lookup = parseLookup(raw);
   if (!lookup) return NextResponse.json({ error: "not_found" }, { status: 404, headers });
-  if (limited(`view:${raw}`, MAX_PER_WINDOW)) {
+  // ⚠️ Ключ потолка — по РАЗБИТЫМ байтам ссылки (`shareLimitKey`), а не по строке из адреса.
+  // Пока здесь стояло `view:${raw}`, у одной ссылки было шестнадцать адресов (base64url
+  // неоднозначен: 22 символа кодируют 16 байт, и последние 4 бита последнего символа не
+  // используются) — и шестнадцать отдельных счётчиков. Потолок «30 просмотров в минуту на
+  // ссылку» держался в шестнадцать раз слабее обещанного.
+  if (limited(shareLimitKey("view", lookup), MAX_PER_WINDOW)) {
     return NextResponse.json({ error: "too_many" }, { status: 429, headers });
   }
 

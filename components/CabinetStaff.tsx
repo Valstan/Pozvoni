@@ -24,7 +24,20 @@ const EDIT_SAID: Record<string, string> = {
 export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits: EntryEdit[] }) {
   const [done, setDone] = useState<Record<number, "approved" | "rejected">>({});
   const [editDone, setEditDone] = useState<Record<number, string>>({});
-  const [note, setNote] = useState<string | null>(null);
+  /**
+   * Отказ — СВОЙ у каждой очереди.
+   *
+   * ⚠️ Здесь ДВЕ очереди (новые номера к организациям и заявки на владение), а отказ был
+   * ОДНИМ на обе. Он и рисовался внизу второй очереди — то есть отказ от действия в первой
+   * («У карточки уже 10 номеров — поправьте её в админке») человек видел под заголовком
+   * «Заявки на владение», под чужим списком. Нажавший рядом с кнопкой не видел причины
+   * своего отказа нигде, и персонал гадал, что кнопка не сработала.
+   *
+   * Ровно то, что `components/EntryActions.tsx` уже развёл на два поля: ошибку одной формы
+   * нельзя затирать ошибкой другой.
+   */
+  const [editNote, setEditNote] = useState<string | null>(null);
+  const [claimNote, setClaimNote] = useState<string | null>(null);
 
   /**
    * Один запрос к кабинету — сеть, разбор тела и причина отказа в одном месте.
@@ -44,22 +57,27 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
   async function post(body: Record<string, unknown>) {
     const r = await postJson("/api/cabinet", body, { notOk: "не получилось — обновите страницу" });
     const j = r.body as { result?: string; error?: string };
-    if (!r.ok) {
-      setNote(r.error);
-      return { ok: false as const, j };
-    }
-    setNote(null);
-    return { ok: true as const, j };
+    if (!r.ok) return { ok: false as const, error: r.error, j };
+    return { ok: true as const, error: null, j };
   }
 
   async function act(id: number, action: "approve" | "reject") {
     const r = await post({ action, id });
-    if (r.ok) setDone((d) => ({ ...d, [id]: action === "approve" ? "approved" : "rejected" }));
+    if (!r.ok) {
+      setClaimNote(r.error);
+      return;
+    }
+    setClaimNote(null);
+    setDone((d) => ({ ...d, [id]: action === "approve" ? "approved" : "rejected" }));
   }
 
   async function actEdit(id: number, action: "edit_approve" | "edit_reject") {
     const r = await post({ action, id });
-    if (!r.ok) return;
+    if (!r.ok) {
+      setEditNote(r.error);
+      return;
+    }
+    setEditNote(null);
     const key = action === "edit_reject" ? "rejected" : (r.j.result ?? "added");
     setEditDone((d) => ({ ...d, [id]: EDIT_SAID[key] ?? EDIT_SAID.added }));
   }
@@ -113,6 +131,9 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
             </li>
           ))}
         </ul>
+        {/* Отказ — под своей очередью: нажавший «Позвонил, добавляю» должен видеть причину
+            отказа здесь, а не под заголовком другой очереди. */}
+        {editNote && <p className="rec-error">{editNote}</p>}
       </section>
 
       <section className="cab">
@@ -137,7 +158,7 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
             </li>
           ))}
         </ul>
-        {note && <p className="rec-error">{note}</p>}
+        {claimNote && <p className="rec-error">{claimNote}</p>}
       </section>
     </>
   );
