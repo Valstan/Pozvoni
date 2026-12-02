@@ -53,7 +53,7 @@ const DP_EPS_E7 = 1350;
 export const TRIP_LOCK_CLASS = 0x7a1c;
 
 /** Понедельник недели, в которую попадает дата, в UTC. */
-export function partitionStart(d: Date): Date {
+function partitionStart(d: Date): Date {
   const u = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
   const shift = (u.getUTCDay() + 6) % 7; // 0 = понедельник
   u.setUTCDate(u.getUTCDate() - shift);
@@ -217,7 +217,7 @@ export async function closeAbandoned(pool: Pool, now: Date): Promise<{ abandoned
 }
 
 /** Douglas–Peucker по координатам в E7. Возвращает индексы оставленных вершин. */
-export function douglasPeucker(pts: TrackPoint[], epsE7: number): number[] {
+function douglasPeucker(pts: TrackPoint[], epsE7: number): number[] {
   if (pts.length <= 2) return pts.map((_, i) => i);
   const keep = new Uint8Array(pts.length);
   keep[0] = 1;
@@ -251,7 +251,7 @@ export function douglasPeucker(pts: TrackPoint[], epsE7: number): number[] {
 }
 
 /** Упаковка свёрнутой трассы: старт абсолютом, дальше зигзаг-варинт по дельтам. */
-export function packTrack(pts: TrackPoint[]): Buffer {
+function packTrack(pts: TrackPoint[]): Buffer {
   const out: number[] = [];
   const head = Buffer.alloc(12);
   head.writeInt32LE(pts[0].latE7, 0);
@@ -488,10 +488,27 @@ export async function pruneFolded(pool: Pool, now: Date): Promise<number> {
   const c = await pool.connect();
   try {
     const cutoff = new Date(now.getTime() - FOLDED_RETENTION_DAYS * 86400000);
+    // ⚠️ Холодный слой узнаётся по `rolled_at` — той же отметке, которую ставит свёртка, —
+    // а НЕ по наличию свёрнутой трассы.
+    //
+    // Прежде стояло `folded_track IS NOT NULL`, то есть «у поездки есть свёрнутая трасса».
+    // Поездка, которой нечего сворачивать, сворачивается ПУСТОЙ: отметка `rolled_at`
+    // поставлена, `folded_vertices = 0`, а `folded_track` — NULL. Такая поездка для
+    // `pruneFolded` была невидимой, и её ключ поездки (`trip_key_wrapped`) оставался в базе
+    // НАВСЕГДА: обещание «холодный слой живёт 6 месяцев» для неё не исполнялось никогда.
+    //
+    // Достижимо это не только на «пустой» поездке (человек закрыл запись, не отправив ни
+    // одной точки): так же сворачивается поездка, у которой ВСЕ точки оказались повреждены, —
+    // а такая поездка тем более не должна держать ключ вечно.
+    //
+    // Второе условие — «ещё что-то стирать» — оставляет прогон идемпотентным: стёртый ключ
+    // и пустая трасса больше не попадают под обновление, а значит повторный прогон не пишет
+    // вторую строку в журнал уничтожения.
     const r = await c.query(
       `UPDATE track.trip SET folded_track = NULL, ends_enc = NULL, dest_enc = NULL,
                              trip_key_wrapped = '\\x'::bytea
-        WHERE ended_at < $1 AND folded_track IS NOT NULL
+        WHERE ended_at < $1 AND rolled_at IS NOT NULL
+          AND (folded_track IS NOT NULL OR octet_length(trip_key_wrapped) > 0)
         RETURNING id`,
       [cutoff],
     );

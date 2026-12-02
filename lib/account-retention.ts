@@ -197,8 +197,12 @@ async function detachUserReferences(c: PoolClient, userId: number): Promise<void
  * из админки и слияние оболочки при привязке ЕСА идут мимо этой процедуры. Подметание
  * идемпотентно и дёшево, поэтому чинит оба случая, не требуя, чтобы каждый путь удаления
  * помнил про уборку.
+ *
+ * ⚠️ Экспортом не значится: читатель у него один — регламент в этом же модуле. Экспорт без
+ * читателя — мёртвый код, который читается как часть контракта (тот же довод, что у
+ * `detachUserReferences` ниже).
  */
-export async function sweepOrphanUserRefs(pool: Pool = trackPool()): Promise<number> {
+async function sweepOrphanUserRefs(pool: Pool = trackPool()): Promise<number> {
   const absent = (col: string) => `NOT EXISTS (SELECT 1 FROM "users" u WHERE u."id" = ${col})`;
   const c = await pool.connect();
   try {

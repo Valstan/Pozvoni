@@ -26,7 +26,7 @@ import { chatTextProblem } from "./track-limits.ts";
 // приёмки, которое тоже живёт рядом. Теперь и число, и правило берутся из одного модуля, а
 // экспорт без единого читателя — мёртвый код, который читается как часть контракта (тот же
 // довод, что у `detachUserReferences` в `lib/account-retention.ts`).
-export const MAX_PER_TRIP = 300;
+const MAX_PER_TRIP = 300;
 
 export type Author = "passenger" | "contact";
 const AUTHOR_CODE: Record<Author, number> = { passenger: 1, contact: 2 };

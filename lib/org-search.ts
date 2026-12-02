@@ -26,7 +26,7 @@ export type OrgRow = {
 };
 export type OrgHit = OrgRow & { score: number };
 
-export const ORG_HITS_MAX = 8;
+const ORG_HITS_MAX = 8;
 const THRESHOLD = 0.45;
 const CATEGORY_BONUS = 0.15;
 
@@ -40,7 +40,7 @@ const CYR = "йцукенгшщзхъфывапролджэячсмитьбю";
  * нормализации: та заменяет `[ ; ' , .` пробелами — ровно те клавиши, ради которых таблица
  * и заведена («ьфпфяшт» набирают как «vfufpby», а «ж» — это `;`).
  */
-export function fromLatinLayout(raw: string): string {
+function fromLatinLayout(raw: string): string {
   let out = "";
   for (const ch of raw.toLowerCase()) {
     const i = LAT.indexOf(ch);
@@ -50,7 +50,7 @@ export function fromLatinLayout(raw: string): string {
 }
 
 /** Широкая нормализация — только для ранжирования подсказок, где выбирает глаз человека. */
-export function normalizeOrg(s: string): string {
+function normalizeOrg(s: string): string {
   return s
     .toLowerCase()
     .replace(/ё/g, "е")

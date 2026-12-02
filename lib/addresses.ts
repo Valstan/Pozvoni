@@ -35,7 +35,7 @@ export type Hit = {
 // Теперь ошибка кэшируется ровно на одну попытку: следующий вызов читает файл заново.
 let cached: Promise<AddressIndex> | null = null;
 
-export function loadIndex(): Promise<AddressIndex> {
+function loadIndex(): Promise<AddressIndex> {
   if (!cached) {
     const file = path.join(process.cwd(), "data", "addresses.json");
     cached = readFile(file, "utf8")

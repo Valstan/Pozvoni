@@ -38,7 +38,7 @@ export function shelfByKey(scope: string | string[] | null | undefined): Shelf |
 }
 
 /** Ключ остаточной полки в адресе `?scope=`. */
-export const REST_SHELF = "other";
+const REST_SHELF = "other";
 
 export interface Shelf {
   /** Значение `?scope=`: id категорийного сайта либо имя категории для остатка. */

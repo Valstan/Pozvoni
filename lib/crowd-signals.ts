@@ -14,7 +14,7 @@ import { utcDay } from "./day.ts"; // общий примитив календа
 import { plural } from "./plural.ts"; // общее правило множественного числа, единственный экземпляр
 
 /** Окно агрегата — «за месяц» на карточке. */
-export const WINDOW_DAYS = 30;
+const WINDOW_DAYS = 30;
 /** Срок жизни строки сигнала. */
 export const RETENTION_DAYS = 90;
 

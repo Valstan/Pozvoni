@@ -23,7 +23,7 @@ import type { Pool } from "pg";
 import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
 import { deviceRef } from "./crowd-signals.ts";
-import { ORG_KEY, phoneKey } from "./phone-key.ts";
+import { ORG_KEY, phoneKey, isRealPhone } from "./phone-key.ts";
 
 /** Голос живёт год от последнего изменения — как и звёзды. */
 export const KARMA_RETENTION_DAYS = 365;
@@ -90,7 +90,11 @@ export async function vote(
   const key = rawPhone ? phoneKey(rawPhone) : ORG_KEY;
   // Номер, из которого нормализация ничего не извлекла («по договору»), не должен
   // молча слиться с часовым организации и утащить её карму.
-  if (rawPhone && key === ORG_KEY) return "bad_target";
+  //
+  // ⚠️ Признак «поле без цифр — не номер» — общий (`isRealPhone`, `lib/phone-key.ts`), а не
+  // сравнение ключа с `ORG_KEY`: копия правила стояла здесь третьей по счёту, и гейт её не
+  // видел. Правка признака в `lib/phone-key.ts` ничего не сказала бы этому месту.
+  if (rawPhone && !isRealPhone(rawPhone)) return "bad_target";
 
   const ref = deviceRef(installId);
   const c = await pool.connect();

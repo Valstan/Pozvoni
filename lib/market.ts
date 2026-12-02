@@ -378,7 +378,7 @@ export const unseenForUser = cache(async (userId: number): Promise<number> => {
   }
 });
 
-export async function unseenRequests(payload: Payload, userId: number): Promise<number> {
+async function unseenRequests(payload: Payload, userId: number): Promise<number> {
   const mine = await ownedEntries(payload, userId);
   if (mine.length === 0) return 0;
   const { rows: [r] } = await trackPool().query<{ n: number }>(

@@ -22,7 +22,7 @@
 // компонента, и из клиентского; `lib/karma.ts` так не может — он тянет и то и другое.
 
 /** Потолок длины ключа. Совпадает с CHECK в DDL. */
-export const PHONE_KEY_MAX = 32;
+const PHONE_KEY_MAX = 32;
 
 /** Часовой «вся организация целиком». NULL в первичном ключе Postgres невозможен. */
 export const ORG_KEY = "";

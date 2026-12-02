@@ -25,7 +25,7 @@ import { ROOT_SITE } from "./sites.ts";
 // `form-action`), а тот TypeScript не импортирует. Здесь — привычная точка входа для кода.
 export { DEFAULT_ISSUER };
 
-export const CALLBACK_PATH = "/api/auth/oidc/callback";
+const CALLBACK_PATH = "/api/auth/oidc/callback";
 
 /**
  * Публичный адрес корневого домена — для редиректов.
@@ -84,7 +84,7 @@ const DISCOVERY_TTL_MS = 60 * 60 * 1000;
  * Discovery-документ ЕСА. Адреса эндпоинтов берутся отсюда, а не из письма: письмо
  * называло ключи `/oidc/jwks`, живой документ — `/.well-known/jwks.json`. Документ — истина.
  */
-export async function discover(cfg: OidcConfig): Promise<Discovery> {
+async function discover(cfg: OidcConfig): Promise<Discovery> {
   if (discoveryCache && Date.now() - discoveryCache.at < DISCOVERY_TTL_MS) {
     return discoveryCache.doc;
   }

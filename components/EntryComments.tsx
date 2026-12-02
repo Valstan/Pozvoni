@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { installId } from "@/lib/install-id";
-import { phoneKey } from "@/lib/phone-key";
+import { isRealPhone, ORG_KEY, phoneKey } from "@/lib/phone-key";
 import {
   checkText,
   cleanText,
@@ -72,8 +72,12 @@ export default function EntryComments({
 
   // Только настоящие номера и без повторов: «по договору» — не номер (lib/phone-key.ts), а
   // один номер, записанный в карточке дважды, дал бы два одинаковых пункта выбора.
+  //
+  // Признак «поле без цифр — не номер» берётся общим правилом (`isRealPhone`), а не своим
+  // сравнением `phoneKey(...)` с пустой строкой: копия правила была здесь третьей, и гейт её
+  // не видел — правка признака в `lib/phone-key.ts` ничего не сказала бы этому месту.
   const numbered = [
-    ...new Map(phones.filter((p) => phoneKey(p) !== "").map((p) => [phoneKey(p), p])).values(),
+    ...new Map(phones.filter((p) => isRealPhone(p)).map((p) => [phoneKey(p), p])).values(),
   ];
   const label = (key: string) => numbered.find((p) => phoneKey(p) === key) ?? null;
 
@@ -165,7 +169,7 @@ export default function EntryComments({
         setItems((xs) => [
           {
             id,
-            phoneKey: about ? phoneKey(about) : "",
+            phoneKey: about ? phoneKey(about) : ORG_KEY,
             // ⚠️ Тем же правилом, что и сервер (`lib/comment-text.ts`, единственный
             // экземпляр). Своя копия стояла здесь и расходилась с серверной: сервер
             // нормализует NFKC и вырезает символы нулевой ширины, копия — нет. Автор
