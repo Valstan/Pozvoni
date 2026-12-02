@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { karmaReady, vote, type Vote } from "@/lib/karma";
 import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
-import { ORG_KEY, phoneKey } from "@/lib/phone-key";
+import { isRealPhone, phoneKey } from "@/lib/phone-key";
 import { phoneKeysOf } from "@/lib/comments";
 import { idOf, installIdOf } from "@/lib/request-input";
 
@@ -62,7 +62,9 @@ export async function POST(request: Request) {
   // ровно как это уже сделано для комментариев (`phoneKeysOf`).
   if (phone.trim()) {
     const key = phoneKey(phone);
-    if (key === ORG_KEY || !phoneKeysOf(entry.phones ?? []).includes(key)) {
+    // Признак «поле без цифр — не номер» — общий (`isRealPhone`), а не сравнение ключа с
+    // `ORG_KEY`: копия правила стояла здесь, и гейт её не видел.
+    if (!isRealPhone(phone) || !phoneKeysOf(entry.phones ?? []).includes(key)) {
       return bad("У этой карточки нет такого номера.", 409);
     }
   }

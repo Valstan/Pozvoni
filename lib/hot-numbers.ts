@@ -23,8 +23,8 @@ import { utcDay } from "./day.ts"; // общий примитив календа
 import type { EntryReach } from "./crowd-signals.ts";
 import type { EntryKarma } from "./karma.ts";
 
-export const HOT_MIN = 3;
-export const HOT_MAX = 5;
+const HOT_MIN = 3;
+const HOT_MAX = 5;
 
 export type HotPhone = { id?: string | null; number: string };
 

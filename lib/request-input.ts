@@ -57,9 +57,9 @@ export function idFromText(raw: string | null | undefined): number | null {
 }
 
 /** Псевдоним устройства: минимальная длина строки. */
-export const INSTALL_ID_MIN = 16;
+const INSTALL_ID_MIN = 16;
 /** Псевдоним устройства: максимальная длина строки. */
-export const INSTALL_ID_MAX = 128;
+const INSTALL_ID_MAX = 128;
 
 /**
  * Псевдоним устройства из тела запроса.

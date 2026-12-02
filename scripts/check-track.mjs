@@ -599,6 +599,32 @@ try {
         await pool.query(`DELETE FROM market.claim WHERE entry_id = 6`);
       }
 
+      // ⚠️ Гейт держит ТОТ ЖЕ замок, что и модуль (см. блок кармы: зачем это нужно).
+      {
+        await market.createClaim(9, 91);
+        const c91 = await claimIdOf(9, 91);
+        const holder = await pool.connect();
+        let finished = false;
+        try {
+          await holder.query("BEGIN");
+          await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            [market.claimLockKey(9)]);
+          const payload = {
+            find: async () => ({ docs: [{ id: 9, owner: null }] }),
+            update: async () => {},
+          };
+          const pending = market.approveClaim(payload, c91).then(() => { finished = true; });
+          await new Promise((r) => setTimeout(r, 300));
+          eq(finished, false, "подтверждение заявки ждёт замок карточки — гейт держит тот же ключ");
+          await holder.query("COMMIT");
+          await pending;
+        } finally {
+          await holder.query("ROLLBACK").catch(() => {});
+          holder.release();
+        }
+        await pool.query(`DELETE FROM market.claim WHERE entry_id = 9`);
+      }
+
       // ⚠️ Заявка на УДАЛЁННУЮ запись справочника. Внешнего ключа на `public.entries` у
       // `market.claim` нет намеренно (сироты подметает регламент), а персонал видит такую
       // заявку в очереди как «#<id>». Раньше `payload.find` отдавал пустой список, проверка
@@ -996,6 +1022,33 @@ try {
         await pool.query(`DROP FUNCTION crowd.karma_slow_insert()`);
       }
 
+      // ⚠️ Гейт держит ТОТ ЖЕ замок, что и модуль.
+      //
+      // Линза обещает: правило «потолок не обходится одновременными запросами» проверяется
+      // гейтом, и гейт должен держать тот же ключ, что и модуль — иначе проверка не может
+      // доказать главное. Для `workerLockKey` и `TRIP_LOCK_CLASS` так и было; для кармы,
+      // заявок и правок — нет: гейт доказывал ИТОГ (одна приёмка прошла, вторая отказала),
+      // но не держал ключ модуля, а потому не мог отличить «замок защитил» от «просто не
+      // повезло». Здесь гейт берёт замок КЛЮЧОМ МОДУЛЯ — и голос обязан встать.
+      {
+        const { deviceRef } = await import("../lib/crowd-signals.ts");
+        const holder = await pool.connect();
+        let finished = false;
+        try {
+          await holder.query("BEGIN");
+          await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            [karma.karmaLockKey(3, "", deviceRef(dev))]);
+          const pending = karma.vote(3, "", dev, 1, pool).then(() => { finished = true; });
+          await new Promise((r) => setTimeout(r, 300));
+          eq(finished, false, "голос ждёт замок карточки — гейт держит тот же ключ, что и модуль");
+          await holder.query("COMMIT");
+          await pending;
+        } finally {
+          await holder.query("ROLLBACK").catch(() => {});
+          holder.release();
+        }
+      }
+
       eq(await karma.karmaReady(pool), true, "готовность схемы кармы видна");
       await pool.query(CROWD_DDL_DOWN);
       eq(await karma.karmaReady(pool), false, "и пропадает вместе со схемой");
@@ -1190,6 +1243,33 @@ try {
           `SELECT status FROM market.entry_edit WHERE id = $1`, [q7.id]);
         eq(fin.status, 1, "правка принята — отказ, пришедший следом, отпал");
         await pool.query(`DELETE FROM market.entry_edit WHERE entry_id = 7`);
+      }
+
+      // ⚠️ Гейт держит ТОТ ЖЕ замок, что и модуль (см. блок кармы: зачем это нужно).
+      {
+        await edits.createEntryEdit(8, "+7 944 000-00-01", null, pool);
+        const { rows: [q8] } = await pool.query(
+          `SELECT id FROM market.entry_edit WHERE entry_id = 8 AND status = 0`);
+        const holder = await pool.connect();
+        let finished = false;
+        try {
+          await holder.query("BEGIN");
+          await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            [edits.entryEditLockKey(8)]);
+          const payload = {
+            findByID: async () => ({ id: 8, phones: [] }),
+            update: async () => {},
+          };
+          const pending = edits.approveEntryEdit(payload, q8.id, pool).then(() => { finished = true; });
+          await new Promise((r) => setTimeout(r, 300));
+          eq(finished, false, "приёмка правки ждёт замок карточки — гейт держит тот же ключ");
+          await holder.query("COMMIT");
+          await pending;
+        } finally {
+          await holder.query("ROLLBACK").catch(() => {});
+          holder.release();
+        }
+        await pool.query(`DELETE FROM market.entry_edit WHERE entry_id = 8`);
       }
 
       const old = new Date(Date.now() - (edits.EDIT_GRACE_DAYS + 1) * 86_400_000);
@@ -1732,6 +1812,69 @@ try {
 
   // --- холодный слой по сроку
   eq(await maint.pruneFolded(pool, new Date(startedAt.getTime() + 200 * 86400000)), 1, "свёрнутых трасс погашено по сроку");
+
+  // --- холодный слой: свёрнутая поездка БЕЗ точек тоже уходит по сроку
+  //
+  // ⚠️ Прежде холодный слой узнавался по `folded_track IS NOT NULL` — то есть по наличию
+  // свёрнутой трассы. Поездка, которой нечего сворачивать (ни одной точки: человек закрыл
+  // запись, не отправив ни одной, либо все точки оказались поврежды), сворачивается пустой:
+  // `rolled_at` поставлена, `folded_vertices = 0`, а `folded_track` — NULL. Такая поездка
+  // для `pruneFolded` была НЕВИДИМОЙ, и её ключ поездки (`trip_key_wrapped`) оставался в
+  // базе навсегда — то есть обещание «холодный слой живёт 6 месяцев» для неё не исполнялось
+  // НИКОГДА, а не «иногда позже».
+  //
+  // Теперь холодный слой узнаётся по `rolled_at` — той же отметке, которую ставит свёртка, —
+  // и поездка без трассы уходит по сроку вместе со всеми. Ключ при этом стирается РОВНО
+  // один раз: повторный прогон не трогает уже стёртое и не пишет вторую строку в журнал.
+  {
+    const mkEmpty = async (install) => {
+      const { rows: [t] } = await pool.query(
+        `INSERT INTO track.trip (install_ref, lookup_id, started_at, day, trip_key_wrapped, key_epoch, state, ended_at)
+         VALUES ($1,$2,$3,$4,'\\x'::bytea,$5,1,$3) RETURNING id`,
+        [crypto.installRef(install), randomBytes(16), startedAt, DAY, epoch],
+      );
+      const key = crypto.newTripKey();
+      await pool.query(`UPDATE track.trip SET trip_key_wrapped = $2 WHERE id = $1`,
+        [t.id, crypto.wrapTripKey(key, t.id, epoch)]);
+      return t.id;
+    };
+
+    const emptyId = await mkEmpty("install-без-точек");
+
+    // Сворачиваем: поездка без точек сворачивается пустой — отметка есть, трассы нет.
+    const foldedEmpty = await maint.foldDueTrips(pool, afterFold);
+    eq(foldedEmpty.folded, 1, "поездка без точек свёрнута — пустой свёрткой");
+    const { rows: [fe] } = await pool.query(
+      `SELECT rolled_at, folded_track, folded_vertices, octet_length(trip_key_wrapped) AS keylen
+         FROM track.trip WHERE id = $1`, [emptyId]);
+    fe.rolled_at ? ok("отметка свёртки поставлена и на поездке без точек") : fail("поездка без точек не помечена свёрнутой");
+    fe.folded_track === null ? ok("трассы нет — сворачивать было нечего") : fail("поездка без точек получила трассу");
+    eq(fe.folded_vertices, 0, "вершин ноль — сворачивать было нечего");
+    eq(fe.keylen > 0, true, "ключ поездки ещё жив: срок холодного слоя не наступил");
+
+    // Поездка, которую НЕ удалось свернуть (сырьё ещё в партиции), ключа сохраняет:
+    // без ключа сырьё не прочитать, а сырьё ещё не отслужило срок.
+    const unfoldedId = await mkEmpty("install-несвёрнутая");
+
+    const cold = new Date(startedAt.getTime() + 200 * 86400000);
+    eq(await maint.pruneFolded(pool, cold), 1, "поездка без точек погашена по сроку холодного слоя");
+    const { rows: [ce] } = await pool.query(
+      `SELECT octet_length(trip_key_wrapped) AS keylen, rolled_at FROM track.trip WHERE id = $1`, [emptyId]);
+    eq(ce.keylen, 0, "ключ поездки без точек стёрт по сроку — обещание исполнено");
+    ce.rolled_at ? ok("отметка свёртки на месте: срок отсчитывается от конца поездки") : fail("отметка свёртки пропала");
+    const { rows: [cu] } = await pool.query(
+      `SELECT octet_length(trip_key_wrapped) AS keylen FROM track.trip WHERE id = $1`, [unfoldedId]);
+    eq(cu.keylen > 0, true, "ключ несвёрнутой поездки не тронут — её сырьё ещё нужно прочитать");
+
+    // Повторный прогон не трогает стёртое и не пишет вторую строку в журнал уничтожения.
+    eq(await maint.pruneFolded(pool, cold), 0, "повторный прогон холодного слоя ничего не трогает");
+    const { rows: [pe] } = await pool.query(
+      `SELECT count(*)::int n FROM track.erasure_log WHERE action = 'prune_folded' AND target = $1`,
+      [String(emptyId)]);
+    eq(pe.n, 1, "в журнале уничтожения одна строка — а не по одной на прогон");
+
+    await pool.query(`DELETE FROM track.trip WHERE id = ANY($1)`, [[emptyId, unfoldedId]]);
+  }
 
   // --- срок партиции: считается только там, где он вычислился
   //

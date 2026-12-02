@@ -13,7 +13,7 @@ import {
   type BadText,
 } from "@/lib/comments";
 import { COMMENT_TEXT_MESSAGES } from "@/lib/comment-text";
-import { ORG_KEY, phoneKey } from "@/lib/phone-key";
+import { isRealPhone, ORG_KEY, phoneKey } from "@/lib/phone-key";
 import { publishedEntry } from "@/lib/published-entry";
 import { limited } from "@/lib/rate-limit";
 import { idFromText, idOf, honeypotFilled, installIdOf, textOf } from "@/lib/request-input";
@@ -134,7 +134,9 @@ export async function POST(request: Request) {
   const phoneRaw = typeof body.phone === "string" ? body.phone : "";
   if (phoneRaw.trim()) {
     key = phoneKey(phoneRaw);
-    if (key === ORG_KEY || !phoneKeysOf(entry.phones).includes(key)) {
+    // Признак «поле без цифр — не номер» — общий (`isRealPhone`), а не сравнение ключа с
+    // `ORG_KEY`: копия правила стояла здесь, и гейт её не видел.
+    if (!isRealPhone(phoneRaw) || !phoneKeysOf(entry.phones).includes(key)) {
       return bad("У этой карточки нет такого номера.", 409);
     }
   }

@@ -358,19 +358,24 @@ const PRIMITIVES = [
     // как `key !== ""` у виджета в карточке и как «телефонов ноль — значит, телефонов нет»
     // у витрины. Витрина правило не применяла вовсе — и карточка только с таким полем
     // попадала в «быстрый набор» и предлагала «позвонить» в пустоту.
+    //
+    // ⚠️ Копия правила ищется теперь НЕ по списку адресов, а ПО ВСЕМ файлам — отдельной
+    // секцией ниже (§5.4). Список был закрытым (два файла), и копия в третьем месте
+    // проходила молча: правило было написано ещё в `lib/entry-edits.ts`,
+    // `components/EntryComments.tsx`, `lib/karma.ts` и в двух роутах — а гейт об этом
+    // не знал. Проверка, которая не может провалиться, хуже отсутствующей.
     what: "поле, которое является номером",
     owner: "lib/phone-key.ts",
     def: defOf("isRealPhone"),
     users: [
       ["lib/comments.ts", /from "\.\/phone-key\.ts"/],
       ["lib/hot-numbers.ts", /from "\.\/phone-key\.ts"/],
+      ["lib/entry-edits.ts", /from "\.\/phone-key\.ts"/],
+      ["lib/karma.ts", /from "\.\/phone-key\.ts"/],
       ["components/CallPhones.tsx", /from "@\/lib\/phone-key"/],
-    ],
-    // Своя копия признака — дефект: правило одно на продукт, и копия в потребителе
-    // ничем не лучше.
-    copies: [
-      ["lib/comments.ts", /phoneKey\(p\.number\)[^\n]*ORG_KEY/],
-      ["components/CallPhones.tsx", /key !== ""/],
+      ["components/EntryComments.tsx", /from "@\/lib\/phone-key"/],
+      ["app/(app)/api/karma/route.ts", /from "@\/lib\/phone-key"/],
+      ["app/(app)/api/comment/route.ts", /from "@\/lib\/phone-key"/],
     ],
   },
   {
@@ -841,6 +846,96 @@ for (const p of PRIMITIVES) {
     fail(
       `правило: проверка происхождения — заголовки читают ещё и в: ${foreign.join(", ")} — ` +
         `это копия правила`,
+    );
+  }
+}
+
+// ── 5.5 Признак «поле карточки — номер»: копия правила ищется ВЕЗДЕ ──────────────────────
+//
+// ⚠️ Прежде копия этого правила искалась по СПИСКУ ДВУХ адресов (`lib/comments.ts` и
+// `components/CallPhones.tsx`). Список закрытый, и копия в другом месте проходила молча:
+// правило «поле без цифр — не номер» было написано ещё в `lib/entry-edits.ts`,
+// `components/EntryComments.tsx`, `lib/karma.ts` и в двух роутах — а гейт об этом не знал.
+// Правка признака в `lib/phone-key.ts` ничего не сказала бы тем пяти местам.
+//
+// Теперь копия ищется по ВСЕМ файлам: сравнение результата `phoneKey(...)` с ключом
+// организации (`ORG_KEY` или пустой строкой) — это и есть копия признака.
+//
+// ⚠️ Сравнение колонки БАЗЫ (`phone_key`) с `ORG_KEY` — НЕ копия: это значение, а не правило.
+// Поэтому сравнение считается копией только тогда, когда слева — прямой вызов `phoneKey(...)`
+// или переменная, которой присвоен результат такого вызова.
+{
+  const OWNER = "lib/phone-key.ts";
+  const CALL = /phoneKey\s*\([^()]*\)/;
+  const ORG = 'ORG_KEY|""|\'\'';
+  const copies = [];
+  for (const [f, code] of codeByFile) {
+    if (f === OWNER) continue;
+    // Переменные, которым присвоен результат phoneKey(...).
+    const vars = new Set();
+    for (const m of code.matchAll(/(?:^|[^\w.$])([A-Za-z_$][\w$]*)\s*=\s*[^;\n]*?\bphoneKey\s*\(/g)) {
+      vars.add(m[1]);
+    }
+    const re = new RegExp(
+      `([A-Za-z_$][\\w$]*|${CALL.source})\\s*[!=]==?\\s*(${ORG})` +
+        `|(${ORG})\\s*[!=]==?\\s*([A-Za-z_$][\\w$]*|${CALL.source})`,
+      "g",
+    );
+    for (const m of code.matchAll(re)) {
+      const left = m[1] ?? m[3];
+      const right = m[2] ?? m[4];
+      const isRule = (s) => CALL.test(s) || vars.has(s);
+      if (isRule(left) || isRule(right)) copies.push(`${f}: ${left} … ${right}`);
+    }
+  }
+  if (copies.length === 0) {
+    ok("правило: признак «поле — номер» — копий нет (сравнений phoneKey с ключом организации вне владельца нет)");
+  } else {
+    fail(
+      `правило: признак «поле — номер» — своя копия правила в: ${copies.join(", ")} — ` +
+        `признак живёт в ${OWNER}, а копия в потребителе ничего ему не скажет`,
+    );
+  }
+}
+
+// ── 5.6 Экспорт без читателя — мёртвый код, который читается как контракт ───────────────
+//
+// Правило проекта: экспорт, у которого нет ни одного читателя, — мёртвый код. Он ничего
+// не делает, но читается как часть контракта модуля, и правка модуля потом ломает
+// того, кто на этот экспорт посмотрел.
+//
+// ⚠️ Раньше это правило применялось дважды и руками: `detachUserReferences`
+// (`lib/account-retention.ts`) и `MAX_TEXT` (`lib/track-chat.ts`) — перестали быть
+// экспортами, потому что читателей не было. А двадцать пять других экспортов остались:
+// правило было написано, но не обеспечено.
+//
+// Проверка: экспорт из `lib/`, на который нет ни одной ссылки в отслеживаемых файлах.
+// Читателем считается и гейт (`scripts/check-track.mjs` зовёт модули как настоящие
+// потребители) — он часть проекта, и его ссылки тоже делают экспорт живым.
+{
+  const EXPORT_RE = /^(?:export\s+)?(?:async\s+)?(?:function|const|class|let)\s+([A-Za-z0-9_]+)/gm;
+  const dead = [];
+  for (const [f, code] of codeByFile) {
+    if (!f.startsWith("lib/")) continue;
+    for (const m of code.matchAll(EXPORT_RE)) {
+      const name = m[1];
+      // Определение с `export` — экспорт; без `export` — локальное, и оно не мёртвое.
+      const isExported = new RegExp(`^export\\s+(?:async\\s+)?(?:function|const|class|let)\\s+${name}\\b`, "m").test(code);
+      if (!isExported) continue;
+      let readers = 0;
+      for (const [g, other] of codeByFile) {
+        if (g === f) continue;
+        if (new RegExp(`\\b${name}\\b`).test(other)) readers += 1;
+      }
+      if (readers === 0) dead.push(`${f}: ${name}`);
+    }
+  }
+  if (dead.length === 0) {
+    ok("правило: экспорт без читателя — таких нет (каждый экспорт из lib/ кем-то используется)");
+  } else {
+    fail(
+      `правило: экспорт без читателя — мёртвый код, который читается как контракт: ${dead.join(", ")} — ` +
+        `либо найдите ему читателя, либо уберите export`,
     );
   }
 }

@@ -11,7 +11,7 @@ import type { Pool } from "pg";
 import type { Payload } from "payload";
 import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
-import { phoneKey } from "./phone-key.ts";
+import { phoneKey, isRealPhone } from "./phone-key.ts";
 import { textOf } from "./request-input.ts";
 
 /** Сколько правка ждёт персонал, прежде чем погаснуть автоматом. */
@@ -39,9 +39,16 @@ export type EntryEdit = {
   at: string;
 };
 
-/** Годится ли строка как номер для очереди: не пустой ключ и хотя бы пять цифр. */
+/**
+ * Годится ли строка как номер для очереди: это номер И хотя бы пять цифр.
+ *
+ * ⚠️ Признак «поле без цифр — не номер» берётся общим правилом (`isRealPhone`,
+ * `lib/phone-key.ts`), а не сравнением `phoneKey(...)` с пустой строкой: такая копия правила
+ * была здесь второй (после `components/EntryComments.tsx`), и гейт её не видел — правка
+ * признака в одном месте ничего не сказала бы этому месту.
+ */
 export function acceptablePhone(raw: string): boolean {
-  return phoneKey(raw) !== "" && raw.replace(/\D/g, "").length >= 5;
+  return isRealPhone(raw) && raw.replace(/\D/g, "").length >= 5;
 }
 
 /**

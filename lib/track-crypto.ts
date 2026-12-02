@@ -31,9 +31,9 @@ const TAG = 16;
 const ALGO = "chacha20-poly1305";
 
 /** Открытый текст точки — ровно 19 байт, little-endian. Ширина фиксирована: см. TRIP_SCHEMA.md. */
-export const POINT_PLAINTEXT_BYTES = 19;
+const POINT_PLAINTEXT_BYTES = 19;
 /** Строка точки в базе: nonce ‖ ct ‖ tag. */
-export const POINT_CIPHERTEXT_BYTES = NONCE + POINT_PLAINTEXT_BYTES + TAG; // 47
+const POINT_CIPHERTEXT_BYTES = NONCE + POINT_PLAINTEXT_BYTES + TAG; // 47
 
 export type TrackPoint = {
   /** мс от `trip.started_at`; отрицательных не бывает. */
@@ -45,7 +45,7 @@ export type TrackPoint = {
   accDm: number;
   /** Скорость, см/с; 0xFFFF — неизвестна. */
   spdCms: number;
-  /** b0 низкое качество, b1 начало сегмента, b2 конец сегмента, b3 стоянка, b4 маяк батареи. */
+  /** b0 низкое качество, b1 начало сегмента, b3 стоянка; b2 и b4 — резерв (не выставляются). */
   flags: number;
   /** Длительность стоянки, с. */
   stopS: number;
@@ -84,7 +84,7 @@ function aad(slot: Slot, tripId: number, seq: number, startedAtMs: number): Buff
   return b;
 }
 
-export function encodePoint(p: TrackPoint): Buffer {
+function encodePoint(p: TrackPoint): Buffer {
   const b = Buffer.alloc(POINT_PLAINTEXT_BYTES);
   b.writeInt32LE(p.tMs, 0);
   b.writeInt32LE(p.latE7, 4);
@@ -96,7 +96,7 @@ export function encodePoint(p: TrackPoint): Buffer {
   return b;
 }
 
-export function decodePoint(b: Buffer): TrackPoint {
+function decodePoint(b: Buffer): TrackPoint {
   return {
     tMs: b.readInt32LE(0),
     latE7: b.readInt32LE(4),
@@ -109,7 +109,7 @@ export function decodePoint(b: Buffer): TrackPoint {
 }
 
 /** nonce ‖ ct ‖ tag. Свежий случайный nonce на каждый вызов — см. шапку файла. */
-export function seal(key: Buffer, plaintext: Buffer, ad: Buffer): Buffer {
+function seal(key: Buffer, plaintext: Buffer, ad: Buffer): Buffer {
   const nonce = randomBytes(NONCE);
   const c = createCipheriv(ALGO, key, nonce, { authTagLength: TAG });
   c.setAAD(ad, { plaintextLength: plaintext.length });
