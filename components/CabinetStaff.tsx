@@ -5,6 +5,7 @@ import type { Claim } from "@/lib/market";
 import type { EntryEdit } from "@/lib/entry-edits";
 import { telHref } from "@/lib/phone-key";
 import { dateTimeRu } from "@/lib/format";
+import { postJson } from "@/lib/client-post";
 
 // Персоналу: заявки «это мой бизнес». Подтверждение — только после звонка по номеру из
 // справочника: тот, кто отвечает по номеру, и есть бизнес. Кнопка так и подписана.
@@ -36,24 +37,19 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
    * текстом («У этой карточки уже есть владелец — заявку подтвердить нельзя») показывался
    * безликим «не получилось — обновите страницу». Ровно то же делал `actEdit` — но правильно,
    * то есть логика «прочитать причину отказа» жила в двух местах и в двух видах.
+   *
+   * Теперь механизм общий (`postJson`, `lib/client-post.ts`) — а слова здесь те же, что и
+   * были: «не получилось — обновите страницу» и «нет связи — попробуйте ещё раз».
    */
   async function post(body: Record<string, unknown>) {
-    try {
-      const r = await fetch("/api/cabinet", {
-        method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
-        body: JSON.stringify(body),
-      });
-      const j = (await r.json().catch(() => ({}))) as { result?: string; error?: string };
-      if (!r.ok) {
-        setNote(j.error ?? "не получилось — обновите страницу");
-        return { ok: false as const, j };
-      }
-      setNote(null);
-      return { ok: true as const, j };
-    } catch {
-      setNote("нет связи — попробуйте ещё раз");
-      return { ok: false as const, j: {} as { result?: string; error?: string } };
+    const r = await postJson("/api/cabinet", body, { notOk: "не получилось — обновите страницу" });
+    const j = r.body as { result?: string; error?: string };
+    if (!r.ok) {
+      setNote(r.error);
+      return { ok: false as const, j };
     }
+    setNote(null);
+    return { ok: true as const, j };
   }
 
   async function act(id: number, action: "approve" | "reject") {

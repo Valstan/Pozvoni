@@ -29,6 +29,7 @@ import {
   storeSet,
 } from "../lib/track-client.ts";
 import { IDLE, idleClear, idleReset, idleTick, newIdleState } from "../lib/track-idle.ts";
+import { postJson } from "../lib/client-post.ts";
 
 let failed = 0;
 const ok = (m) => console.log(`✓ ${m}`);
@@ -338,8 +339,89 @@ const brokenStore = {
   eq(idleTick(s, IDLE.firstMs + IDLE.firstMs), "nag", "после движения лестница спрашивает снова");
 }
 
+// ── ЗАПРОС ИЗ БРАУЗЕРА: СЕТЬ И ПРИЧИНА ОТКАЗА (регрессия) ───────────────────────────────
+//
+// ⚠️ Это второй главный сценарий. Правило «сеть, разбор тела и причина отказа — в одном
+// месте» (`lib/client-post.ts`) проверяется настоящим вызовом: подставляется своя `fetch`,
+// которая отвечает как сервер — отказом с причиной, отказом без причины, не-JSON телом —
+// или роняет, как обрыв связи.
+//
+// На старой реализации (свой `fetch` в каждом компоненте) два места — отметка о вызове и
+// заявка «это мой бизнес» — НЕ ловили обрыв: исключение уходило из обработчика нажатия
+// в никуда (вызывался он через `void`), и человек видел ровно ничего. И тело ответа в обоих
+// местах не читалось вовсе — то есть причина отказа терялась.
+{
+  const realFetch = globalThis.fetch;
+
+  /** Ответ сервера: статус, тело и — по желанию — «тело не JSON». */
+  const reply = (status, body, notJson = false) => {
+    globalThis.fetch = async () => ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => {
+        if (notJson) throw new SyntaxError("Unexpected token < in JSON");
+        return body;
+      },
+    });
+  };
+
+  /** Обрыв связи: `fetch` бросает, как это делает браузер при потере сети. */
+  const broken = () => {
+    globalThis.fetch = async () => {
+      throw new TypeError("Failed to fetch");
+    };
+  };
+
+  try {
+    // 1. Успех: сервер ответил — ошибки нет, тело на месте.
+    reply(200, { ok: true, worker: { id: 7 } });
+    const good = await postJson("/api/probe", { action: "x" });
+    eq(good.ok, true, "успех: запрос прошёл");
+    eq(good.error, null, "успех: причины отказа нет");
+    eq(good.offline, false, "успех: связь не рвалась");
+    eq(good.body.worker.id, 7, "успех: тело ответа разобрано");
+
+    // 2. Отказ с причиной: причина СЕРВЕРА доезжает до человека.
+    reply(409, { error: "У этой карточки уже есть владелец" });
+    const refused = await postJson("/api/probe", { action: "x" });
+    eq(refused.ok, false, "отказ: запрос не прошёл");
+    eq(refused.offline, false, "отказ: сервер ответил, связь не рвалась");
+    eq(refused.error, "У этой карточки уже есть владелец", "отказ: причина сервера не потеряна");
+
+    // 3. Отказ без причины: запасной текст, а не тишина.
+    reply(400, {});
+    const bare = await postJson("/api/probe", { action: "x" });
+    eq(bare.ok, false, "отказ без причины: запрос не прошёл");
+    eq(bare.error, "не получилось — попробуйте ещё раз", "отказ без причины: есть запасной текст");
+
+    // 4. Тело не JSON — не падение: пустое тело и запасной текст.
+    reply(500, null, true);
+    const garbage = await postJson("/api/probe", { action: "x" });
+    eq(garbage.ok, false, "не-JSON тело: запрос не прошёл");
+    eq(garbage.error, "не получилось — попробуйте ещё раз", "не-JSON тело: есть запасной текст");
+
+    // 5. Обрыв связи — ОТДЕЛЬНЫЙ исход: сервера не было, значит и причины отказа нет.
+    broken();
+    const offline = await postJson("/api/probe", { action: "x" });
+    eq(offline.ok, false, "обрыв: запрос не прошёл");
+    eq(offline.offline, true, "обрыв: связь рвалась");
+    eq(offline.error, "нет связи — попробуйте ещё раз", "обрыв: есть текст про связь");
+
+    // 6. Свои тексты — у каждого места свои слова (кабинет персонала и кабинет владельца
+    //    говорят по-разному), а механизм при этом один.
+    broken();
+    const own = await postJson("/api/probe", { action: "x" }, { notOk: "не получилось", offline: "нет связи" });
+    eq(own.error, "нет связи", "свои тексты: текст про связь свой");
+    reply(403, {});
+    const own2 = await postJson("/api/probe", { action: "x" }, { notOk: "не получилось", offline: "нет связи" });
+    eq(own2.error, "не получилось", "свои тексты: текст об отказе свой");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+
 if (failed > 0) {
   console.error(`\nпровалено проверок: ${failed}`);
   process.exit(1);
 }
-console.log("клиентское состояние записи поездки проверено");
+console.log("клиентское состояние записи поездки и запросы из браузера проверены");

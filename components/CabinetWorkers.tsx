@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { WorkerStats } from "@/lib/ratings";
 import { MAX_WORKER_NAME } from "@/lib/form-limits";
+import { postJson } from "@/lib/client-post";
 
 // Работники в кабинете (спринт 9): заводит и убирает сам бизнес. Имя — его слово и его
 // ответственность; посетители работников не создают. Убрать — не удалить: голоса остаются
@@ -16,22 +17,18 @@ export default function CabinetWorkers({ entryId, workers, avg, count }: {
   const [note, setNote] = useState<string | null>(null);
 
   async function act(body: Record<string, unknown>) {
-    // ⚠️ Сеть моргнула — раньше `fetch` бросал, исключение уходило из обработчика нажатия
-    // (а вызывался он через `void`, то есть в никуда), и человек видел ровно ничего: работник
-    // не добавлен, а интерфейс молчал. Отказ — это ответ, а не тишина.
-    try {
-      const r = await fetch("/api/cabinet", {
-        method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
-        body: JSON.stringify({ ...body, id: entryId }),
-      });
-      const j = (await r.json().catch(() => ({}))) as { error?: string; worker?: WorkerStats };
-      if (!r.ok) { setNote(j.error ?? "не получилось"); return null; }
-      setNote(null);
-      return j;
-    } catch {
-      setNote("нет связи — попробуйте ещё раз");
+    // ⚠️ Сеть, разбор тела и причина отказа — общим правилом (`postJson`,
+    // `lib/client-post.ts`). Раньше `fetch` бросал, исключение уходило из обработчика
+    // нажатия (а вызывался он через `void`, то есть в никуда), и человек видел ровно
+    // ничего: работник не добавлен, а интерфейс молчал. Отказ — это ответ, а не тишина.
+    const r = await postJson("/api/cabinet", { ...body, id: entryId }, { notOk: "не получилось" });
+    const j = r.body as { error?: string; worker?: WorkerStats };
+    if (!r.ok) {
+      setNote(r.error);
       return null;
     }
+    setNote(null);
+    return j;
   }
 
   async function add() {

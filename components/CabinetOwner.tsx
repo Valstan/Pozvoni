@@ -7,6 +7,7 @@ import type { RatingStats } from "@/lib/ratings";
 import CabinetWorkers from "@/components/CabinetWorkers";
 import { telHref } from "@/lib/phone-key";
 import { dateTimeRu } from "@/lib/format";
+import { postJson } from "@/lib/client-post";
 import {
   MAX_ADDRESS,
   MAX_DESCRIPTION,
@@ -40,36 +41,32 @@ function CardForm({ entry, rating }: { entry: Entry; rating?: RatingStats }) {
   async function save() {
     setState("busy");
     setNote(null);
-    try {
-      const r = await fetch("/api/cabinet", {
-        method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
-        body: JSON.stringify({ action: "card", id: entry.id, description, address, hours, prices }),
-      });
-      const j = (await r.json().catch(() => ({}))) as {
-        error?: string; prices?: PriceRow[]; dropped?: number; incomplete?: number;
-      };
-      if (!r.ok) {
-        setNote(j.error ?? "Не сохранилось — попробуйте ещё раз.");
-        setState("error");
-        return;
-      }
-      // ⚠️ Список цен приводится к ответу сервера: сервер — источник правды о том, что
-      // сохранилось, а строка без заполненной части ценой не является и в базе её нет.
-      // Оставить её в форме значило бы показать владельцу цену, которой не существует.
-      if (Array.isArray(j.prices)) setPrices(j.prices);
-      if (j.incomplete) {
-        setNote("Часть цен не сохранилась: у цены нужны и название, и значение.");
-      } else if (j.dropped) {
-        setNote(`Часть цен не сохранилась: у карточки помещается не больше ${MAX_PRICES} цен.`);
-      }
-      setState("saved");
-    } catch {
-      // ⚠️ Сеть моргнула. Раньше исключение уходило из `save()` наружу, состояние навсегда
-      // оставалось «busy», кнопка «Сохраняю…» не отпускала — и владелец не мог сохранить
-      // карточку до перезагрузки страницы.
-      setNote("Нет связи — карточка не сохранена. Попробуйте ещё раз.");
+    // ⚠️ Сеть, разбор тела и причина отказа — общим правилом (`postJson`,
+    // `lib/client-post.ts`): сеть ловится, тело читается, отказ называется словами сервера.
+    const r = await postJson(
+      "/api/cabinet",
+      { action: "card", id: entry.id, description, address, hours, prices },
+      {
+        notOk: "Не сохранилось — попробуйте ещё раз.",
+        offline: "Нет связи — карточка не сохранена. Попробуйте ещё раз.",
+      },
+    );
+    if (!r.ok) {
+      setNote(r.error);
       setState("error");
+      return;
     }
+    const j = r.body as { prices?: PriceRow[]; dropped?: number; incomplete?: number };
+    // ⚠️ Список цен приводится к ответу сервера: сервер — источник правды о том, что
+    // сохранилось, а строка без заполненной части ценой не является и в базе её нет.
+    // Оставить её в форме значило бы показать владельцу цену, которой не существует.
+    if (Array.isArray(j.prices)) setPrices(j.prices);
+    if (j.incomplete) {
+      setNote("Часть цен не сохранилась: у цены нужны и название, и значение.");
+    } else if (j.dropped) {
+      setNote(`Часть цен не сохранилась: у карточки помещается не больше ${MAX_PRICES} цен.`);
+    }
+    setState("saved");
   }
 
   return (
@@ -120,17 +117,46 @@ function CardForm({ entry, rating }: { entry: Entry; rating?: RatingStats }) {
 
 export default function CabinetOwner({ entries, requests, ratings }: { entries: Entry[]; requests: RequestRow[]; ratings?: Map<number, RatingStats> }) {
   const [rows, setRows] = useState(requests);
+  /**
+   * Ответ на отметку о вызове. Отдельное поле, а не вывод из `rows`: отметка может и не
+   * поставить (вызов не найден, связь оборвалась) — и это надо сказать, а не промолчать.
+   */
+  const [note, setNote] = useState<string | null>(null);
   const names = new Map(entries.map((e) => [e.id, e.name]));
 
+  /**
+   * Отметка о вызове: «видел» и «выполнен».
+   *
+   * ⚠️ Раньше здесь стоял СВОЙ `fetch` без обработки, в отличие от `save()` выше: обрыв
+   * связи бросал исключение, оно уходило из обработчика нажатия в никуда (вызывался он
+   * через `void`), и владелец видел ровно ничего — отметка не поставлена, а интерфейс молчал.
+   * И тело ответа не читалось ВОВСЕ, то есть причина отказа («Вызов не найден.»)
+   * терялась: человек гадал, куда делась его отметка.
+   *
+   * Теперь сеть, тело и причина отказа — общим правилом (`postJson`, `lib/client-post.ts`).
+   */
   async function mark(id: number, what: "seen" | "done") {
-    const r = await fetch("/api/cabinet", {
-      method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
-      body: JSON.stringify({ action: what, id }),
-    });
-    if (r.ok) {
-      const now = new Date().toISOString();
-      setRows(rows.map((x) => (x.id === id ? { ...x, seenAt: x.seenAt ?? now, doneAt: what === "done" ? now : x.doneAt } : x)));
+    const r = await postJson(
+      "/api/cabinet",
+      { action: what, id },
+      {
+        notOk: "Вызов не найден — попробуйте ещё раз.",
+        offline: "Нет связи — отметка не поставлена. Попробуйте ещё раз.",
+      },
+    );
+    if (!r.ok) {
+      setNote(r.error);
+      return;
     }
+    setNote(null);
+    const now = new Date().toISOString();
+    // Функциональная форма: `rows` из замыкания — снимок на момент нажатия, а отметки
+    // можно жать подряд («видел», потом «выполнен»), и вторая затирала бы первую.
+    setRows((prev) =>
+      prev.map((x) =>
+        x.id === id ? { ...x, seenAt: x.seenAt ?? now, doneAt: what === "done" ? now : x.doneAt } : x,
+      ),
+    );
   }
 
   return (
@@ -163,6 +189,8 @@ export default function CabinetOwner({ entries, requests, ratings }: { entries: 
             </li>
           ))}
         </ul>
+        {/* Ответ на отметку: отказ или обрыв связи — это ответ, а не тишина. */}
+        {note && <p className="rec-error">{note}</p>}
       </section>
 
       <section className="cab">

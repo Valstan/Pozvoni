@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { installId } from "@/lib/install-id";
 import type { WorkerStats } from "@/lib/ratings";
+import { MAX_STARS, MIN_STARS } from "@/lib/form-limits";
 
 // Звёзды на карточке (спринт 9): фирме или, если бизнес завёл работников, конкретному
 // человеку. Только числа — текста нет по построению. Голос за день можно поменять.
@@ -33,7 +34,11 @@ export default function RateWidget({ entryId, workers }: { entryId: number; work
         </select>
       )}
       <span className="rate-stars" role="group" aria-label="Оценка от 1 до 5">
-        {[1, 2, 3, 4, 5].map((s) => (
+        {/* ⚠️ Ряд звёзд — по общему правилу (`MIN_STARS`/`MAX_STARS`, `lib/form-limits.ts`):
+            те же числа, что проверяет сервер и что называет текст отказа. Раньше ряд был
+            написан руками (`[1, 2, 3, 4, 5]`), и потолок, поднятый на сервере, разъехался бы
+            с кнопками молча. */}
+        {Array.from({ length: MAX_STARS - MIN_STARS + 1 }, (_, i) => i + MIN_STARS).map((s) => (
           <button
             key={s}
             type="button"

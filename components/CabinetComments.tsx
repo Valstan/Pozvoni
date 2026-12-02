@@ -4,6 +4,7 @@ import { useState } from "react";
 // Только тип: сам модуль тянет pg и node:crypto, клиентскому бандлу он недоступен.
 import type { ModerationRow } from "@/lib/comments";
 import { dateTimeRu } from "@/lib/format";
+import { postJson } from "@/lib/client-post";
 
 // Комментарии в кабинете (решение владельца 2026-09-10). Два лица:
 //  - персонал: очередь — скрытое тремя жалобами и то, чего потребовал удалить владелец
@@ -34,25 +35,23 @@ export default function CabinetComments({
   const [said, setSaid] = useState<Record<number, string>>({});
 
   async function act(id: number, action: "comment_hide" | "comment_restore" | "comment_demand") {
-    try {
-      const r = await fetch("/api/cabinet", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        credentials: "same-origin",
-        body: JSON.stringify({ action, id }),
-      });
-      const j = (await r.json().catch(() => ({}))) as { result?: string; error?: string };
-      const text = !r.ok
-        ? (j.error ?? "не получилось — обновите страницу")
-        : action === "comment_hide"
-          ? "скрыт насовсем"
-          : action === "comment_restore"
-            ? "возвращён"
-            : (DEMAND_SAID[j.result ?? ""] ?? "принято");
-      setSaid((d) => ({ ...d, [id]: text }));
-    } catch {
-      setSaid((d) => ({ ...d, [id]: "нет связи" }));
-    }
+    // ⚠️ Сеть, разбор тела и причина отказа — общим правилом (`postJson`,
+    // `lib/client-post.ts`). Слова те же, что и были: «не получилось — обновите страницу»
+    // и «нет связи».
+    const r = await postJson(
+      "/api/cabinet",
+      { action, id },
+      { notOk: "не получилось — обновите страницу", offline: "нет связи" },
+    );
+    const j = r.body as { result?: string; error?: string };
+    const text = !r.ok
+      ? (r.error ?? "не получилось — обновите страницу")
+      : action === "comment_hide"
+        ? "скрыт насовсем"
+        : action === "comment_restore"
+          ? "возвращён"
+          : (DEMAND_SAID[j.result ?? ""] ?? "принято");
+    setSaid((d) => ({ ...d, [id]: text }));
   }
 
   return (

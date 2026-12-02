@@ -20,7 +20,7 @@ import { relationsReady } from "./schema-ready.ts";
 import { deviceRef } from "./crowd-signals.ts";
 import { utcDay } from "./day.ts";
 import { isDbInt } from "./request-input.ts";
-import { MAX_WORKER_NAME, MAX_WORKERS } from "./form-limits.ts";
+import { MAX_WORKER_NAME, MAX_WORKERS, MAX_STARS, MIN_STARS } from "./form-limits.ts";
 
 export const RATING_WINDOW_DAYS = 365;
 
@@ -118,7 +118,11 @@ export type RateResult = "ok" | "bad_stars" | "no_worker";
 export async function rate(
   entryId: number, workerId: number, installId: string, stars: number, now = new Date(),
 ): Promise<RateResult> {
-  if (!Number.isInteger(stars) || stars < 1 || stars > 5) return "bad_stars";
+  // ⚠️ Диапазон звёзд — общий (`MIN_STARS`/`MAX_STARS`, `lib/form-limits.ts`): сервер
+  // отвергает голос вне диапазона, виджет рисует звёзды этого диапазона, а текст отказа
+  // называет те же числа. Правило было написано в трёх местах и в трёх видах, и правка одной
+  // части разъезжалась с остальными молча.
+  if (!Number.isInteger(stars) || stars < MIN_STARS || stars > MAX_STARS) return "bad_stars";
   // Идентификаторы — те же, что база примет (см. `removeWorker`): ни `entry_id`, ни
   // `worker_id` не должны ронять запрос разбором параметра.
   if (!isDbInt(entryId) || !isDbInt(workerId)) return "no_worker";
