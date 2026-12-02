@@ -30,9 +30,14 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
   }
 
   let verifier: string | null = null;
+  let poll = false;
   try {
-    const body = (await request.json()) as { verifier?: unknown };
+    const body = (await request.json()) as { verifier?: unknown; poll?: unknown };
     verifier = parseVerifier(body.verifier);
+    // Метка опроса: страница перечитывает тот же открытый документ (чат, живой трек).
+    // Только явное `true` — всё прочее (старый клиент, мусор в теле) считается обычным
+    // открытием: правило по умолчанию — «считать», чтобы счётчик не потерял открытия.
+    poll = body.poll === true;
   } catch {
     /* тела нет — возможно, вошедший знакомый без ключа */
   }
@@ -40,7 +45,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
   // Вошедший знакомый — по сессии; гость — по ключу из фрагмента.
   const viewerUserId = await sessionUserId(request.headers);
 
-  const r = await resolveShare(lookup, verifier, viewerUserId);
+  const r = await resolveShare(lookup, verifier, viewerUserId, new Date(), poll);
   if (!r.ok) {
     const status = r.reason === "revoked" ? 410 : 404;
     return NextResponse.json({ error: r.reason === "revoked" ? "revoked" : "not_found" }, { status, headers });

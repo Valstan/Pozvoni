@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import KarmaVote from "@/components/KarmaVote";
 import { installId } from "@/lib/install-id";
-import { phoneKey, isRealPhone } from "@/lib/phone-key";
+import { phoneKey, isRealPhone, telHref } from "@/lib/phone-key";
 import type { KarmaCount } from "@/lib/karma";
 
 // Телефоны карточки с вопросом «дозвонились?» после звонка (спринт 5).
@@ -17,10 +17,6 @@ import type { KarmaCount } from "@/lib/karma";
 // здесь просто не спрашиваем второй раз в той же сессии страницы.
 
 type Phone = { id?: string | null; number: string; label?: string | null };
-
-function telHref(raw: string): string {
-  return "tel:" + raw.replace(/[^\d+]/g, "");
-}
 
 type Stage = "idle" | "calling" | "ask" | "thanks";
 

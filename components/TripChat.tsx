@@ -3,15 +3,13 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChatMessage } from "@/lib/track-chat";
 import { MAX_TEXT } from "@/lib/track-limits";
+import { phoneDigits, telHref } from "@/lib/phone-key";
+import { timeRu } from "@/lib/format";
 
 // Переписка на странице поездки — общий вид для пассажира и контакта (спринт 6).
 //
 // Не мессенджер: без истории между поездками, без вложений, без «прочитано». Список
 // приходит снаружи (страница и так опрашивает сервер), здесь — только отправка и вид.
-
-function when(iso: string): string {
-  return new Date(iso).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
-}
 
 export default function TripChat({
   me,
@@ -53,8 +51,8 @@ export default function TripChat({
 
       {phone && me === "contact" && (
         <div className="rec-row chat-phone">
-          <a className="rec-btn" href={`tel:${phone}`}>Позвонить</a>
-          <a className="rec-btn" href={`sms:${phone}`}>SMS</a>
+          <a className="rec-btn" href={telHref(phone)}>Позвонить</a>
+          <a className="rec-btn" href={`sms:${phoneDigits(phone)}`}>SMS</a>
         </div>
       )}
 
@@ -63,7 +61,7 @@ export default function TripChat({
         {messages.map((m) => (
           <div key={m.seq} className={`chat-msg ${m.author === me ? "chat-mine" : ""}`}>
             <span className="chat-meta">
-              {m.author === me ? "вы" : m.author === "passenger" ? "пассажир" : m.via ?? "контакт"} · {when(m.at)}
+              {m.author === me ? "вы" : m.author === "passenger" ? "пассажир" : m.via ?? "контакт"} · {timeRu(m.at)}
             </span>
             <span className="chat-text">{m.text}</span>
           </div>

@@ -269,6 +269,37 @@ try {
     eq((await share.resolveShare(lookup, null, 7)).ok, true, "дальше — по сессии без ключа");
     eq((await share.resolveShare(lookup, null, 8)).ok, false, "чужая сессия — нет");
 
+    // ⚠️ Привязка — к ТОМУ, к кому привязана, а не «к кому-то». «Поездки знакомых»
+    // отбираются по `viewer_user_id = вошедший`, и обещание «эта поездка есть и в вашем
+    // списке» при чужой привязке — враньё: человек ждёт поездку там, где её нет.
+    // Раньше признак стоял «привязана к кому угодно», и второй зритель с тем же ключом
+    // видел чужое обещание.
+    v = await share.resolveShare(lookup, verifier, 8, startedAt);
+    eq(v.ok, true, "чужой вошедший с ключом поездку видит");
+    eq(v.ok && v.view.boundToViewer, false, "но привязка — не его: в «поездках знакомых» её нет");
+    v = await share.resolveShare(lookup, verifier, null, startedAt);
+    eq(v.ok && v.view.boundToViewer, false, "анонимному зрителю «есть в вашем списке» не обещают");
+    v = await share.resolveShare(lookup, null, 7, startedAt);
+    eq(v.ok && v.view.boundToViewer, true, "а привязанный видит: поездка в его списке есть");
+
+    // ⚠️ Счётчик просмотров считает ОТКРЫТИЯ, а не опросы страницы. Страница опрашивает
+    // сервер каждые 10 с (чат, живой трек), и пассажир в своей панели видел «открывали
+    // 47 раз» у одного человека — по шести в минуту. Опрос помечен клиентом; без метки
+    // поведение прежнее (считается), чтобы старый клиент не потерял открытия.
+    const { rows: [vc0] } = await pool.query(
+      `SELECT view_count, last_viewed_at FROM track.share WHERE lookup_id = $1`, [lookup]);
+    const later = new Date(startedAt.getTime() + 60_000);
+    await share.resolveShare(lookup, verifier, null, later, true);
+    const { rows: [vc1] } = await pool.query(
+      `SELECT view_count, last_viewed_at FROM track.share WHERE lookup_id = $1`, [lookup]);
+    eq(vc1.view_count, vc0.view_count, "опрос страницы не увеличивает счётчик открытий");
+    eq(vc1.last_viewed_at?.getTime(), vc0.last_viewed_at?.getTime(), "опрос не двигает время последнего просмотра");
+    await share.resolveShare(lookup, verifier, null, later, false);
+    const { rows: [vc2] } = await pool.query(
+      `SELECT view_count, last_viewed_at FROM track.share WHERE lookup_id = $1`, [lookup]);
+    eq(vc2.view_count, vc0.view_count + 1, "а обычное открытие — увеличивает счётчик");
+    eq(vc2.last_viewed_at?.getTime(), later.getTime(), "и двигает время последнего просмотра");
+
     // лестница на времени поездки: silenceMin молчания → тревога
     const min = (n) => new Date(startedAt.getTime() + n * 60_000);
     await pool.query(`UPDATE track.trip SET last_point_at = $2 WHERE id = $1`, [trip.id, startedAt]);

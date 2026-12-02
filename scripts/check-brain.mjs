@@ -781,6 +781,69 @@ const PRIMITIVES = [
       ["scripts/check-track.mjs", /maint\.runSteps\(/],
     ],
   },
+  {
+    // Номер как цифры и ссылка «позвонить».
+    //
+    // ⚠️ Правило «из номера убирается всё, чем номер не набрать» было написано в
+    // ЧЕТЫРЁХ местах и в двух видах: как своя функция в `components/CallPhones.tsx` и
+    // `components/CabinetStaff.tsx` и как инлайн-шаблон в `components/CabinetOwner.tsx`
+    // и `components/Favorites.tsx`. Плюс серверная половина того же правила — в
+    // `lib/track-chat.ts` (номер для связи поездки).
+    //
+    // Почему это не «на вкус»: ссылка «позвонить» — это то, по которому человек
+    // дозванивается. Расхождение копий не выглядит ошибкой (обе ссылки выглядят
+    // одинаково), но одна из них может уйти в звонилку с мусором внутри — и человек
+    // услышит «неверный номер», которого не было.
+    //
+    // ⚠️ `phoneDigits` и `telHref` — ОДНО правило в двух видах, а не два правила:
+    // цифры — это значение номера, `tel:` — обёртка ссылки. Потому и живут рядом.
+    what: "номер как цифры",
+    owner: "lib/phone-key.ts",
+    def: defOf("phoneDigits"),
+    users: [
+      ["lib/track-chat.ts", /from "\.\/phone-key\.ts"/],
+      ["components/TripChat.tsx", /from "@\/lib\/phone-key"/],
+    ],
+  },
+  {
+    what: "ссылка «позвонить» (tel:)",
+    owner: "lib/phone-key.ts",
+    def: defOf("telHref"),
+    users: [
+      ["components/CallPhones.tsx", /from "@\/lib\/phone-key"/],
+      ["components/CabinetStaff.tsx", /from "@\/lib\/phone-key"/],
+      ["components/CabinetOwner.tsx", /from "@\/lib\/phone-key"/],
+      ["components/Favorites.tsx", /from "@\/lib\/phone-key"/],
+      ["components/TripChat.tsx", /from "@\/lib\/phone-key"/],
+    ],
+  },
+  {
+    // Формат даты и времени на экране.
+    //
+    // ⚠️ Правило «короткая дата + время» было написано в ЧЕТЫРЁХ местах (три — своим
+    // помощником, одно — инлайном), а «только время» — в ДВУХ. Персонал и пассажир
+    // смотрят одни и те же даты: когда заявка пришла, когда её рассмотрели, когда ехали.
+    // Разъезд двух копий выглядел бы не ошибкой, а просто «другим видом» — и человек
+    // решил бы, что это разные события.
+    what: "дата и время на экране",
+    owner: "lib/format.ts",
+    def: defOf("dateTimeRu"),
+    users: [
+      ["components/CabinetStaff.tsx", /from "@\/lib\/format"/],
+      ["components/CabinetComments.tsx", /from "@\/lib\/format"/],
+      ["components/CabinetOwner.tsx", /from "@\/lib\/format"/],
+      ["app/(app)/poezdki/page.tsx", /from "@\/lib\/format"/],
+    ],
+  },
+  {
+    what: "время на экране",
+    owner: "lib/format.ts",
+    def: defOf("timeRu"),
+    users: [
+      ["components/TripView.tsx", /from "@\/lib\/format"/],
+      ["components/TripChat.tsx", /from "@\/lib\/format"/],
+    ],
+  },
 ];
 
 for (const p of PRIMITIVES) {
@@ -1567,6 +1630,145 @@ for (const g of LIMIT_GROUPS) {
         );
       }
     }
+  }
+}
+
+// ── 5.13 Ссылка «позвонить» и формат даты: одно правило — один экземпляр ─────────────────
+//
+// Два правила, которые до 2026-12-02 жили копиями в потребителях:
+//
+//   • «номер как цифры» (ссылка «позвонить») — четыре копии в компонентах плюс
+//     серверная половина в `lib/track-chat.ts` (номер для связи поездки);
+//   • «дата и время на экране» — четыре копии, и «только время» — ещё две.
+//
+// ⚠️ Копия ищется ПО ВСЕМ файлам (тот же урок, что в §5.5, §5.7, §5.9, §5.10, §5.11,
+// §5.12): список адресов закрытый — значит копия в третьем месте прошла бы молча.
+//
+// ⚠️ Списка примитивов выше мало. Он проверяет, что правило ОПРЕДЕЛЕНО один раз и что
+// потребитель импортирует канонический модуль. Но импорт есть и копия рядом — тоже
+// есть: `components/CallPhones.tsx` звал `phoneKey` из канона и тут же держал свою
+// функцию `telHref`. Поэтому здесь дополнительно: потребитель ЗОВЁТ канонический
+// экземпляр, и копии правила нет нигде.
+{
+  // Правило 1: номер как цифры и ссылка «позвонить».
+  {
+    const OWNER = "lib/phone-key.ts";
+    const CONSUMERS = [
+      ["components/CallPhones.tsx", "telHref"],
+      ["components/CabinetStaff.tsx", "telHref"],
+      ["components/CabinetOwner.tsx", "telHref"],
+      ["components/Favorites.tsx", "telHref"],
+      ["components/TripChat.tsx", "telHref"],
+      ["lib/track-chat.ts", "phoneDigits"],
+    ];
+    for (const [file, name] of CONSUMERS) {
+      const code = codeByFile.get(file);
+      if (code === undefined) {
+        fail(`правило: ссылка «позвонить» — потребитель ${file} не найден`);
+      } else if (new RegExp(`\\b${name}\\(`).test(code)) {
+        ok(`правило: ссылка «позвонить» — ${file} зовёт «${name}»`);
+      } else {
+        fail(`правило: ссылка «позвонить» — ${file} не зовёт «${name}»`);
+      }
+    }
+    // Своя чистка номера — копия правила. Ищется по ВСЕМ файлам.
+    const copies = [];
+    for (const [f, code] of codeByFile) {
+      if (f === OWNER) continue;
+      if (/replace\(\/\[\^\\d\+\]\/g/.test(code)) copies.push(f);
+    }
+    if (copies.length === 0) {
+      ok(`правило: ссылка «позвонить» — копий нет (номер чистится в ${OWNER})`);
+    } else {
+      fail(
+        `правило: ссылка «позвонить» — своя чистка номера в: ${copies.join(", ")} — ` +
+          `правило живёт в ${OWNER}, а копия в потребителе ничего ему не скажет`,
+      );
+    }
+  }
+
+  // Правило 2: дата и время на экране.
+  {
+    const OWNER = "lib/format.ts";
+    const CONSUMERS = [
+      ["components/CabinetStaff.tsx", "dateTimeRu"],
+      ["components/CabinetComments.tsx", "dateTimeRu"],
+      ["components/CabinetOwner.tsx", "dateTimeRu"],
+      ["app/(app)/poezdki/page.tsx", "dateTimeRu"],
+      ["components/TripView.tsx", "timeRu"],
+      ["components/TripChat.tsx", "timeRu"],
+    ];
+    for (const [file, name] of CONSUMERS) {
+      const code = codeByFile.get(file);
+      if (code === undefined) {
+        fail(`правило: дата на экране — потребитель ${file} не найден`);
+      } else if (new RegExp(`\\b${name}\\(`).test(code)) {
+        ok(`правило: дата на экране — ${file} зовёт «${name}»`);
+      } else {
+        fail(`правило: дата на экране — ${file} не зовёт «${name}»`);
+      }
+    }
+    // Своя форматировка даты/времени — копия правила. Ищется по ВСЕМ файлам.
+    //
+    // ⚠️ «Только дата» (`toLocaleDateString`, `components/EntryComments.tsx`) — ДРУГОЕ
+    // правило: оно пишется один раз, и ловить его здесь нельзя — слив разных правил в
+    // одну проверку означал бы, что правка одного тихо меняет другое.
+    const copies = [];
+    for (const [f, code] of codeByFile) {
+      if (f === OWNER) continue;
+      if (/toLocaleString\("ru-RU"/.test(code)) copies.push(`${f}: своя дата со временем`);
+      if (/toLocaleTimeString\("ru-RU"/.test(code)) copies.push(`${f}: своё время`);
+    }
+    if (copies.length === 0) {
+      ok(`правило: дата на экране — копий нет (формат живёт в ${OWNER})`);
+    } else {
+      fail(
+        `правило: дата на экране — своя форматировка в: ${copies.join(", ")} — ` +
+          `правило живёт в ${OWNER}, а копия в потребителе ничего ему не скажет`,
+      );
+    }
+  }
+}
+
+// ── 5.14 Счётчик просмотров: опрос страницы — не открытие ──────────────────────────────
+//
+// ⚠️ Что здесь. Пассажир видит в панели «открывали N раз», и N — обещание, что счётчик
+// считает ОТКРЫТИЯ. Страница просмотра поездки опрашивает сервер каждые 10 секунд
+// (чат, живой трек), и без метки опроса один открытый документ считался открытием шесть
+// раз в минуту: пассажиру показывалось то, чего не было.
+//
+// ⚠️ Правило разделения живёт в ДВУХ местах — клиент помечает, сервер считает, — и
+// связаны они одним полем `poll`. Проверяется, что поле на месте с обеих сторон: убрать
+// его с одной стороны — значит либо вернуть счётчик опросов, либо перестать считать
+// открытия вовсе. Серверная половина (что опрос не считается, а открытие считается)
+// проверяется сценариями на живой базе в `scripts/check-track.mjs`.
+{
+  const CLIENT = "components/TripView.tsx";
+  const ROUTE = "app/(app)/api/t/[lookup]/route.ts";
+  const client = codeByFile.get(CLIENT);
+  const route = codeByFile.get(ROUTE);
+
+  if (client === undefined) {
+    fail(`правило: счётчик просмотров — страница просмотра ${CLIENT} не найдена`);
+  } else if (/JSON\.stringify\(\{ verifier, poll \}\)/.test(client)) {
+    ok(`правило: счётчик просмотров — ${CLIENT} помечает запрос (открытие или опрос)`);
+  } else {
+    fail(
+      `правило: счётчик просмотров — ${CLIENT} не помечает запрос полем poll: ` +
+        "страница опрашивает сервер каждые 10 секунд, и без метки опроса счётчик " +
+        "открытий рос бы на шесть в минуту у одного человека",
+    );
+  }
+
+  if (route === undefined) {
+    fail(`правило: счётчик просмотров — роут просмотра ${ROUTE} не найден`);
+  } else if (/body\.poll === true/.test(route) && /, poll\)/.test(route)) {
+    ok(`правило: счётчик просмотров — ${ROUTE} читает метку и передаёт её серверу`);
+  } else {
+    fail(
+      `правило: счётчик просмотров — ${ROUTE} не читает метку опроса или не передаёт её ` +
+        "в resolveShare: без неё опрос снова станет открытием",
+    );
   }
 }
 

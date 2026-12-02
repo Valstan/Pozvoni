@@ -1,6 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import { telHref } from "@/lib/phone-key";
 
 // Избранное (B4): звезда на карточке и секция «Моё» на /nomera.
 //
@@ -98,7 +99,7 @@ export function FavoritesBar({ items }: { items: FavItem[] }) {
           <li key={it.id} className="favs-row">
             <span className="favs-name">{it.name}</span>
             {it.phones.map((p) => (
-              <a key={p} className="dir-phone" href={`tel:${p.replace(/[^\d+]/g, "")}`}>
+              <a key={p} className="dir-phone" href={telHref(p)}>
                 {p}
               </a>
             ))}
