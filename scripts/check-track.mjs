@@ -49,6 +49,9 @@ const sched = await import("../lib/track-scheduler.ts");
 // Календарная дата суток — общий примитив (`lib/day.ts`), а не своя копия в гейте:
 // гейт, который проверяет «один экземпляр правила», не должен держать второй.
 const { utcDay } = await import("../lib/day.ts");
+// Предел пачки — у владельца (`lib/track-limits.ts`), а не через переэкспорт из модуля
+// поездки: у границы один владелец и один путь импорта (гейт `check:brain`, §5.23).
+const { MAX_BATCH } = await import("../lib/track-limits.ts");
 
 let failed = 0;
 const ok = (m) => console.log(`✓ ${m}`);
@@ -1663,9 +1666,9 @@ try {
       ? ok("в закрытую поездку дописать нельзя")
       : fail("закрытая поездка приняла точку");
 
-    const tooMany = await trips.ingestPoints(h.tripId, h.writeToken, batch(0, trips.MAX_BATCH + 1));
+    const tooMany = await trips.ingestPoints(h.tripId, h.writeToken, batch(0, MAX_BATCH + 1));
     (!tooMany.ok && tooMany.reason === "too_many")
-      ? ok(`пачка больше ${trips.MAX_BATCH} отклонена`)
+      ? ok(`пачка больше ${MAX_BATCH} отклонена`)
       : fail("слишком большая пачка принята");
 
     // Убираем эту поездку, чтобы не мешать проверкам ретеншна ниже.
