@@ -7,6 +7,7 @@ import {
   closeSegment,
   decide,
   newSamplerState,
+  POLICY,
   toApiPoint,
   type Fix,
   type SamplerState,
@@ -60,8 +61,6 @@ const FLUSH_POINTS = 25;
 // срабатываний за владельцем. Здесь они собраны в одном месте, чтобы правка была правкой
 // числа, а не поиском по коду.
 const IDLE = {
-  /** Ниже этой скорости считаем, что стоим (та же величина, что в политике выборки). */
-  speedMs: 1,
   /** Сколько стоять до первого напоминания. */
   firstMs: 10 * 60_000,
   /** Пауза между напоминаниями. */
@@ -211,9 +210,19 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     setAccuracyM(Math.round(pos.coords.accuracy));
 
     // Движение сбрасывает лестницу напоминаний: человек явно едет, спрашивать не о чем.
+    //
+    // ⚠️ Порог «едем / стоим» — ТОТ ЖЕ, что в политике записи точек (`POLICY.stopSpeedMs`,
+    // `lib/track-sampling.ts`): «ниже этой скорости считаем, что стоим». Политика и лестница
+    // отвечают на один вопрос (стоит человек или едет), и потому порог должен быть один.
+    //
+    // Раньше он был написан здесь руками (`IDLE.speedMs`), и комментарий прямо говорил, что
+    // это «та же величина, что в политике выборки» — то есть автор знал, что правило одно, и
+    // всё равно продублировал его. Стоило порогу сдвинуться в политике — и лестница
+    // напоминаний продолжала бы считать движением по старой мере: человек едет, а приложение
+    // спрашивает «вы ещё записываете?». Теперь обе половины берут канонический экземпляр.
     const speed = typeof pos.coords.speed === "number" && !Number.isNaN(pos.coords.speed)
       ? pos.coords.speed : null;
-    if (speed !== null && speed >= IDLE.speedMs) {
+    if (speed !== null && speed >= POLICY.stopSpeedMs) {
       movingSince.current = Date.now();
       if (nagAt.current !== null) { nagAt.current = null; setNagCount(0); }
     }
@@ -222,8 +231,9 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
       lat: pos.coords.latitude,
       lng: pos.coords.longitude,
       accuracyM: pos.coords.accuracy,
-      speedMs: typeof pos.coords.speed === "number" && !Number.isNaN(pos.coords.speed)
-        ? pos.coords.speed : null,
+      // Скорость уже посчитана выше — то же самое выражение было написано дважды, и две
+      // копии разошлись бы при первой же правке проверки «браузер дал скорость или нет».
+      speedMs: speed,
       tMs: Date.now() - s.startedAtMs,
     };
 
