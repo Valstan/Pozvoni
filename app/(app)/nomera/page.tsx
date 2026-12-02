@@ -18,6 +18,7 @@ import {
   type EntryCategory,
 } from "@/lib/sites";
 import { CATEGORY_LABELS, DIRECTORY_SLICE, shelfByKey } from "@/lib/shelves";
+import { MAX_SEARCH_QUERY } from "@/lib/form-limits";
 import { crowdReady, entryStats } from "@/lib/crowd-signals";
 import { currentUser } from "@/lib/session";
 import { marketReady, myClaims } from "@/lib/market";
@@ -95,9 +96,11 @@ export default async function NomeraPage({
   // Поиск `?q=` и чипсы `?cat=` — серверные, без JS: работают и с выключенными скриптами,
   // и индексируются как обычные адреса. Мусор в `cat` игнорируется, как мусор в `scope`:
   // человек приходит по ссылке из мессенджера, где адрес мог обрезаться.
-  const q = textOf(params.q, 80);
+  // ⚠️ Границы поискового запроса — общими правилами (`lib/form-limits.ts`): те же числа
+  // стоят в поле поиска, и правило обязано быть одно.
+  const q = textOf(params.q, MAX_SEARCH_QUERY);
   const chipCats = categories ?? [...CATEGORIES];
-  const activeCat = chipCats.find((c) => c === textOf(params.cat, 80).toLowerCase()) ?? null;
+  const activeCat = chipCats.find((c) => c === textOf(params.cat, MAX_SEARCH_QUERY).toLowerCase()) ?? null;
 
   // Заголовки категорий над секциями нужны, только когда категорий больше одной: над
   // единственной полкой «Магазины» заголовок «Магазины» не сообщает ничего сверх того,
@@ -242,7 +245,7 @@ export default async function NomeraPage({
             type="search"
             name="q"
             defaultValue={q}
-            maxLength={80}
+            maxLength={MAX_SEARCH_QUERY}
             placeholder="название, адрес или номер"
           />
           <button className="dir-filter-btn" type="submit">

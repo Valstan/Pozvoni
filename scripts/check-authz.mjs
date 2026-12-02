@@ -34,6 +34,14 @@ import { publishedEntry } from "../lib/published-entry.ts";
 import { updateMonth } from "../lib/entry-trust.ts";
 import { utcDay, utcDayStart } from "../lib/day.ts";
 import { cleanText } from "../lib/comment-text.ts";
+import {
+  MAX_ADDRESS,
+  MAX_DESCRIPTION,
+  MAX_HOURS,
+  MAX_PRICE_LABEL,
+  MAX_PRICE_VALUE,
+  MAX_PRICES,
+} from "../lib/form-limits.ts";
 
 let failed = 0;
 const ok = (m) => console.log(`✓ ${m}`);
@@ -484,6 +492,57 @@ eq(acceptablePhone(""), false, "номер в очередь правок: пу�
   eq(await updateOwnCard(payload, 42, 99, { description: "нет такой" }), false,
     "правка карточки: несуществующей карточки — отказ");
   eq(updates.length, 1, "правка карточки: несуществующую тоже не пишем");
+}
+
+// ── 12a. Границы формы карточки — обрезка ровно по тем числам, что и раньше ─────────────
+//
+// ⚠️ Правка перевела числа границ в `lib/form-limits.ts` (одно место вместо двух-трёх),
+// и внешнее поведение обязано остаться прежним ДО СИМВОЛЯ. Проверка зовёт настоящую
+// функцию с подставным payload и меряет, что именно попало в запись: обрезка по краям,
+// потолок цен, длины полей.
+//
+// Это не «проверка константы на равенство» (такая проверка заморозила бы числа и мешала
+// владельцу их менять) — это проверка ПОВЕДЕНИЯ: столько-то символов обрезано, столько-то
+// цен записано.
+{
+  const updates = [];
+  const payload = {
+    findByID: async () => ({ id: 7, owner: 42, phones: [] }),
+    update: async (args) => {
+      updates.push(args);
+      return { docs: [] };
+    },
+  };
+
+  const longPrices = Array.from({ length: MAX_PRICES + 5 }, (_, i) => ({
+    label: `Цена ${i}`,
+    value: "от 100 ₽",
+  }));
+  await updateOwnCard(payload, 42, 7, {
+    description: "я".repeat(MAX_DESCRIPTION + 40),
+    address: "у".repeat(MAX_ADDRESS + 40),
+    hours: "ч".repeat(MAX_HOURS + 40),
+    prices: longPrices,
+  });
+  const data = updates[updates.length - 1].data;
+
+  eq(data.description.length, MAX_DESCRIPTION, "граница формы: описание обрезано по потолку");
+  eq(data.address.length, MAX_ADDRESS, "граница формы: адрес обрезан по потолку");
+  eq(data.hours.length, MAX_HOURS, "граница формы: часы обрезаны по потолку");
+  eq(data.prices.length, MAX_PRICES, "граница формы: цен записано ровно до потолка");
+  eq(data.prices[0].label, "Цена 0", "граница формы: первые цены не тронуты");
+
+  await updateOwnCard(payload, 42, 7, {
+    prices: [{ label: "я".repeat(MAX_PRICE_LABEL + 20), value: "я".repeat(MAX_PRICE_VALUE + 20) }],
+  });
+  const one = updates[updates.length - 1].data.prices[0];
+  eq(one.label.length, MAX_PRICE_LABEL, "граница формы: название цены обрезано по потолку");
+  eq(one.value.length, MAX_PRICE_VALUE, "граница формы: значение цены обрезано по потолку");
+
+  // Пустой список цен — это решение владельца «убрать все», а не «не трогать».
+  await updateOwnCard(payload, 42, 7, { prices: [] });
+  eq(updates[updates.length - 1].data.prices.length, 0,
+    "граница формы: пустой список цен затирает цены, а не молчит");
 }
 
 // ── 13. Правила доступа коллекции `entries` — самой большой поверхности записи ─────────

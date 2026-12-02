@@ -9,6 +9,7 @@ import {
 } from "@/lib/entry-edits";
 import { commentsReady, demandByOwner, hideByStaff, restoreByStaff } from "@/lib/comments";
 import { idOf } from "@/lib/request-input";
+import { MAX_WORKERS } from "@/lib/form-limits";
 
 // Действия кабинета. Владелец: card (правка своей карточки), seen/done (вызов),
 // comment_demand (требование удалить комментарий о своей карточке).
@@ -63,7 +64,11 @@ export async function POST(request: Request) {
       if (!mine) return bad("Это не ваша карточка.", 403);
       if (body.action === "worker_add") {
         const w = await addWorker(id, typeof body.name === "string" ? body.name : "");
-        return w ? NextResponse.json({ ok: true, worker: w }) : bad("Имя от 2 символов, не больше 30 работников.");
+        // ⚠️ Потолок работников — общим правилом (`MAX_WORKERS`, `lib/form-limits.ts`).
+        // Здесь стояло число словами: «не больше 30 работников». Стоило потолку сдвинуться —
+        // и персоналу показывали бы неверное правило, то есть человек получил бы отказ по
+        // правилу, которого нет.
+        return w ? NextResponse.json({ ok: true, worker: w }) : bad(`Имя от 2 символов, не больше ${MAX_WORKERS} работников.`);
       }
       // ⚠️ Идентификатор работника проверяется по форме, а не «как придёт». Нецелое
       // значение в `integer`-параметре — это ошибка разбора базы («неверный синтаксис для

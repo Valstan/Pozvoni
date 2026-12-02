@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { CATEGORY_LABELS } from "@/lib/category-labels";
 import type { EntryCategory } from "@/lib/sites";
+import { MAX_ORG_NAME } from "@/lib/form-limits";
 
 // Поле «Организация» с подсказками — решение владельца 2026-09-10: «начинаешь набивать, и
 // если есть похожие — в выпадашке подсказки, если такое такси уже есть».
@@ -122,7 +123,11 @@ export default function OrgPicker({
         autoComplete="off"
         required
         minLength={2}
-        maxLength={120}
+        // ⚠️ Верхняя граница — общая (`MAX_ORG_NAME`, `lib/form-limits.ts`): сервер обрезает
+        // название по тому же числу. Нижняя — намеренно своя: браузер считает `minlength` в
+        // сыром значении, а сервер — в обрезанном, и свести их изменило бы внешнее
+        // поведение (приняли бы меньше названий, чем раньше).
+        maxLength={MAX_ORG_NAME}
         placeholder="начните набирать: «Стрела», «Ромашка»…"
         value={value}
         onChange={(e) => onChange(e.target.value)}

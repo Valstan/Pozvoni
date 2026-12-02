@@ -3,6 +3,7 @@ import { createRequest, marketReady } from "@/lib/market";
 import { limited } from "@/lib/rate-limit";
 import { publishedEntry } from "@/lib/published-entry";
 import { idOf, honeypotFilled, textOf } from "@/lib/request-input";
+import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE } from "@/lib/form-limits";
 
 // Вызов из приложения с адресом (спринт 8, п.3): «звонит и сразу свой адрес вводил».
 // Тело: { entryId, address, lat?, lng?, phone, note? }. Входа не требует — клиент бизнеса
@@ -23,9 +24,11 @@ export async function POST(request: Request) {
   if (honeypotFilled(body.website)) return NextResponse.json({ ok: true });
 
   const entryId = idOf(body.entryId);
-  const address = textOf(body.address, 200);
-  const phone = textOf(body.phone, 30);
-  const note = textOf(body.note, 300);
+  // ⚠️ Границы полей — общими правилами (`lib/form-limits.ts`): те же числа стоят в форме
+  // вызова, и правило обязано быть одно.
+  const address = textOf(body.address, MAX_ADDRESS);
+  const phone = textOf(body.phone, MAX_PHONE);
+  const note = textOf(body.note, MAX_NOTE);
   const lat = num(body.lat, 56.4, 56.6);
   const lng = num(body.lng, 50.5, 50.9);
   if (entryId === null) return bad("Нужен entryId.");

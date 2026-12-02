@@ -698,6 +698,13 @@ try {
       const w1 = await ratings.addWorker(1, "  водитель   Василий ");
       eq(w1?.name, "водитель Василий", "работник заведён, пробелы схлопнуты");
       eq(await ratings.addWorker(1, "В"), null, "имя из одной буквы — отказ");
+      // ⚠️ Длина имени работника — общим правилом (`MAX_WORKER_NAME`, `lib/form-limits.ts`):
+      // то же число стоит в форме кабинета, и правило обязано быть одно. Проверяем поведение:
+      // сервер обрезает имя по потолку, а не отказывает и не молчит.
+      const { MAX_WORKER_NAME } = await import("../lib/form-limits.ts");
+      const longNamed = await ratings.addWorker(1, "я".repeat(MAX_WORKER_NAME + 25));
+      eq(longNamed?.name.length, MAX_WORKER_NAME, "имя работника обрезано по потолку");
+      if (longNamed) await ratings.removeWorker(1, longNamed.id);
       const d = new Date("2026-09-07T12:00:00Z");
       eq(await ratings.rate(1, 0, "dev-A-0123456789abcdef", 5, d), "ok", "голос фирме");
       eq(await ratings.rate(1, 0, "dev-A-0123456789abcdef", 3, d), "ok", "передумал — тот же голос");
@@ -736,7 +743,10 @@ try {
       // отдельном соединении: пока он взят, добавление обязано ЖДАТЬ. Это и есть
       // утверждение «счёт и вставка идут под одним замком» — и оно проверяется точно.
       {
-        const cap = ratings.MAX_WORKERS;
+        // Потолок работников живёт в `lib/form-limits.ts` — тем же местом, что и границы
+        // форм, и потому читается оттуда, а не из модуля рейтингов.
+        const { MAX_WORKERS } = await import("../lib/form-limits.ts");
+        const cap = MAX_WORKERS;
         await pool.query(`DELETE FROM market.worker WHERE entry_id = $1`, [3]);
         for (let i = 0; i < cap - 1; i += 1) await ratings.addWorker(3, `Работник ${i}`);
         const filled = await pool.query(

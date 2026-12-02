@@ -1076,6 +1076,158 @@ for (const p of PRIMITIVES) {
   }
 }
 
+// ── 5.9 Границы форм и поездки: одно правило — один экземпляр ──────────────────────────
+//
+// Граница формы — правило, о котором должны знать и сервер, и клиент: сервер обрезает по
+// ней значение, а браузер не даёт ввести больше. Пока число написано в обоих местах,
+// правка одной половины разъезжается с другой МОЛЧА: сервер тихо обрезает, а форма
+// показывает другое. Потолок цен у карточки и текст отказа «не больше 30 работников»
+// стоили дороже всего: первый терял цены без объяснения, второй показывал неверное
+// правило.
+//
+// ⚠️ Копия ищется ПО ВСЕМ файлам, а не по списку адресов (тот же урок, что в §5.5 и §5.7):
+// список закрытый — значит копия в третьем месте проходит молча.
+//
+// ⚠️ Числа, которые НЕ граница, в список не попадают. «Не меньше двух символов» (клиент
+// меряет сырое значение, сервер — обрезанное, и сводить их изменило бы внешнее поведение)
+// и «адрес короче трёх символов» — это ДРУГИЕ правила. Поэтому тройка («номеров за
+// предложение») ловится по форме, а не по числу.
+
+const LIMIT_GROUPS = [
+  {
+    what: "границы форм",
+    owner: "lib/form-limits.ts",
+    constants: [
+      ["MAX_ADDRESS", 200],
+      ["MAX_PHONE", 30],
+      ["MAX_NOTE", 300],
+      ["MAX_ORG_NAME", 120],
+      ["MAX_SUGGEST_PHONES", 3],
+      ["MAX_SEARCH_QUERY", 80],
+      ["MAX_ORG_QUERY", 80],
+      ["MAX_DESCRIPTION", 600],
+      ["MAX_HOURS", 120],
+      ["MAX_PRICES", 20],
+      ["MAX_PRICE_LABEL", 80],
+      ["MAX_PRICE_VALUE", 40],
+      ["MAX_WORKERS", 30],
+      ["MAX_WORKER_NAME", 60],
+    ],
+    users: [
+      ["lib/market.ts", /from "\.\/form-limits\.ts"/],
+      ["lib/ratings.ts", /from "\.\/form-limits\.ts"/],
+      ["lib/entry-edits.ts", /from "\.\/form-limits\.ts"/],
+      ["app/(app)/api/suggest/route.ts", /from "@\/lib\/form-limits"/],
+      ["app/(app)/api/order/route.ts", /from "@\/lib\/form-limits"/],
+      ["app/(app)/api/cabinet/route.ts", /from "@\/lib\/form-limits"/],
+      ["app/(app)/api/orgs/route.ts", /from "@\/lib\/form-limits"/],
+      ["app/(app)/nomera/page.tsx", /from "@\/lib\/form-limits"/],
+      ["components/CabinetOwner.tsx", /from "@\/lib\/form-limits"/],
+      ["components/CabinetWorkers.tsx", /from "@\/lib\/form-limits"/],
+      ["components/SuggestForm.tsx", /from "@\/lib\/form-limits"/],
+      ["components/OrgPicker.tsx", /from "@\/lib\/form-limits"/],
+      ["components/EntryActions.tsx", /from "@\/lib\/form-limits"/],
+    ],
+  },
+  {
+    what: "границы поездки",
+    owner: "lib/track-limits.ts",
+    constants: [
+      ["MAX_LABEL", 40],
+      ["MAX_CONTACT_PHONE", 20],
+    ],
+    users: [
+      ["lib/track-share.ts", /from "\.\/track-limits\.ts"/],
+      ["lib/track-chat.ts", /from "\.\/track-limits\.ts"/],
+      ["components/ShareTripPanel.tsx", /from "@\/lib\/track-limits"/],
+    ],
+  },
+];
+
+for (const g of LIMIT_GROUPS) {
+  // 1. Правило определено РОВНО ОДИН РАЗ — у владельца.
+  for (const [name] of g.constants) {
+    const defined = [...codeByFile.entries()].filter(([, code]) => defOf(name).test(code)).map(([f]) => f);
+    if (defined.length === 1 && defined[0] === g.owner) {
+      ok(`граница: ${name} — определена один раз (${g.owner})`);
+    } else {
+      fail(
+        `граница: ${name} — определений ${defined.length} (${defined.join(", ") || "ни одного"}), ` +
+          `ожидался один в ${g.owner}`,
+      );
+    }
+  }
+  // 2. Потребители берут канонический экземпляр, а не свою копию.
+  for (const [file, re] of g.users) {
+    const code = codeByFile.get(file);
+    if (code === undefined) fail(`граница: ${g.what} — потребитель ${file} не найден`);
+    else if (re.test(code)) ok(`граница: ${g.what} — ${file} берёт канонический экземпляр`);
+    else fail(`граница: ${g.what} — ${file} не берёт канонический экземпляр`);
+  }
+}
+
+// 3. Копия правила — число, написанное руками там, где граница.
+//
+// ⚠️ Одно число может означать несколько РАЗНЫХ правил (80 — это и название цены, и длина
+// поискового запроса), и потому запрещено писать руками ЛЮБОЕ из чисел границ: правило
+// обязано быть названо. Иначе «снизь потолок цен — и обрезка поехала».
+//
+// ⚠️ Позиции — те, где границу пишут числом: атрибут поля в форме, длина при чтении тела
+// запроса и обрезка по границе. Другие числа (минимальная длина, длина строки в журнале)
+// сюда не попадают — иначе гейт ругался бы на чужое правило.
+{
+  const LIMIT_VALUES = [...new Set(LIMIT_GROUPS.flatMap((g) => g.constants.map(([, v]) => v)))]
+    .filter((v) => v !== 3);
+  const positions = [
+    (v) => new RegExp(`maxLength=\\{\\s*${v}\\s*\\}`),
+    (v) => new RegExp(`minLength=\\{\\s*${v}\\s*\\}`),
+    (v) => new RegExp(`textOf\\(\\s*[^,()]+,\\s*${v}\\s*\\)`),
+  ];
+  const copies = [];
+  for (const [f, code] of codeByFile) {
+    for (const v of LIMIT_VALUES) {
+      for (const pos of positions) {
+        if (pos(v).test(code)) copies.push(`${f}: число ${v} написано руками`);
+      }
+    }
+  }
+  // Обрезка по границе — сильнее всех: обрезать можно по десяткам причин, и потому
+  // проверяется она у тех, кто берёт границы из канонического модуля.
+  for (const g of LIMIT_GROUPS) {
+    const base = g.owner.split("/").pop().replace(/\.ts$/, "");
+    const importRe = new RegExp(`from\\s+["'][^"']*${base}(\\.ts)?["']`);
+    for (const [f, code] of codeByFile) {
+      if (!importRe.test(code)) continue;
+      for (const v of LIMIT_VALUES) {
+        if (new RegExp(`slice\\(0,\\s*${v}\\s*\\)`).test(code)) copies.push(`${f}: обрезка до ${v} написана руками`);
+      }
+    }
+  }
+  // Два правила, у которых форма сравнения своя: тройка «номеров за предложение» и
+  // потолок цен. Одно число — разные правила, поэтому ловим по форме, а не по числу.
+  const precise = [
+    [/prices\.length\s*<\s*20\b/, "потолок цен у карточки"],
+    [/phones\.length\s*(?:<|<=|>|>=|===|!==)\s*3\b/, "номеров за предложение"],
+  ];
+  for (const [f, code] of codeByFile) {
+    for (const [re, what] of precise) {
+      if (re.test(code)) copies.push(`${f}: ${what} — число написано руками`);
+    }
+  }
+
+  if (copies.length === 0) {
+    ok(
+      `правило: границы форм и поездки — копий нет (числа границ ` +
+        `(${LIMIT_VALUES.join(", ")} и «номеров за предложение») написаны руками только в своём месте)`,
+    );
+  } else {
+    fail(
+      "правило: границы форм и поездки — своя копия правила в: " + copies.join(", ") +
+        " — граница живёт в своём модуле, а копия в потребителе ничего ему не скажет",
+    );
+  }
+}
+
 // ── 6. Ссылки в линзе и реестре ведут в живые файлы ────────────────────────────────────
 
 for (const file of ["docs/PROJECT_MAP.md", "docs/EXPERTS.md", "docs/EXPERT_RUN_TEMPLATE.md"]) {

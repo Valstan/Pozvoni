@@ -20,9 +20,9 @@ import { relationsReady } from "./schema-ready.ts";
 import { deviceRef } from "./crowd-signals.ts";
 import { utcDay } from "./day.ts";
 import { isDbInt } from "./request-input.ts";
+import { MAX_WORKER_NAME, MAX_WORKERS } from "./form-limits.ts";
 
 export const RATING_WINDOW_DAYS = 365;
-export const MAX_WORKERS = 30;
 
 export type Worker = { id: number; name: string; active: boolean };
 
@@ -54,7 +54,10 @@ export function workerLockKey(entryId: number): string {
  * потолок, длина имени, отказ при негодном идентификаторе.
  */
 export async function addWorker(entryId: number, name: string): Promise<Worker | null> {
-  const clean = name.replace(/\s+/g, " ").trim().slice(0, 60);
+  // ⚠️ Длина имени — общим правилом (`MAX_WORKER_NAME`, `lib/form-limits.ts`): то же число
+  // стоит в форме кабинета, и сервер, обрезав имя тихо, оставил бы человека с не тем
+  // именем, которое он только что вписал.
+  const clean = name.replace(/\s+/g, " ").trim().slice(0, MAX_WORKER_NAME);
   if (clean.length < 2) return null;
   // Тот же довод, что и в `removeWorker` ниже: значение, которое база не примет, не
   // должно до неё доходить.

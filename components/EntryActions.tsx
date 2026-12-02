@@ -3,6 +3,7 @@
 import { useState } from "react";
 import AddressSearch from "@/components/AddressSearch";
 import type { Hit } from "@/components/MapView";
+import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE } from "@/lib/form-limits";
 
 // Действия на карточке справочника (спринт 8): «Вызвать с адресом» (если у карточки есть
 // владелец, который вызов увидит) и «Это мой бизнес» (вошедшему, пока владельца нет).
@@ -67,15 +68,15 @@ export default function EntryActions({
           <label>
             Откуда забрать
             <AddressSearch onPick={setHit} />
-            <input name="address" maxLength={200} placeholder="или впишите адрес" defaultValue={hit?.label ?? ""} />
+            <input name="address" maxLength={MAX_ADDRESS} placeholder="или впишите адрес" defaultValue={hit?.label ?? ""} />
           </label>
           <label>
             Ваш телефон — чтобы перезвонили
-            <input name="phone" required maxLength={30} inputMode="tel" placeholder="+7 912 000-00-00" />
+            <input name="phone" required maxLength={MAX_PHONE} inputMode="tel" placeholder="+7 912 000-00-00" />
           </label>
           <label>
             Примечание (не обязательно)
-            <input name="note" maxLength={300} placeholder="подъезд 2, к 18:00" />
+            <input name="note" maxLength={MAX_NOTE} placeholder="подъезд 2, к 18:00" />
           </label>
           <input name="website" tabIndex={-1} autoComplete="off" aria-hidden="true" style={{ position: "absolute", left: "-9999px" }} />
           <p className="share-meta">Адрес и телефон увидит только этот бизнес; через 30 дней вызов удалится.</p>

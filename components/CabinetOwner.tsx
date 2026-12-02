@@ -5,6 +5,14 @@ import type { Entry } from "@/payload-types";
 import type { RequestRow } from "@/lib/market";
 import type { RatingStats } from "@/lib/ratings";
 import CabinetWorkers from "@/components/CabinetWorkers";
+import {
+  MAX_ADDRESS,
+  MAX_DESCRIPTION,
+  MAX_HOURS,
+  MAX_PRICE_LABEL,
+  MAX_PRICE_VALUE,
+  MAX_PRICES,
+} from "@/lib/form-limits";
 
 // Кабинет владельца: карточка (описание, адрес, часы, цены) и вызовы с адресом.
 //
@@ -38,28 +46,31 @@ function CardForm({ entry, rating }: { entry: Entry; rating?: RatingStats }) {
       <div className="suggest-form">
         <label>
           Описание (что делаете, куда ездите)
-          <textarea className="cab-textarea" maxLength={600} value={description} onChange={(e) => setDescription(e.target.value)} />
+          <textarea className="cab-textarea" maxLength={MAX_DESCRIPTION} value={description} onChange={(e) => setDescription(e.target.value)} />
         </label>
         <label>
           Адрес
-          <input maxLength={200} placeholder="ул. Ленина, 31" value={address} onChange={(e) => setAddress(e.target.value)} />
+          <input maxLength={MAX_ADDRESS} placeholder="ул. Ленина, 31" value={address} onChange={(e) => setAddress(e.target.value)} />
         </label>
         <label>
           Часы работы
-          <input maxLength={120} placeholder="круглосуточно / 8:00–20:00" value={hours} onChange={(e) => setHours(e.target.value)} />
+          <input maxLength={MAX_HOURS} placeholder="круглосуточно / 8:00–20:00" value={hours} onChange={(e) => setHours(e.target.value)} />
         </label>
         <div>
           <span className="share-meta">Цены (справочные, не оферта)</span>
           {prices.map((p, i) => (
             <div key={i} className="rec-row cab-price">
-              <input maxLength={80} placeholder="по городу" value={p.label}
+              <input maxLength={MAX_PRICE_LABEL} placeholder="по городу" value={p.label}
                 onChange={(e) => setPrices(prices.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))} />
-              <input maxLength={40} placeholder="от 100 ₽" value={p.value}
+              <input maxLength={MAX_PRICE_VALUE} placeholder="от 100 ₽" value={p.value}
                 onChange={(e) => setPrices(prices.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))} />
               <button className="share-revoke" type="button" onClick={() => setPrices(prices.filter((_, j) => j !== i))}>убрать</button>
             </div>
           ))}
-          {prices.length < 20 && (
+          {/* ⚠️ Потолок цен — общий (`MAX_PRICES`, `lib/form-limits.ts`): сервер обрезает список
+              по тому же числу. Пока число стояло здесь отдельно, снижение потолка приводило бы
+              к тихой потере цен — форма показывала бы «сохранено», а пропало бы всё сверх. */}
+          {prices.length < MAX_PRICES && (
             <button className="share-revoke" type="button" onClick={() => setPrices([...prices, { label: "", value: "" }])}>+ добавить цену</button>
           )}
         </div>

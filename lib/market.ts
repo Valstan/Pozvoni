@@ -11,6 +11,14 @@ import type { Payload } from "payload";
 import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
 import { textOf, isDbInt } from "./request-input.ts";
+import {
+  MAX_ADDRESS,
+  MAX_DESCRIPTION,
+  MAX_HOURS,
+  MAX_PRICE_LABEL,
+  MAX_PRICE_VALUE,
+  MAX_PRICES,
+} from "./form-limits.ts";
 import type { Entry } from "../payload-types.ts";
 
 export const REQUEST_RETENTION_DAYS = 30;
@@ -289,17 +297,23 @@ export async function updateOwnCard(payload: Payload, userId: number, entryId: n
   // одним отличием: поле, которого нет, — это `undefined`, а не пустая строка, иначе
   // правка карточки затерла бы незатронутое поле пустым значением.
   const clean = (s: string | undefined, max: number) => (typeof s === "string" ? textOf(s, max) : undefined);
+  // ⚠️ Границы полей и потолок цен — общими правилами (`lib/form-limits.ts`), а не числами
+  // здесь: те же числа стоят в форме кабинета, и правило обязано быть одно. Правка одной
+  // половины разъезжалась с другой молча — сервер обрезал, а форма показывала другое.
   const prices = patch.prices
-    ?.map((p) => ({ label: clean(p.label, 80) ?? "", value: clean(p.value, 40) ?? "" }))
+    ?.map((p) => ({
+      label: clean(p.label, MAX_PRICE_LABEL) ?? "",
+      value: clean(p.value, MAX_PRICE_VALUE) ?? "",
+    }))
     .filter((p) => p.label && p.value)
-    .slice(0, 20);
+    .slice(0, MAX_PRICES);
   await payload.update({
     collection: "entries",
     id: entryId,
     data: {
-      ...(patch.description !== undefined ? { description: clean(patch.description, 600) } : {}),
-      ...(patch.address !== undefined ? { address: clean(patch.address, 200) } : {}),
-      ...(patch.hours !== undefined ? { hours: clean(patch.hours, 120) } : {}),
+      ...(patch.description !== undefined ? { description: clean(patch.description, MAX_DESCRIPTION) } : {}),
+      ...(patch.address !== undefined ? { address: clean(patch.address, MAX_ADDRESS) } : {}),
+      ...(patch.hours !== undefined ? { hours: clean(patch.hours, MAX_HOURS) } : {}),
       ...(prices ? { prices } : {}),
     },
     overrideAccess: true,
