@@ -33,12 +33,22 @@ export default function CabinetWorkers({ entryId, workers, avg, count }: {
 
   async function add() {
     const j = await act({ action: "worker_add", name });
-    if (j?.worker) { setList([...list, { ...j.worker, avg: 0, count: 0 }]); setName(""); }
+    const w = j?.worker;
+    // ⚠️ Функциональная форма: `list` из замыкания — снимок на момент нажатия, а ответ
+    // приходит ПОСЛЕ сетевого запроса. Пока здесь стояло `setList([...list, …])`, два
+    // действия подряд (добавить и убрать) затирали друг друга: второе опиралось на список,
+    // каким он был ДО первого, — и интерфейс показывал не то, что в базе.
+    if (w) {
+      setList((prev) => [...prev, { ...w, avg: 0, count: 0 }]);
+      setName("");
+    }
   }
 
   async function remove(workerId: number) {
     const j = await act({ action: "worker_remove", workerId });
-    if (j) setList(list.filter((w) => w.id !== workerId));
+    // То же и здесь: убранный работник возвращался в список, если параллельно с ним
+    // убрали другого — список правился по снимку, а не по актуальному состоянию.
+    if (j) setList((prev) => prev.filter((w) => w.id !== workerId));
   }
 
   return (

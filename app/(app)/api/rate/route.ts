@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { rate, ratingsReady } from "@/lib/ratings";
 import { publishedEntry } from "@/lib/published-entry";
+import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
 import { isOwnCard } from "@/lib/entry-owner";
 import { sessionUserId } from "@/lib/session";
@@ -29,14 +30,21 @@ export async function POST(request: Request) {
 
   // Потолка не было: каждый POST идёт в пул соединений, общий с приёмом трасс. Ключ —
   // ресурс, а не клиент (адресов посетителей приложение намеренно не читает).
-  if (limited(`rate:${entryId}`, 30) || limited("rate:all", 300, 60 * 60_000)) {
+  //
+  // ⚠️ Потолок карточки — ПОСЛЕ подтверждения карточки (общее правило —
+  // `chargeCardBudget`, `lib/card-limit.ts`): идентификатор карточки приходит из тела, и
+  // 30 запросов в минуту к произвольному целому числу выжигали лимит чужой карточки, а
+  // её посетитель получал 429. Общий (сайтовый) потолок стоит раньше и списывается всегда.
+  if (limited("rate:all", 300, 60 * 60_000)) {
     return bad("Слишком часто — попробуйте позже.", 429);
   }
 
   if (!(await ratingsReady())) return bad("Оценки пока недоступны.", 503);
 
-  const entry = await publishedEntry(entryId);
-  if (!entry) return bad("Номер не найден.", 404);
+  const charged = await chargeCardBudget("rate", entryId, 30, () => publishedEntry(entryId));
+  if (charged.over) return bad("Слишком часто — попробуйте позже.", 429);
+  if (!charged.card) return bad("Номер не найден.", 404);
+  const entry = charged.card;
   if (!entry.owner) return bad("Оценивать можно только бизнес с кабинетом.", 409);
 
   // Конфликт интересов: владелец не оценивает себя. Раньше эндпоинт сессию не читал вовсе,
