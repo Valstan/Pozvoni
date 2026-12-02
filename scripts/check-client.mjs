@@ -1,0 +1,265 @@
+// Проверка клиентского состояния записи поездки — детерминированными сценариями, без
+// браузера и без базы.
+//
+// Запуск: npm run check:client   (ничего не нужно, кроме node)
+//
+// ⚠️ Зачем отдельно от check-sampling. Проверка политики записи — про то, КАКИЕ точки
+// пишутся. Эта — про то, что с ними происходит потом: как они лежат в очереди, как уходят
+// на сервер и что происходит, когда человек закрывает поездку. Обе вещи решают одно —
+// дойдёт ли записанная точка до базы, — но проверяются разными сценариями.
+//
+// ⚠️ Почему это не «тест компонента». Правило доставки и правило хранения лежат в
+// `lib/track-client.ts` — модуле без React, без сети и без базы: хранилище и отправка
+// приходят снаружи. Поэтому здесь подставляется хранилище, которое бросает, и отправка,
+// которая отвечает не сразу, — и видно, что происходит с очередью и с порядком действий.
+
+import {
+  browserStore,
+  clearSession,
+  createQueueRunner,
+  deliverThenClose,
+  loadQueue,
+  loadSession,
+  LS_QUEUE,
+  LS_SESSION,
+  saveQueue,
+  saveSession,
+  storeGet,
+  storeRemove,
+  storeSet,
+} from "../lib/track-client.ts";
+
+let failed = 0;
+const ok = (m) => console.log(`✓ ${m}`);
+const fail = (m) => { console.error(`✗ ${m}`); failed++; };
+const eq = (a, b, m) => (a === b ? ok(`${m}: ${a}`) : fail(`${m}: получено ${a}, ожидалось ${b}`));
+
+/** Точка-заглушка: правила доставки не смотрят на содержимое, только на количество. */
+const point = (seq) => ({
+  seq,
+  point: { tMs: seq * 1000, latE7: 565120000, lngE7: 507030000, accDm: 80, spdCms: 1000, flags: 0, stopS: 0 },
+});
+
+/** Хранилище в памяти — как настоящее, но без браузера. */
+function memStore() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => void map.set(k, v),
+    removeItem: (k) => void map.delete(k),
+    raw: map,
+  };
+}
+
+/** Хранилище, которое бросает на каждом обращении — приватный режим, запрет хранилища. */
+const brokenStore = {
+  getItem() { throw new Error("SecurityError: доступ к хранилищу запрещён"); },
+  setItem() { throw new Error("SecurityError: доступ к хранилищу запрещён"); },
+  removeItem() { throw new Error("SecurityError: доступ к хранилищу запрещён"); },
+};
+
+// ── хранилище недоступно не роняет запись ────────────────────────────────────────────────
+//
+// ⚠️ Что здесь проверяется. Доступ к `localStorage` бросает исключение в приватном
+// режиме Firefox, при «блокировать данные сайтов» в Chrome и внутри некоторых встроенных
+// браузеров (см. `lib/install-id.ts`). Раньше одно обращение к хранилищу — снятие сессии
+// в `finish()` — было единственным незащищённым во всём репозитории, и бросок прерывал
+// завершение поездки на полпути: поездка на сервере уже закрыта, а экран продолжал
+// показывать «идёт запись».
+{
+  let threw = false;
+  try {
+    eq(storeGet(brokenStore, "k"), null, "чтение из недоступного хранилища — пусто, а не падение");
+    eq(storeSet(brokenStore, "k", "v"), false, "запись в недоступное хранилище — «не записалось»");
+    eq(storeRemove(brokenStore, "k"), false, "снятие из недоступного хранилища — «не снялось»");
+    eq(loadSession(brokenStore), null, "сессия из недоступного хранилища — нет");
+    eq(loadQueue(brokenStore).length, 0, "очередь из недоступного хранилища — пусто");
+  } catch (e) {
+    threw = true;
+    fail(`недоступное хранилище должно переживаться, а не бросать: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  if (!threw) ok("недоступное хранилище не роняет действие человека");
+  // Хранилища нет вовсе (серверный рендер) — то же самое.
+  eq(storeGet(null, "k"), null, "без хранилища чтение — пусто");
+  eq(storeSet(null, "k", "v"), false, "без хранилища запись — «не записалось»");
+  eq(storeRemove(null, "k"), false, "без хранилища снятие — «не снялось»");
+  eq(browserStore(), null, "вне браузера хранилища нет");
+}
+
+// ── сессия и очередь переживают перезагрузку ───────────────────────────────────────────
+{
+  const store = memStore();
+  const s = { tripId: 42, writeToken: "tok", startedAtMs: 1000, nextSeq: 7 };
+  eq(saveSession(store, s), true, "сессия сохранена");
+  eq(JSON.stringify(loadSession(store)), JSON.stringify(s), "сессия прочиталась целой");
+  eq(saveQueue(store, [point(0), point(1)]), true, "очередь сохранена");
+  eq(loadQueue(store).length, 2, "очередь прочиталась целой");
+  eq(clearSession(store), true, "сессия снята");
+  eq(loadSession(store), null, "после снятия сессии её нет");
+}
+
+// ── мусор в хранилище не ломает запись ──────────────────────────────────────────────────
+//
+// ⚠️ Что здесь проверяется. Значение очереди читалось как есть, без проверки на массив:
+// JSON.parse любого мусора, и если это не массив — `queue.push(...)` падал, то есть
+// запись поездки переставала работать целиком, а человек видел «нет связи».
+{
+  const store = memStore();
+  store.raw.set(LS_QUEUE, "42");
+  let threw = false;
+  let queue = null;
+  try { queue = loadQueue(store); } catch (e) { threw = true; fail(`мусор в очереди не должен бросать: ${e}`); }
+  if (!threw) {
+    Array.isArray(queue)
+      ? ok("мусор в очереди — пустая очередь, а не падение")
+      : fail("мусор в очереди прочитан не как массив");
+  }
+  store.raw.set(LS_QUEUE, "{не json");
+  eq(loadQueue(store).length, 0, "нечитаемая очередь — пустая очередь");
+  store.raw.set(LS_SESSION, "{не json");
+  eq(loadSession(store), null, "нечитаемая сессия — сессии нет");
+  store.raw.set(LS_SESSION, "[]");
+  eq(loadSession(store), null, "сессия не-объект — сессии нет");
+}
+
+// ── очередь уходит пачками по пределу сервера ──────────────────────────────────────────
+{
+  const max = 500;
+  const queue = Array.from({ length: 1200 }, (_, i) => point(i));
+  const sizes = [];
+  const runner = createQueueRunner(async (batch) => { sizes.push(batch.length); }, max);
+  const delivery = await runner.send(queue);
+  eq(delivery.sent, 1200, "ушли все точки очереди");
+  eq(delivery.left, 0, "очередь опустела");
+  eq(delivery.complete, true, "доставка полная");
+  eq(sizes.join(","), "500,500,200", "очередь режется пачками по пределу сервера");
+  eq(queue.length, 0, "отправленные точки сняты с очереди");
+}
+
+// ── обрыв связи: очередь не теряется ───────────────────────────────────────────────────
+//
+// ⚠️ Что здесь проверяется. Очередь — единственное место, где лежат неотправленные точки,
+// и потерять их нельзя: на сервере их нет, а человек уже едет.
+{
+  const queue = [point(0), point(1)];
+  const runner = createQueueRunner(async () => { throw new Error("нет связи"); });
+  const delivery = await runner.send(queue);
+  eq(delivery.complete, false, "доставка неполная");
+  eq(delivery.left, 2, "при обрыве остались все точки");
+  eq(queue.length, 2, "при обрыве очередь не тронута");
+}
+
+// ── обрыв связи на второй пачке: первая — принята ──────────────────────────────────────
+{
+  const max = 2;
+  const queue = [point(0), point(1), point(2), point(3)];
+  let calls = 0;
+  const runner = createQueueRunner(async () => {
+    calls += 1;
+    if (calls === 2) throw new Error("нет связи");
+  }, max);
+  const delivery = await runner.send(queue);
+  eq(delivery.sent, 2, "принятая пачка засчитана");
+  eq(delivery.left, 2, "непринятая — осталась в очереди");
+  eq(queue.length, 2, "в очереди осталось ровно непринятое");
+}
+
+// ── отправки идут по одной: вторая ждёт первую ─────────────────────────────────────────
+//
+// ⚠️ Что здесь проверяется. Раньше вторая отправка видела «занято» и УХОДИЛА, ничего не
+// сделав, — её точки оставались в очереди. Теперь она ждёт первую и забирает остаток.
+{
+  const queue = [point(0), point(1)];
+  const order = [];
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  const runner = createQueueRunner(async (batch) => {
+    order.push(`send:${batch.length}`);
+    if (order.length === 1) await gate;
+  });
+  const first = runner.send(queue);
+  const second = runner.send(queue);
+  await new Promise((res) => setTimeout(res, 10));
+  eq(order.length, 1, "вторая отправка ждёт первую, а не идёт следом");
+  release();
+  const [d1, d2] = await Promise.all([first, second]);
+  eq(queue.length, 0, "очередь опустела после обеих отправок");
+  eq(d1.sent + d2.sent, 2, "каждая точка ушла ровно один раз");
+  eq(order.length, 1, "вторая отправка не дублирует: очередь уже пуста");
+}
+
+// ── вторая отправка забирает остаток, а не уходит молча ─────────────────────────────────
+//
+// ⚠️ Что здесь проверяется. Это и есть та самая поломка, из-за которой точки терялись:
+// отправка, которой «занято», выходила молча и оставляла очередь ждать следующего
+// таймера — а до него могло и не дойти.
+{
+  const queue = [point(0), point(1), point(2)];
+  let calls = 0;
+  const runner = createQueueRunner(async () => {
+    calls += 1;
+    if (calls === 1) throw new Error("нет связи");
+  }, 1);
+  const first = runner.send(queue);
+  const second = runner.send(queue);
+  const [d1, d2] = await Promise.all([first, second]);
+  eq(d1.complete, false, "первая отправка не удалась — связь пропала");
+  eq(d1.left, 3, "после обрыва в очереди остались все три точки");
+  eq(d2.complete, true, "вторая отправка ушла за остатком, а не вышла молча");
+  eq(d2.sent, 3, "остаток ушёл целиком");
+  eq(queue.length, 0, "очередь опустела");
+}
+
+// ── закрытие поездки не обгоняет отправку ──────────────────────────────────────────────
+//
+// ⚠️ Что здесь проверяется — главный сценарий. Закрытая поездка точки не принимает:
+// сервер отвечает «поездка уже закрыта». Значит, закрытие обязано идти ПОСЛЕ того, как
+// очередь ушла, — иначе точки, записанные до нажатия «завершить», терялись навсегда, а
+// человек видел «Поездка завершена» и счётчик точек, часть которых никто не получил.
+{
+  const queue = [point(0), point(1)];
+  const order = [];
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  const runner = createQueueRunner(async (batch) => {
+    order.push("points");
+    await gate;
+  });
+  const closing = deliverThenClose(queue, runner, async () => { order.push("close"); });
+  await new Promise((res) => setTimeout(res, 10));
+  eq(order.length, 1, "поездка не закрыта, пока очередь в пути");
+  release();
+  const res = await closing;
+  eq(order.join(","), "points,close", "сначала ушли точки, потом закрылась поездка");
+  eq(res.delivery.complete, true, "доставка полная");
+  eq(res.closed, true, "поездка закрыта");
+}
+
+// ── обрыв связи при завершении: поездка закрывается, но это сказано честно ───────────
+//
+// ⚠️ Что здесь проверяется. «Поездка закрыта, потому что человек её закрыл» — решение
+// человека, а не следствие связи: закрывать надо и при обрыве. Но вызывающий обязан знать,
+// что точки не ушли, — иначе он скажет человеку «точки уйдут сами», а уйти им уже некуда.
+{
+  const queue = [point(0)];
+  const runner = createQueueRunner(async () => { throw new Error("нет связи"); });
+  const res = await deliverThenClose(queue, runner, async () => {});
+  eq(res.closed, true, "при обрыве связи поездка всё равно закрыта");
+  eq(res.delivery.complete, false, "но вызывающий знает, что точки не ушли");
+  eq(res.delivery.left, 1, "неотправленная точка осталась в очереди");
+}
+
+// ── обрыв при самом закрытии: поездку закроет сервер ───────────────────────────────────
+{
+  const queue = [point(0)];
+  const runner = createQueueRunner(async () => {});
+  const res = await deliverThenClose(queue, runner, async () => { throw new Error("нет связи"); });
+  eq(res.closed, false, "закрытие не дошло — об этом сказано честно");
+  eq(res.delivery.complete, true, "точки при этом ушли");
+}
+
+if (failed > 0) {
+  console.error(`\nпровалено проверок: ${failed}`);
+  process.exit(1);
+}
+console.log("клиентское состояние записи поездки проверено");

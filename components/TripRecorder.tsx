@@ -12,7 +12,19 @@ import {
   type Fix,
   type SamplerState,
 } from "@/lib/track-sampling";
-import { MAX_BATCH } from "@/lib/track-limits";
+import {
+  browserStore,
+  clearSession,
+  createQueueRunner,
+  deliverThenClose,
+  loadQueue,
+  loadSession,
+  saveQueue,
+  saveSession,
+  type QueuedPoint,
+  type QueueRunner,
+  type TripSession,
+} from "@/lib/track-client";
 
 // Клиент записи поездки — M0.A §2.1 (политика записи) и §2.5 (батарея).
 //
@@ -25,17 +37,10 @@ import { MAX_BATCH } from "@/lib/track-limits";
 
 type Phase = "idle" | "recording" | "paused" | "finished";
 
-type Queued = { seq: number; point: ReturnType<typeof toApiPoint> };
-
-type Session = {
-  tripId: number;
-  writeToken: string;
-  startedAtMs: number;
-  nextSeq: number;
-};
-
-const LS_SESSION = "taksi.trip.session";
-const LS_QUEUE = "taksi.trip.queue";
+/** Сессия поездки на устройстве — общее правило (`lib/track-client.ts`). */
+type Session = TripSession;
+/** Точка в очереди на отправку — общее правило (`lib/track-client.ts`). */
+type Queued = QueuedPoint;
 
 /** Отправляем накопленное не чаще этого — пачками, а не по точке. */
 const FLUSH_MS = 15_000;
@@ -69,28 +74,11 @@ const IDLE = {
   count: 3,
 } as const;
 
-function readLS<T>(key: string): T | null {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeLS(key: string, value: unknown) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    /* приватный режим или переполнение — запись продолжится, досылка потеряется */
-  }
-}
-
 export default function TripRecorder({ loginHref }: { loginHref: string }) {
   // Компонент грузится только в браузере (ssr: false на странице), поэтому localStorage
   // читается при инициализации состояния, а не эффектом: эффект дал бы лишний рендер и
   // мигание пустого поля, а правило react-hooks/set-state-in-effect право по существу.
-  const [phase, setPhase] = useState<Phase>(() => (readLS<Session>(LS_SESSION) ? "paused" : "idle"));
+  const [phase, setPhase] = useState<Phase>(() => (loadSession(browserStore()) ? "paused" : "idle"));
   const [error, setError] = useState<string | null>(null);
   const [needLogin, setNeedLogin] = useState(false);
   /**
@@ -100,7 +88,7 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
    */
   const [starting, setStarting] = useState(false);
   const [recorded, setRecorded] = useState(0);
-  const [queued, setQueued] = useState(() => readLS<Queued[]>(LS_QUEUE)?.length ?? 0);
+  const [queued, setQueued] = useState(() => loadQueue(browserStore()).length);
   /** Сколько напоминаний «вы ещё пишете?» уже показано без ответа. */
   const [nagCount, setNagCount] = useState(0);
   /** Поездку закрыл таймер, а не человек — это надо сказать прямо, а не молча закрыть. */
@@ -112,7 +100,7 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
    * Зеркало `session` для рендера: панель «поделиться» — часть разметки, а читать ref во
    * время рендера нельзя. Меняется вместе с session в start/finish.
    */
-  const [activeTrip, setActiveTrip] = useState<Session | null>(() => readLS<Session>(LS_SESSION));
+  const [activeTrip, setActiveTrip] = useState<Session | null>(() => loadSession(browserStore()));
   /** Последняя завершённая поездка — ссылки на неё работают и после конца (M0.A §6.4). */
   const [lastTrip, setLastTrip] = useState<Session | null>(null);
 
@@ -120,8 +108,8 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
   // а ссылки заводятся уже этим значением. Так нет ни setState в эффекте, ни правки ref
   // во время рендера — оба правила линтера правы по существу.
   const [restored] = useState(() => ({
-    session: readLS<Session>(LS_SESSION),
-    queue: readLS<Queued[]>(LS_QUEUE) ?? [],
+    session: loadSession(browserStore()),
+    queue: loadQueue(browserStore()),
   }));
 
   const sampler = useRef<SamplerState>(newSamplerState());
@@ -133,7 +121,15 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
   const watchId = useRef<number | null>(null);
   const wakeLock = useRef<WakeLockSentinel | null>(null);
   const lastFixAt = useRef<number | null>(null);
-  const flushing = useRef(false);
+  /**
+   * Отправитель очереди — на поездку, а не на компонент: у каждой поездки свой ключ
+   * записи, и отправитель прошлой поездки нельзя направить в новую.
+   *
+   * ⚠️ Правило доставки — в `lib/track-client.ts` (`createQueueRunner`): пачки идут по
+   * одной, следующая ждёт предыдущую, и отправленные точки снимаются с очереди на месте.
+   * Здесь живёт только привязка отправителя к поездке.
+   */
+  const runner = useRef<{ tripId: number; run: QueueRunner } | null>(null);
   /**
    * Когда в последний раз наблюдалось движение — от него отсчитывается неподвижность.
    * `null` до старта поездки: `Date.now()` в теле рендера — нечистый вызов, и лестница
@@ -172,30 +168,48 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     return (await res.json()) as Record<string, unknown>;
   }, []);
 
+  /**
+   * Отправитель очереди для поездки — один на поездку.
+   *
+   * ⚠️ Ключ записи у поездки свой, поэтому отправитель прошлой поездки нельзя
+   * направить в новую: точки ушли бы не туда. Отсюда и проверка по `tripId`.
+   */
+  const runnerFor = useCallback(
+    (s: Session): QueueRunner => {
+      if (runner.current?.tripId !== s.tripId) {
+        runner.current = {
+          tripId: s.tripId,
+          run: createQueueRunner(async (batch) => {
+            await api({ action: "points", tripId: s.tripId, writeToken: s.writeToken, points: batch });
+          }),
+        };
+      }
+      return runner.current.run;
+    },
+    [api],
+  );
+
+  /**
+   * Отправить накопленное.
+   *
+   * ⚠️ Правило доставки — в `lib/track-client.ts`, а не здесь: пачки по одной, по пределу
+   * сервера, следующая отправка ждёт предыдущую. Отправленные точки снимаются с очереди
+   * на месте — снимать их должен тот, кто их отправил, иначе счётчик разойдётся с базой.
+   */
   const flush = useCallback(async () => {
     const s = session.current;
-    if (!s || flushing.current || queue.current.length === 0) return;
-    flushing.current = true;
-    // ⚠️ Размер пачки — общий предел (`MAX_BATCH`, `lib/track-limits.ts`), а не число,
-    // написанное здесь: сервер отвечает на пачку больше своего предела отказом, и своя
-    // копия числа разошлась бы с ним молча — точки копились бы и не уходили.
-    const batch = queue.current.slice(0, MAX_BATCH);
-    try {
-      await api({ action: "points", tripId: s.tripId, writeToken: s.writeToken, points: batch });
-      // Снимаем с очереди только то, что подтвердил сервер. Приём идемпотентен, поэтому
-      // повтор безопасен — а вот потерять точки при обрыве нельзя.
-      queue.current = queue.current.slice(batch.length);
-      writeLS(LS_QUEUE, queue.current);
-      setQueued(queue.current.length);
-      setError(null);
-    } catch {
-      // Молча оставляем в очереди: связь пропала — это штатное состояние (M0.A §2.1),
-      // а не ошибка, которую надо показывать тревожно.
-      setError("нет связи — точки копятся и уйдут сами");
-    } finally {
-      flushing.current = false;
-    }
-  }, [api]);
+    if (!s || queue.current.length === 0) return;
+    const delivery = await runnerFor(s).send(queue.current);
+    saveQueue(browserStore(), queue.current);
+    setQueued(queue.current.length);
+    setError(
+      delivery.complete
+        ? null
+        // Молча оставляем в очереди: связь пропала — это штатное состояние (M0.A §2.1),
+        // а не ошибка, которую надо показывать тревожно.
+        : "нет связи — точки копятся и уйдут сами",
+    );
+  }, [runnerFor]);
 
   useEffect(() => {
     if (phase !== "recording") return;
@@ -242,8 +256,8 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
 
     queue.current.push({ seq: s.nextSeq, point: toApiPoint(fix, d) });
     s.nextSeq += 1;
-    writeLS(LS_SESSION, s);
-    writeLS(LS_QUEUE, queue.current);
+    saveSession(browserStore(), s);
+    saveQueue(browserStore(), queue.current);
     setQueued(queue.current.length);
     setRecorded((n) => n + 1);
     if (queue.current.length >= FLUSH_POINTS) void flush();
@@ -311,17 +325,20 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     setStarting(true);
     try {
       const r = await api({ action: "start", installId: installId() });
-      session.current = {
+      const s: Session = {
         tripId: Number(r.tripId),
         writeToken: String(r.writeToken),
         startedAtMs: Date.now(),
         nextSeq: 0,
       };
-      writeLS(LS_SESSION, session.current);
-      setActiveTrip(session.current);
+      session.current = s;
+      // Отправитель очереди — на эту поездку: ключ записи у неё свой.
+      runnerFor(s);
+      saveSession(browserStore(), s);
+      setActiveTrip(s);
       sampler.current = newSamplerState();
       queue.current = [];
-      writeLS(LS_QUEUE, []);
+      saveQueue(browserStore(), []);
       setRecorded(0);
       setQueued(0);
       setNagCount(0);
@@ -352,33 +369,76 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
   async function resume() {
     setError(null);
     closeSegment(sampler.current);
+    // Отправитель очереди — на восстановленную поездку: её точки лежат в очереди из
+    // хранилища и должны уйти в эту поездку, а не в какую-нибудь другую.
+    const s = session.current;
+    if (s) runnerFor(s);
     setPhase("recording");
     await acquireWakeLock();
     startWatch();
     void flush();
   }
 
+  /**
+   * Завершить поездку.
+   *
+   * ⚠️ ПОРЯДОК ЗНАЧИМ, и он теперь такой: сначала уходит очередь, потом — закрытие.
+   *
+   * Что было. Очередь отправлялась отдельно от закрытия, и закрытие её обгоняло: сервер
+   * закрывает поездку, а закрытая поездка точки не принимает («поездка уже закрыта»).
+   * Отсюда две настоящие потери:
+   *
+   *   • пачка, которая была в пути в момент нажатия: отправка видела «занято» и выходила
+   *     молча, а закрытие поездки уходило вперёд — и пачка отклонялась навсегда;
+   *   • очередь длиннее одной пачки: уходила только первая пачка, остальное терялось при
+   *     закрытии.
+   *
+   * Обе потери молчали: человек видел «Поездка завершена» и счётчик точек, часть которых
+   * никто никогда не получил, — а доверенный контакт потом смотрел на трассу с дырой в
+   * самом важном месте (последние минуты поездки).
+   *
+   * Теперь очередь уходит целиком, несколькими пачками, и только потом поездка закрывается.
+   */
   const finish = useCallback(async (reason: "user" | "idle" = "user") => {
     stopWatch();
     closeSegment(sampler.current);
-    await flush();
     const s = session.current;
+    // Сессию снимаем СРАЗУ: фикс, пришедший между отправкой и закрытием, записался бы в
+    // очередь уже закрытой поездки — и потерялся бы вместе с ней.
+    session.current = null;
     if (s) {
-      try {
-        await api({ action: "finish", tripId: s.tripId, writeToken: s.writeToken, reason });
-      } catch { /* не дошло — закроет серверное автозакрытие через 6 ч */ }
+      const { delivery } = await deliverThenClose(
+        queue.current,
+        runnerFor(s),
+        async () => {
+          await api({ action: "finish", tripId: s.tripId, writeToken: s.writeToken, reason });
+        },
+      );
+      saveQueue(browserStore(), queue.current);
+      setQueued(queue.current.length);
+      // Честно: поездка закрыта, и уйти точкам больше некуда. Обещать «уйдут сами» здесь
+      // нельзя — обещание было бы ложью ровно тогда, когда человек уже закрыл поездку и
+      // думает, что всё записано. А ушли все — сообщения о связи быть не должно.
+      setError(
+        delivery.complete
+          ? null
+          : "точки не все ушли: нет связи — поездка закрыта, эти точки потеряны",
+      );
     }
     try { await wakeLock.current?.release(); } catch { /* уже отпущен */ }
     wakeLock.current = null;
-    localStorage.removeItem(LS_SESSION);
+    // Хранилище — через правило (`clearSession`): доступ к нему бросает в приватном
+    // режиме, а бросок здесь прерывал завершение на полпути — поездка на сервере уже
+    // закрыта, а экран продолжал показывать «идёт запись».
+    clearSession(browserStore());
+    runner.current = null;
     setLastTrip(s);
     setActiveTrip(null);
-    session.current = null;
     nagAt.current = null;
     setNagCount(0);
     setPhase("finished");
     setAutoFinished(reason === "idle");
-  }, [api, flush, stopWatch]);
+  }, [api, runnerFor, stopWatch]);
 
   /** Напоминание должно быть заметно с закрытыми глазами: вибрация плюс короткий сигнал. */
   const nudge = useCallback(() => {
