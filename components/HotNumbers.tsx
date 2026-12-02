@@ -1,5 +1,8 @@
 import CallPhones from "@/components/CallPhones";
-import { CATEGORY_LABELS } from "@/lib/shelves";
+// ⚠️ Подписи категорий — у ВЛАДЕЛЬЦА (`lib/category-labels.ts`), а не у модели полок:
+// `@/lib/shelves` переэкспортировал их из владельца, и у правила было два пути импорта.
+// Побочный выигрыш: клиентскому компоненту больше не нужно тянуть модуль полок.
+import { CATEGORY_LABELS } from "@/lib/category-labels";
 import type { HotRow } from "@/lib/hot-numbers";
 
 // «Быстрый набор» — небольшой список над плашками полок (решение владельца 2026-09-10:

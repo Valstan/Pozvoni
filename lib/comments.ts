@@ -29,16 +29,27 @@ import { trackPool } from "./track-db.ts";
 import { relationsExist, relationsReady } from "./schema-ready.ts";
 import { deviceRef } from "./crowd-signals.ts";
 import { isRealPhone, ORG_KEY, phoneKey } from "./phone-key.ts";
-import { checkText, cleanText, MAX_LEN, MIN_LEN, type BadText } from "./comment-text.ts";
+import { checkText, cleanText, type BadText } from "./comment-text.ts";
 import { utcDayStart } from "./day.ts";
 
-/**
- * Правило текста комментария — нормализация, границы длины и сама проверка — живёт в
- * `lib/comment-text.ts`, один экземпляр на сервер и клиента. Здесь оно переэкспортируется:
- * прежние места импорта (гейт, роут) продолжают работать, публичный контракт модуля
- * не меняется.
- */
-export { cleanText, checkText, MIN_LEN, MAX_LEN, type BadText };
+// ⚠️ Правило текста комментария — нормализация, границы длины и сама проверка — живёт в
+// `lib/comment-text.ts`, один экземпляр на сервер и клиента. Здесь оно ПРИМЕНЯЕТСЯ, но не
+// переэкспортируется.
+//
+// Раньше стоял реэкспорт (`export { cleanText, checkText, MIN_LEN, MAX_LEN }`), и это был
+// второй путь импорта к правилу — ровно тот, что гейт `check:brain` §5.23 запрещает у
+// границ. Чем это было плохо на деле:
+//
+//   • `/pravila` брал верхнюю границу длины (`MAX_LEN`) ОТСЮДА, а не у владельца, — то
+//     есть правило читалось в двух местах, и правка владельца разъезжалась бы с читателем;
+//   • `scripts/check-track.mjs` проверял «правило — один экземпляр» ТОЖЕ ЧЕРЕЗ этот путь
+//     (`cm.cleanText === ct.cleanText`), — то есть гейт зависел от того, что лишний путь
+//     жив. Убери реэкспорт — и гейт падал бы, а не доказывал. Ровно та грабля, что
+//     разобрана с `MAX_BATCH` в промте КАРМАНА #908: гейт, который проверяет, что путь
+//     один, не должен через этот путь идти.
+//
+// Теперь единственный путь — к владельцу. Тип `BadText` тоже: `/api/comment` берёт его
+// оттуда же.
 
 /** Три жалобы с разных устройств — комментарий скрывается до проверки. */
 export const REPORTS_TO_HIDE = 3;

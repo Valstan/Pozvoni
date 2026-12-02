@@ -2,7 +2,10 @@ import type { Entry } from "@/payload-types";
 import type { EntryCategory } from "@/lib/sites";
 // Подписи и порядок категорий живут в модели полок: их читает и витрина плашек, и этот
 // список, и второй экземпляр разъехался бы с первым при первой же правке (класс #087).
-import { CATEGORY_LABELS, CATEGORY_ORDER } from "@/lib/shelves";
+// Подписи категорий — у владельца (`lib/category-labels.ts`); порядок — у модели полок
+// (`lib/shelves.ts`). Одно правило — один путь импорта (гейт `check:brain`, §5.23).
+import { CATEGORY_LABELS } from "@/lib/category-labels";
+import { CATEGORY_ORDER } from "@/lib/shelves";
 import { statsLine, type EntryStats } from "@/lib/crowd-signals";
 import CallPhones from "@/components/CallPhones";
 import EntryActions from "@/components/EntryActions";
