@@ -55,18 +55,52 @@ export type Claim = {
   at: string;
 };
 
-export async function createClaim(entryId: number, userId: number): Promise<"created" | "exists"> {
+/**
+ * Итог подачи заявки: переоткрыл ли этот вызов заявку и каков её статус СЕЙЧАС.
+ *
+ * ⚠️ Статус — не украшение, а то, что должен знать человек. Кнопка «Это мой бизнес»
+ * видна, пока заявки нет или она истекла (статус 3). Но между открытием страницы и
+ * нажатием персонал мог заявку ОТКЛОНИТЬ (статус 2) или ПОДТВЕРДИТЬ (статус 1) — и
+ * тогда кнопка ничего не создаёт: `ON CONFLICT … DO UPDATE … WHERE status = 3` не
+ * срабатывает, и строка остаётся прежней.
+ *
+ * Прежде модуль отдавал только «created» / «exists», и различение это ПРОЧИТЫВАЛ, а
+ * ответа «какой статус у заявки» не было вовсе: клиент рисовал «заявка отправлена —
+ * мы позвоним подтвердить» по любому ответу. То есть человек, чью заявку отклонили,
+ * ждал звонка, которого не будет, — а интерфейс говорил, что всё в порядке. Замерено
+ * на живой базе: сервер отвечает «exists», в базе `status = 2`, на экране «заявка
+ * отправлена» (docs/sessions/2026-12-03-maintenance-1104.md).
+ */
+export type ClaimOutcome = {
+  /** Переоткрыл ли этот вызов заявку (истёкшую) или строка осталась прежней. */
+  state: "created" | "exists";
+  /** Статус заявки сейчас: 0 ждёт звонка, 1 подтверждена, 2 отклонена, 3 истекла. */
+  status: number;
+};
+
+export async function createClaim(entryId: number, userId: number): Promise<ClaimOutcome> {
   // Истёкшую заявку тот же человек может подать заново: `UNIQUE (entry_id, user_id)` иначе
   // запер бы его навсегда из-за того, что персонал однажды не дошёл до звонка. Отклонённую
   // (status = 2) не переоткрываем — это решение человека, и обходить его кнопкой нельзя.
-  const r = await trackPool().query(
+  //
+  // ⚠️ `RETURNING status` — чтобы узнать состояние заявки из ТОЙ ЖЕ строки, что мы только
+  // что записали. Строка возвращается ровно тогда, когда вызов её переоткрыл (или создал):
+  // при конфликте с непроходным `WHERE` PostgreSQL не возвращает ничего.
+  const r = await trackPool().query<{ status: number }>(
     `INSERT INTO market.claim (entry_id, user_id) VALUES ($1, $2)
      ON CONFLICT (entry_id, user_id) DO UPDATE
         SET status = 0, at = now()
-      WHERE market.claim.status = 3`,
+      WHERE market.claim.status = 3
+     RETURNING status`,
     [entryId, userId],
   );
-  return (r.rowCount ?? 0) > 0 ? "created" : "exists";
+  if (r.rows[0]) return { state: "created", status: r.rows[0].status };
+  // Строка есть, и переоткрыть её нельзя (статус 0, 1 или 2) — говорим правду о её статусе.
+  const cur = await trackPool().query<{ status: number }>(
+    `SELECT status FROM market.claim WHERE entry_id = $1 AND user_id = $2`,
+    [entryId, userId],
+  );
+  return { state: "exists", status: cur.rows[0]?.status ?? 0 };
 }
 
 /**
