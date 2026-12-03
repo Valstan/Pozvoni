@@ -1,20 +1,27 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { CATEGORY_LABELS } from "@/lib/category-labels";
 import type { EntryCategory } from "@/lib/sites";
 import { MAX_ORG_NAME } from "@/lib/form-limits";
+import { createSuggestRunner, type SuggestState } from "@/lib/suggest-client";
 
 // Поле «Организация» с подсказками — решение владельца 2026-09-10: «начинаешь набивать, и
 // если есть похожие — в выпадашке подсказки, если такое такси уже есть».
 //
-// Приёмы — те же, что у `AddressSearch`: дебаунс 180 мс, отмена прежнего запроса, чтобы
-// ответы не приходили не по порядку. Отличий три, и все про дубли:
+// Приёмы — те же, что у `AddressSearch`: дебаунс, отмена прежнего запроса, чтобы ответы не
+// приходили не по порядку. Отличий три, и все про дубли:
 //   • строка «нет в списке — это новая организация» видна ВСЕГДА, а не только когда список
 //     пуст: подсказка мягкая, и среди похожих часто нет нужной;
 //   • отказ сервера по лимиту назван вслух — тихая пустота здесь означала бы, что человек
 //     не увидел «Стрелу» и завёл вторую;
 //   • клавиатура по образцу WAI-ARIA combobox: стрелки, Enter, Esc; фокус не уходит из поля.
+//
+// ⚠️ Само правило «ответ — по текущему тексту» — общее (`lib/suggest-client.ts`), как и
+// дебаунс. Здесь только отправитель и слова: у подсказок организаций свои.
+
+// Слова, когда подсказки не пришли: и при отказе сервера, и при обрыве связи.
+const TROUBLE = "Подсказки сейчас недоступны — впишите название полностью, мы сверим сами.";
 
 export type OrgHit = {
   id: number;
@@ -37,49 +44,56 @@ export default function OrgPicker({
   /** Категория из формы: не фильтр, а бонус к порядку подсказок. */
   category?: string;
 }) {
-  const [hits, setHits] = useState<OrgHit[]>([]);
+  const [state, setState] = useState<SuggestState<OrgHit>>({ query: "", hits: [], trouble: null });
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
-  const [trouble, setTrouble] = useState<string | null>(null);
-  /** Текст, для которого человек уже ответил «это новая»: список для него не всплывает. */
   const [dismissedFor, setDismissedFor] = useState<string | null>(null);
   const listId = useId();
-  const abort = useRef<AbortController | null>(null);
 
   const tooShort = value.trim().length < 2;
-  const visible = tooShort ? [] : hits;
-  const shown = open && !tooShort && dismissedFor !== value;
+  /** Ответ относится к текущему тексту — иначе это подсказки прошлого запроса. */
+  const fresh = state.query === value;
+  const visible = tooShort || !fresh ? [] : state.hits;
+  const trouble = fresh ? state.trouble : null;
+  /** Ответ по текущему тексту ещё не пришёл: «похожих нет» показывать рано. */
+  const waiting = !fresh;
+  // Пока ответ не пришёл, список не показывается вовсе: подсказки прошлого текста в списке
+  // «похожие организации» выглядели бы как ответ на текущий.
+  const shown = open && !tooShort && dismissedFor !== value && !waiting;
   const optionCount = visible.length + 1; // + «новая организация»
+
+  const send = useCallback(
+    async (q: string, signal: AbortSignal) => {
+      const qs = new URLSearchParams({ q });
+      if (category) qs.set("category", category);
+      const r = await fetch(`/api/orgs?${qs.toString()}`, { signal });
+      const data = (await r.json()) as {
+        hits?: OrgHit[];
+        throttled?: boolean;
+        unavailable?: boolean;
+      };
+      if (!r.ok || data.throttled || data.unavailable) {
+        return { hits: [] as OrgHit[], trouble: TROUBLE };
+      }
+      return { hits: data.hits ?? [], trouble: null };
+    },
+    [category],
+  );
+
+  const onState = useCallback((s: SuggestState<OrgHit>) => {
+    setState(s);
+    setActive(-1);
+    setOpen(s.trouble === null);
+  }, []);
 
   useEffect(() => {
     if (tooShort) return;
-    const timer = setTimeout(async () => {
-      abort.current?.abort();
-      const controller = new AbortController();
-      abort.current = controller;
-      try {
-        const qs = new URLSearchParams({ q: value });
-        if (category) qs.set("category", category);
-        const r = await fetch(`/api/orgs?${qs.toString()}`, { signal: controller.signal });
-        const data = (await r.json()) as {
-          hits?: OrgHit[];
-          throttled?: boolean;
-          unavailable?: boolean;
-        };
-        setHits(data.hits ?? []);
-        setTrouble(
-          !r.ok || data.throttled || data.unavailable
-            ? "Подсказки сейчас недоступны — впишите название полностью, мы сверим сами."
-            : null,
-        );
-        setActive(-1);
-        setOpen(true);
-      } catch {
-        // Отменённый запрос — не ошибка, показывать нечего.
-      }
-    }, 180);
-    return () => clearTimeout(timer);
-  }, [value, tooShort, category]);
+    // Свой отправитель на каждый текст: смена текста (или категории) отменяет прежний
+    // запрос СРАЗУ, и ответ по старому тексту не применится.
+    const runner = createSuggestRunner<OrgHit>(send, onState, { trouble: TROUBLE });
+    runner.ask(value);
+    return () => runner.cancel();
+  }, [value, tooShort, send, onState]);
 
   function choose(i: number) {
     if (i >= 0 && i < visible.length) {

@@ -31,6 +31,7 @@ import {
 } from "../lib/track-client.ts";
 import { IDLE, idleClear, idleReset, idleTick, newIdleState } from "../lib/track-idle.ts";
 import { postJson } from "../lib/client-post.ts";
+import { createSuggestRunner, SUGGEST_DEBOUNCE_MS } from "../lib/suggest-client.ts";
 
 let failed = 0;
 const ok = (m) => console.log(`✓ ${m}`);
@@ -496,6 +497,154 @@ const brokenStore = {
   } finally {
     globalThis.fetch = realFetch;
   }
+}
+
+// ── ПОДСКАЗКИ: ОТВЕТ — ПО ТЕКУЩЕМУ ТЕКСТУ (регрессия) ───────────────────────────────────
+//
+// ⚠️ Это третий главный сценарий. Правило «показанные подсказки относятся к тому тексту,
+// который сейчас в поле» (`lib/suggest-client.ts`) проверяется настоящим вызовом:
+// подставляется отправитель, ответ которого можно отдать в любой момент, — и видно, что
+// ответ по ПРЕЖНЕМУ тексту на экран не попадает.
+//
+// На старой реализации (правило было написано дважды, в компонентах подсказок) прежний
+// запрос отменялся НЕ СРАЗУ, а перед следующим: `abort` стоял внутри таймера нового
+// запроса, то есть через 180 мс после новой буквы. В это окно на экране висели подсказки
+// ПРОШЛОГО текста, хотя поле уже показывало новый: человек печатал «Ленина», а список
+// показывал то, что нашлось на «Ле», — и выбирал адрес, которого не писал.
+//
+// И второе: обрыв связи глотался молча (`catch {}` без параметра) — на экране оставалось
+// то же самое, старые подсказки, без единого слова. Тишина читалась как «ничего не
+// нашлось», и человек ждал подсказок, которых не будет.
+{
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  /** Отправитель с ручным ответом: ответить можно в любой момент. */
+  function manual() {
+    const calls = [];
+    const send = (query, signal) => {
+      let reply;
+      const promise = new Promise((r) => {
+        reply = r;
+      });
+      const call = {
+        query,
+        signal,
+        aborted: false,
+        reply: (hits) => reply({ hits, trouble: null }),
+      };
+      signal.addEventListener("abort", () => {
+        call.aborted = true;
+      });
+      calls.push(call);
+      return promise;
+    };
+    return { send, calls };
+  }
+
+  // 1. Ответ по ПРЕЖНЕМУ тексту на экран не попадает, ответ по текущему — попадает.
+  {
+    const m = manual();
+    const seen = [];
+    const runner = createSuggestRunner(m.send, (s) => seen.push(s), {
+      debounceMs: 1,
+      trouble: "Поиск сейчас недоступен — попробуйте ещё раз.",
+    });
+    runner.ask("Лен");
+    await sleep(20);
+    eq(m.calls.length, 1, "первый запрос ушёл");
+    runner.ask("Ленина");
+    await sleep(20);
+    eq(m.calls.length, 2, "второй запрос ушёл");
+    // Отвечаем ПРЕЖДНИМ: его ответ на экране появиться не должен.
+    m.calls[0].reply(["Ленина, 1"]);
+    await sleep(20);
+    eq(seen.length, 0, "ответ по прошлому тексту не применён");
+    m.calls[1].reply(["Ленина, 12"]);
+    await sleep(20);
+    eq(seen.length, 1, "ответ по текущему тексту применён");
+    eq(seen[0].query, "Ленина", "применённый ответ — по текущему тексту");
+    eq(
+      JSON.stringify(seen[0].hits),
+      JSON.stringify(["Ленина, 12"]),
+      "показаны подсказки текущего запроса",
+    );
+  }
+
+  // 2. Прежний запрос отменяется СРАЗУ, а не перед следующим: иначе между новой буквой и
+  //    следующим запросом на экране висят подсказки прошлого текста.
+  {
+    const m = manual();
+    const runner = createSuggestRunner(m.send, () => {}, { debounceMs: 50 });
+    runner.ask("Лен");
+    await sleep(80);
+    eq(m.calls[0].aborted, false, "прежний запрос жив, пока текст не сменился");
+    runner.ask("Ленина");
+    eq(m.calls[0].aborted, true, "прежний запрос отменён сразу, а не перед следующим");
+    eq(m.calls.length, 1, "новый запрос ещё не ушёл — отмена не ждёт его");
+  }
+
+  // 3. Обрыв связи — ответ словами, а не тишина.
+  {
+    const seen = [];
+    const runner = createSuggestRunner(
+      async () => {
+        throw new TypeError("Failed to fetch");
+      },
+      (s) => seen.push(s),
+      { debounceMs: 1, trouble: "Поиск сейчас недоступен — попробуйте ещё раз." },
+    );
+    runner.ask("Лен");
+    await sleep(20);
+    eq(seen.length, 1, "обрыв связи — ответ, а не тишина");
+    eq(
+      seen[0].trouble,
+      "Поиск сейчас недоступен — попробуйте ещё раз.",
+      "обрыв связи назван словами",
+    );
+    eq(seen[0].hits.length, 0, "обрыв связи — подсказок нет");
+  }
+
+  // 4. Отмена гасит ответ: компонент ушёл со страницы — ответа на экране не будет.
+  {
+    const m = manual();
+    const seen = [];
+    const runner = createSuggestRunner(m.send, (s) => seen.push(s), { debounceMs: 1 });
+    runner.ask("Лен");
+    await sleep(20);
+    runner.cancel();
+    m.calls[0].reply(["Ленина, 1"]);
+    await sleep(20);
+    eq(seen.length, 0, "отменённый запрос не применяется");
+  }
+
+  // 5. Запрос не трогает состояние до ответа: каскадного рендера нет, а «ничего не
+  //    нашлось» не показывается, пока сервер не ответил.
+  {
+    const m = manual();
+    const seen = [];
+    const runner = createSuggestRunner(m.send, (s) => seen.push(s), { debounceMs: 1 });
+    runner.ask("Лен");
+    eq(seen.length, 0, "до ответа состояние не меняется");
+    await sleep(20);
+  }
+
+  // 6. Слова отказа сервера доезжают: механизм один, слова — у потребителя.
+  {
+    const seen = [];
+    const runner = createSuggestRunner(
+      async () => ({ hits: [], trouble: "Подсказки сейчас недоступны" }),
+      (s) => seen.push(s),
+      { debounceMs: 1 },
+    );
+    runner.ask("Стрела");
+    await sleep(20);
+    eq(seen.length, 1, "отказ сервера — ответ");
+    eq(seen[0].trouble, "Подсказки сейчас недоступны", "слова отказа доехали");
+  }
+
+  // 7. Пауза перед запросом — одно число на продукт: и адреса, и организации спрашивают
+  //    одинаково.
+  eq(SUGGEST_DEBOUNCE_MS, 180, "пауза перед запросом подсказок — одно число");
 }
 
 if (failed > 0) {
