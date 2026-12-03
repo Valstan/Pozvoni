@@ -114,11 +114,21 @@ export function FavoritesBar({ items }: { items: FavItem[] }) {
         {mine.map((it) => (
           <li key={it.id} className="favs-row">
             <span className="favs-name">{it.name}</span>
-            {it.phones.map((p) => (
-              <a key={p} className="dir-phone" href={telHref(p)}>
-                {p}
-              </a>
-            ))}
+            {it.phones.map((p) => {
+              // ⚠️ Ссылка «позвонить» — только у настоящего номера. Поле карточки без цифр
+              // («по договору») номером не является: звонить в него некуда, и ссылка вела бы
+              // в пустоту. Признак и ссылка — от владельца (`lib/phone-key.ts`).
+              const href = telHref(p);
+              return href ? (
+                <a key={p} className="dir-phone" href={href}>
+                  {p}
+                </a>
+              ) : (
+                <span key={p} className="dir-phone dir-phone-note">
+                  {p}
+                </span>
+              );
+            })}
           </li>
         ))}
       </ul>

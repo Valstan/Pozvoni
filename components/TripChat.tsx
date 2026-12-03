@@ -29,6 +29,11 @@ export default function TripChat({
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
+  // Ссылка «позвонить» — только у настоящего номера (правило владельца,
+  // `lib/phone-key.ts`). Номер для связи пишет пассажир, и в базу он уходит цифрами,
+  // но ссылку строит владелец правила, а не потребитель.
+  const callHref = phone ? telHref(phone) : null;
+  const smsDigits = phone ? phoneDigits(phone) : "";
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: "nearest" });
@@ -64,10 +69,10 @@ export default function TripChat({
         {me === "contact" ? "Написать ему" : "Сообщения от тех, у кого есть ссылка"}
       </p>
 
-      {phone && me === "contact" && (
+      {callHref && smsDigits && me === "contact" && (
         <div className="rec-row chat-phone">
-          <a className="rec-btn" href={telHref(phone)}>Позвонить</a>
-          <a className="rec-btn" href={`sms:${phoneDigits(phone)}`}>SMS</a>
+          <a className="rec-btn" href={callHref}>Позвонить</a>
+          <a className="rec-btn" href={`sms:${smsDigits}`}>SMS</a>
         </div>
       )}
 

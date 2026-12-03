@@ -169,13 +169,22 @@ export default function CabinetOwner({ entries, requests, ratings }: { entries: 
         </p>
         {rows.length === 0 && <p className="page-sub">Вызовов пока нет.</p>}
         <ul className="share-list">
-          {rows.map((r) => (
+          {rows.map((r) => {
+            // Ссылка «позвонить» — только у настоящего номера (правило владельца,
+            // `lib/phone-key.ts`). Телефон клиента сервер принимает только с цифрами,
+            // но ссылку строит владелец правила, а не потребитель.
+            const href = telHref(r.phone);
+            return (
             <li key={r.id} className={`cab-req ${r.seenAt ? "" : "cab-new"} ${r.doneAt ? "cab-done" : ""}`}>
               <div>
                 <b>{r.address}</b>
                 {entries.length > 1 && <span className="share-meta"> · {names.get(r.entryId)}</span>}
                 <br />
-                <a className="dir-phone" href={telHref(r.phone)}>{r.phone}</a>
+                {href ? (
+                  <a className="dir-phone" href={href}>{r.phone}</a>
+                ) : (
+                  <span className="dir-phone dir-phone-note">{r.phone}</span>
+                )}
                 {r.note && <span className="share-meta"> · {r.note}</span>}
                 <br />
                 <span className="share-meta">{dateTimeRu(r.at)}{r.doneAt ? " · выполнен" : r.seenAt ? " · просмотрен" : " · новый"}</span>
@@ -187,7 +196,8 @@ export default function CabinetOwner({ entries, requests, ratings }: { entries: 
                 </div>
               )}
             </li>
-          ))}
+            );
+          })}
         </ul>
         {/* Ответ на отметку: отказ или обрыв связи — это ответ, а не тишина. */}
         {note && <p className="rec-error">{note}</p>}

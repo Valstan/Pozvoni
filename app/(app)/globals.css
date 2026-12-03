@@ -327,6 +327,22 @@ body {
   background: color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
+/* Поле карточки БЕЗ цифр («по договору», «уточняйте») — это не номер: звонить в него
+   некуда, и отметка о звонке по нему была бы ложью. Вид у него другой — вид кнопки
+   звонка обещал бы звонок, которого не будет. Форма та же, чтобы строка не разъезжалась,
+   а наведение и цвет — как у обычного текста. */
+.dir-phone-note {
+  background: transparent;
+  border: 1px dashed var(--muted);
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.dir-phone-note:hover,
+.dir-phone-note:focus-visible {
+  background: transparent;
+}
+
 .dir-prices {
   margin: 0.45rem 0 0;
   padding: 0;
