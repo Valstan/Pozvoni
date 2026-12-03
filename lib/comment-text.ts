@@ -25,6 +25,13 @@
 // пять символов и десять кодовых единиц: браузер такой текст пропускал, а сервер
 // отвечал «слишком коротко». То есть одно и то же правило было записано дважды и
 // разошлось ровно там, где человек его проверяет.
+//
+// ⚠️ Счёт цифр в кандидате на телефон — общее правило (`phoneDigitCount`,
+// `lib/phone-key.ts`). Прежде здесь стояла своя выжимка цифр: правило «сколько цифр в
+// номере» было написано в четырёх местах и в двух видах, и правка одного места ничего не
+// сказала бы остальным. Модуль остаётся чистым — `lib/phone-key.ts` тоже чистый.
+
+import { phoneDigitCount } from "./phone-key.ts";
 
 /**
  * Текст до проверки: NFKC (полноширинные цифры становятся обычными — иначе фильтр
@@ -117,7 +124,7 @@ export function checkText(text: string): BadText | null {
   if (text.length > MAX_LEN) return "long";
   if (LINK.test(text)) return "link";
   for (const run of text.match(DIGIT_RUN) ?? []) {
-    if (run.replace(/\D/g, "").length >= PHONE_DIGITS) return "phone";
+    if (phoneDigitCount(run) >= PHONE_DIGITS) return "phone";
   }
   return null;
 }

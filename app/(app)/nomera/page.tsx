@@ -30,6 +30,11 @@ import { ratingsReady, ratingStats } from "@/lib/ratings";
 import { karmaReady, karmaStats } from "@/lib/karma";
 import { commentCounts, commentsReady } from "@/lib/comments";
 import { textOf } from "@/lib/request-input";
+// ⚠️ Цифры номера — у ВЛАДЕЛЬЦА (`lib/phone-key.ts`). Прежде здесь стояла своя выжимка
+// цифр из строки: правило «из номера убирается всё, чем номер набрать нельзя» было
+// написано в четырёх местах и в двух видах, и правка одного места ничего не сказала бы
+// остальным.
+import { digitsOnly } from "@/lib/phone-key";
 
 // Страница ходит в базу — пререндерить её на сборке нельзя (в CI базы нет),
 // а кэшировать надолго не нужно: правки супер-админа должны быть видны сразу.
@@ -150,7 +155,7 @@ export default async function NomeraPage({
   // примечанию и номерам; цифры ищутся и без форматирования («8912» находит
   // «+7 912 …»).
   const needle = q.toLowerCase();
-  const needleDigits = needle.replace(/\D/g, "");
+  const needleDigits = digitsOnly(needle);
   const visible = docs.filter((d) => {
     if (activeCat && d.category !== activeCat) return false;
     if (!needle) return true;
@@ -158,7 +163,7 @@ export default async function NomeraPage({
       .join(" ")
       .toLowerCase();
     if (hay.includes(needle)) return true;
-    return needleDigits.length > 0 && hay.replace(/\D/g, "").includes(needleDigits);
+    return needleDigits.length > 0 && digitsOnly(hay).includes(needleDigits);
   });
 
   // Ссылки чипсов и сброса: сохраняют соседние параметры, мусор не плодят.

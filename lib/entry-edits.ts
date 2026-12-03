@@ -11,7 +11,7 @@ import type { Pool } from "pg";
 import type { Payload } from "payload";
 import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
-import { phoneKey, isRealPhone } from "./phone-key.ts";
+import { phoneKey, isRealPhone, phoneDigitCount } from "./phone-key.ts";
 import { textOf } from "./request-input.ts";
 import { readEntryForStaff } from "./entry-read.ts";
 import { MAX_NOTE, MAX_PHONE } from "./form-limits.ts";
@@ -48,9 +48,13 @@ export type EntryEdit = {
  * `lib/phone-key.ts`), а не сравнением `phoneKey(...)` с пустой строкой: такая копия правила
  * была здесь второй (после `components/EntryComments.tsx`), и гейт её не видел — правка
  * признака в одном месте ничего не сказала бы этому месту.
+ *
+ * ⚠️ И счёт цифр — тоже общее правило (`phoneDigitCount`, `lib/phone-key.ts`). Прежде здесь
+ * стояла своя выжимка цифр из строки: правило «сколько цифр в номере» было написано в
+ * четырёх местах и в двух видах, и правка одного места ничего не сказала бы остальным.
  */
 export function acceptablePhone(raw: string): boolean {
-  return isRealPhone(raw) && raw.replace(/\D/g, "").length >= 5;
+  return isRealPhone(raw) && phoneDigitCount(raw) >= 5;
 }
 
 /**
