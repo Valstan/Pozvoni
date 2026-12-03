@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import KarmaVote from "@/components/KarmaVote";
 import { installId } from "@/lib/install-id";
 import { phoneKey, isRealPhone, telHref } from "@/lib/phone-key";
+import { postJson } from "@/lib/client-post";
 import type { KarmaCount } from "@/lib/karma";
 
 // Телефоны карточки с вопросом «дозвонились?» после звонка (спринт 5).
@@ -13,8 +14,17 @@ import type { KarmaCount } from "@/lib/karma";
 // быть, тогда вопрос показывается по таймеру. Вопрос — не модалка и не обязателен: можно
 // не отвечать, и ничего не сломается.
 //
-// Отметка одна на номер с устройства в сутки — это правило сервера (первичный ключ), а
-// здесь просто не спрашиваем второй раз в той же сессии страницы.
+// Отметка одна на карточку с устройства в сутки — это правило сервера (первичный ключ
+// `crowd.signal`), а здесь просто не спрашиваем второй раз в той же сессии страницы.
+//
+// ⚠️ Отметка уходит общим правилом (`postJson`, `lib/client-post.ts`): сеть, разбор тела и
+// причина отказа — в одном месте. Прежде здесь стоял свой `fetch` с `.catch(() => {})`, то
+// есть обрыв связи глотался молча, а человек всё равно получал «Спасибо — это помогло
+// другим». Отметка при этом не записывалась: витрина «Быстрый набор» стоит ровно на ней
+// (`outcome = 1` — единственный осознанный жест, тапом по витрине её не добыть).
+//
+// ⚠️ `keepalive` — не украшение: нажатие на `tel:` уводит браузер в звонилку, страница уходит
+// в фон, и обычный запрос там мог не дойти.
 
 type Phone = { id?: string | null; number: string; label?: string | null };
 
@@ -36,20 +46,29 @@ export default function CallPhones({
   const [stage, setStage] = useState<Stage>("idle");
   const [price, setPrice] = useState(false);
   const calledAt = useRef<number | null>(null);
+  /** Отметка не записалась — сказать об этом, а не поблагодарить за пустоту. */
+  const [note, setNote] = useState<string | null>(null);
 
   const post = (body: Record<string, unknown>) =>
-    fetch("/api/signal", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      keepalive: true,
-      body: JSON.stringify({ ...body, entryId, installId: installId() }),
-    }).catch(() => {});
+    postJson(
+      "/api/signal",
+      { ...body, entryId, installId: installId() },
+      {
+        notOk: "отметка не записалась — попробуйте ещё раз",
+        offline: "нет связи — отметка не записалась",
+      },
+      { keepalive: true },
+    );
 
   function onCall() {
     if (stage === "thanks") return; // уже отвечали в этой сессии — не переспрашиваем
     calledAt.current = Date.now();
     setStage("calling");
-    void post({ action: "call" });
+    // Отметка о звонке — не главное (главное ответ на вопрос), но молчать о её провале
+    // нельзя: человек должен знать, что сервер ничего не записал.
+    void post({ action: "call" }).then((r) => {
+      if (!r.ok) setNote(r.error);
+    });
   }
 
   useEffect(() => {
@@ -65,8 +84,17 @@ export default function CallPhones({
     return () => { document.removeEventListener("visibilitychange", onVis); clearTimeout(t); };
   }, [stage]);
 
-  function answer(outcome: "answered" | "no_answer") {
-    void post({ action: "answer", outcome, priceMismatch: price });
+  async function answer(outcome: "answered" | "no_answer") {
+    const r = await post({ action: "answer", outcome, priceMismatch: price });
+    // ⚠️ Ответ не записался — «Спасибо» было бы враньём: человек поблагодарит за отметку,
+    // которой нет, и больше её не поставит. Вопрос остаётся на экране, а сервер перезаписывает
+    // свою строку — «передумал, последнее слово верное», — то есть отметку можно поставить
+    // ещё раз, и второе «да» победит.
+    if (!r.ok) {
+      setNote(r.error);
+      return;
+    }
+    setNote(null);
     setStage("thanks");
   }
 
@@ -113,6 +141,7 @@ export default function CallPhones({
       )}
 
       {stage === "thanks" && <p className="ask-thanks">Спасибо — это поможет другим.</p>}
+      {note && <p className="rec-error">{note}</p>}
     </>
   );
 }

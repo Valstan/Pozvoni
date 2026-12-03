@@ -57,6 +57,18 @@ const DEFAULT_NOT_OK = "не получилось — попробуйте ещ�
 const DEFAULT_OFFLINE = "нет связи — попробуйте ещё раз";
 
 /**
+ * Как отправлять запрос — особые случаи, которых у большинства потребителей нет.
+ *
+ * ⚠️ `keepalive` — для запроса, который должен ПЕРЕЖИТЬ уход со страницы. Нажатие на
+ * `tel:` уводит браузер в звонилку, страница уходит в фон, и обычный запрос там может быть
+ * недописан. `keepalive` — единственный способ браузера дописать его после ухода.
+ */
+export type PostOptions = {
+  /** Запрос должен дойти даже после ухода со страницы (звонилка, закрытие вкладки). */
+  keepalive?: boolean;
+};
+
+/**
  * POST на свой API с разбором ответа.
  *
  * ⚠️ Тело читается ВСЕГДА, даже когда сервер ответил отказом: причина отказа живёт в теле,
@@ -70,12 +82,14 @@ export async function postJson(
   url: string,
   payload: Record<string, unknown>,
   texts: PostTexts = {},
+  options: PostOptions = {},
 ): Promise<PostOutcome> {
   try {
     const r = await fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       credentials: "same-origin",
+      keepalive: options.keepalive === true,
       body: JSON.stringify(payload),
     });
     const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;

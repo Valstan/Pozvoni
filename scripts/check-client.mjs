@@ -415,6 +415,22 @@ const brokenStore = {
     reply(403, {});
     const own2 = await postJson("/api/probe", { action: "x" }, { notOk: "не получилось", offline: "нет связи" });
     eq(own2.error, "не получилось", "свои тексты: текст об отказе свой");
+
+    // 7. `keepalive` — запрос, который должен ПЕРЕЖИТЬ уход со страницы (нажатие на `tel:`
+    //    уводит браузер в звонилку, страница уходит в фон), помечается флагом; обычный — нет.
+    //
+    //    ⚠️ Почему это проверяется здесь, а не только в коде: флаг легко потерять при правке
+    //    общего помощника — и тогда отметка о звонке молча пропала бы ровно в тот момент, когда
+    //    страница уходит в фон, то есть когда она нужнее всего.
+    let seen = null;
+    globalThis.fetch = async (_url, init) => {
+      seen = init;
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    };
+    await postJson("/api/probe", { action: "x" }, {}, { keepalive: true });
+    eq(seen.keepalive, true, "keepalive: запрос помечен — он переживает уход со страницы");
+    await postJson("/api/probe", { action: "x" });
+    eq(seen.keepalive, false, "keepalive: обычный запрос не помечен");
   } finally {
     globalThis.fetch = realFetch;
   }
