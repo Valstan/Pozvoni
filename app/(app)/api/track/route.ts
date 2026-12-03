@@ -3,7 +3,7 @@ import { checkRecordingGate } from "@/lib/track-gate";
 import { finishTrip, ingestPoints, startTrip } from "@/lib/track-trips";
 import { allOk, createShare, listShares, revokeShare, setLive } from "@/lib/track-share";
 import { passengerMessages, passengerSend, setContactPhone } from "@/lib/track-chat";
-import { chatTextProblem, MAX_BATCH, MAX_TEXT } from "@/lib/track-limits";
+import { chatTextProblem, MAX_BATCH, MAX_TEXT, pointAccepted } from "@/lib/track-limits";
 import { idOf, installIdOf } from "@/lib/request-input";
 import type { TrackPoint } from "@/lib/track-crypto";
 
@@ -28,25 +28,30 @@ export const dynamic = "force-dynamic";
 
 const bad = (message: string, status = 400) => NextResponse.json({ error: message }, { status });
 
+/**
+ * Разбор одной точки пачки.
+ *
+ * ⚠️ Проверка — ОБЩЕЕ правило (`pointAccepted`, `lib/track-limits.ts`), а не свой разбор по
+ * числам. Диапазоны не украшение: значение вне их ломает упаковку в 19 байт молча, а «молча»
+ * здесь означает нечитаемую точку через месяц.
+ *
+ * И правило одно на сервер и клиента — потому что сервер отклоняет ПАЧКУ целиком, если плоха
+ * хотя бы одна точка в ней. Свой разбор у клиента означал бы, что он отправит то, что сервер
+ * отвергнет, и поездка встанет намертво: плохая точка остаётся в очереди, а отказ 4xx
+ * клиент считает постоянным. Разбор — `lib/track-limits.ts`, `POINT_LIMITS`.
+ */
 function parsePoint(raw: unknown): TrackPoint | null {
-  if (!raw || typeof raw !== "object") return null;
-  const p = raw as Record<string, unknown>;
-  const int = (v: unknown, min: number, max: number): number | null => {
-    if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) return null;
-    return v;
+  if (!pointAccepted(raw)) return null;
+  const p = raw as Record<string, number>;
+  return {
+    tMs: p.tMs,
+    latE7: p.latE7,
+    lngE7: p.lngE7,
+    accDm: p.accDm,
+    spdCms: p.spdCms,
+    flags: p.flags,
+    stopS: p.stopS,
   };
-  // Диапазоны — не украшение: значение вне их сломало бы упаковку в 19 байт молча,
-  // а «молча» здесь означает нечитаемую точку через месяц.
-  const tMs = int(p.tMs, 0, 2_147_483_647);
-  const latE7 = int(p.latE7, -900_000_000, 900_000_000);
-  const lngE7 = int(p.lngE7, -1_800_000_000, 1_800_000_000);
-  const accDm = int(p.accDm, 0, 65_535);
-  const spdCms = int(p.spdCms, 0, 65_535);
-  const flags = int(p.flags, 0, 255);
-  const stopS = int(p.stopS, 0, 65_535);
-  if (tMs === null || latE7 === null || lngE7 === null || accDm === null
-      || spdCms === null || flags === null || stopS === null) return null;
-  return { tMs, latE7, lngE7, accDm, spdCms, flags, stopS };
 }
 
 export async function POST(request: Request) {
