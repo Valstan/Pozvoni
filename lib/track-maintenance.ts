@@ -7,7 +7,8 @@ import {
 // и обычным node из scripts/check-track.mjs, а тот про алиасы tsconfig ничего не знает.
 } from "./track-crypto.ts";
 import { readTripPoints } from "./track-points.ts";
-import { utcDay } from "./day.ts"; // общий примитив календарной даты (единственный экземпляр)
+// Календарь — общий примитив (`lib/day.ts`): и «какая сегодня дата», и «момент начала суток».
+import { utcDay, utcDayStart, utcDayStartOf } from "./day.ts"; // общий примитив календарной даты (единственный экземпляр)
 
 // Регламент горячего и холодного слоёв: партиции вперёд, свёртка, автозакрытие, удаление
 // по возрасту. Разбор решений — docs/TRIP_SCHEMA.md, требования — M0.A §3.
@@ -54,7 +55,12 @@ export const TRIP_LOCK_CLASS = 0x7a1c;
 
 /** Понедельник недели, в которую попадает дата, в UTC. */
 function partitionStart(d: Date): Date {
-  const u = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  // ⚠️ Начало суток — общий примитив (`utcDayStart`, `lib/day.ts`), а не своя копия здесь.
+  // Прежде стояло `new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()))` —
+  // ровно то же самое, написанное руками. Правило одно, а правка одной половины ничего бы
+  // не сказала другой: «понедельник недели» посчитал бы по своему календарю, а «какая
+  // сегодня дата» — по общему.
+  const u = utcDayStart(d);
   const shift = (u.getUTCDay() + 6) % 7; // 0 = понедельник
   u.setUTCDate(u.getUTCDate() - shift);
   return u;
@@ -158,16 +164,47 @@ export async function partitionBounds(c: { query: Pool["query"] }): Promise<Part
 /**
  * Сколько суток осталось до того, как кончатся созданные партиции.
  * Меньше 3 — алерт: задача создания партиций отказала, и у приёма кончается взлётная полоса.
+ *
+ * ⚠️ Ответ — ТРИ состояния, а не два: сколько суток, «партиций нет вовсе» (ноль) и «запас
+ * НЕ ПРОЧИТАН» (null). «Не знаю» и «ноль» — разные вещи, и человек должен видеть разницу:
+ * ноль означает «принимать точки некуда», а «не прочитан» — «система не смогла посчитать».
+ *
+ * ⚠️ Граница партиции — это момент начала календарных суток, и разбирает его общий примитив
+ * (`utcDayStartOf`, `lib/day.ts`): одна форма правила на обоих потребителя — на «запас» и на
+ * «пора ли удалять» (`partitionAged`).
+ *
+ * ⚠️ Что было. Граница разбиралась тут СВОИМ разбором — `new Date(last + "T00:00:00Z")` — и
+ * без всякой проверки. Граница, которую регулярка разобрала не в ISO, давала Invalid Date,
+ * то есть `NaN`: при `DateStyle = 'Postgres, MDY'` PostgreSQL пишет ту же границу как
+ * `12-14-2026` (проверено на живом PostgreSQL 17.11). А `NaN` в сравнении всегда ложь —
+ * значит тревога «запас партиций на исходе», единственное, что предупреждает об остановке
+ * приёма точек, МОЛЧА ГАСЛА, а в журнал уходило «запас партиций NaN суток».
+ *
+ * Теперь граница, которую прочитать не удалось, означает «запас неизвестен» (null): тревога
+ * срабатывает, а сообщение говорит правду.
+ *
+ * ⚠️ Принимает и пул, и отдельное соединение — тем же приёмом, что и `partitionBounds`:
+ * границы читаются в написании ТЕКУЩЕЙ сессии, и чтобы проверить, как ведёт себя не-ISO
+ * `DateStyle`, нужен именно тот клиент, у которого он выставлен.
  */
-export async function partitionRunwayDays(pool: Pool, now: Date): Promise<number> {
+export async function partitionRunwayDays(
+  pool: { query: Pool["query"] },
+  now: Date,
+): Promise<number | null> {
   const bounds = await partitionBounds(pool);
-  // Границы — строки `YYYY-MM-DD`, и их порядок по алфавиту совпадает с хронологическим.
-  // `max()` в SQL отбрасывал NULL, то есть границы, которые не прочитались, в максимум не
-  // шли; здесь то же самое — они отфильтрованы, а не посчитаны как «1970».
-  const uppers = bounds.map((b) => b.upper).filter((u): u is string => !!u);
-  if (uppers.length === 0) return 0;
-  const last = uppers.sort().at(-1)!;
-  return Math.floor((new Date(last + "T00:00:00Z").getTime() - now.getTime()) / 86400000);
+  // Партиций нет вовсе — запас ноль, и это правда: принимать точки некуда.
+  if (bounds.length === 0) return 0;
+  const starts: Date[] = [];
+  for (const b of bounds) {
+    const s = b.upper === null ? null : utcDayStartOf(b.upper);
+    // Хотя бы одна граница не прочитана — запас неизвестен целиком: иначе решение принималось
+    // бы по неполным данным, и молча.
+    if (s === null) return null;
+    starts.push(s);
+  }
+  let last = -Infinity;
+  for (const s of starts) last = Math.max(last, s.getTime());
+  return Math.floor((last - now.getTime()) / 86400000);
 }
 
 /**
@@ -405,12 +442,16 @@ export async function foldDueTrips(pool: Pool, now: Date, limit = 50): Promise<F
  *
  * Теперь такая партиция пропускается: срок не вычислился — значит удалять нельзя. Правило
  * строгое: удалять можно только то, про что известно, что оно старое.
+ *
+ * ⚠️ Граница разбирается общим примитивом (`utcDayStartOf`, `lib/day.ts`) — тем же, что и
+ * «запас партиций» (`partitionRunwayDays`). Прежде разбор был СВОИМ, и в двух местах он
+ * различался: здесь непрочитанная граница давала «не пора», а там — `NaN`, и тревога
+ * «запас партиций на исходе» от этого `NaN` молча гасла.
  */
 export function partitionAged(upper: string | null, cutoff: Date): boolean {
-  if (!upper) return false;
-  const t = new Date(`${upper}T00:00:00Z`).getTime();
-  if (Number.isNaN(t)) return false;
-  return t <= cutoff.getTime();
+  const at = upper === null ? null : utcDayStartOf(upper);
+  if (!at) return false;
+  return at.getTime() <= cutoff.getTime();
 }
 
 /**
@@ -441,11 +482,16 @@ export async function dropAgedPartitions(pool: Pool, now: Date): Promise<string[
       // Граница, которую не удалось прочитать, — это тоже «не пора»: срок не вычислился,
       // значит удалять нельзя (см. `partitionAged`).
       if (!partitionAged(p.upper, cutoff)) {
-        if (!p.upper) {
-          // Молча пропустить нельзя: молчание выглядело бы как «партиций нет, удалять нечего».
+        // Молча пропустить нельзя: молчание выглядело бы как «партиций нет, удалять нечего».
+        // ⚠️ Пишем и когда границу не прочитал разбор границы (NULL), и когда прочитал, но не
+        // как каноническую дату (`12-14-2026` при `DateStyle = 'Postgres, MDY'`): раньше во
+        // втором случае молчание было полным — граница в базе есть, срок не вычислился, и
+        // сырьё, которому пора уходить, ждало следующего прогона. Теперь причина в журнале.
+        if (p.upper === null || utcDayStartOf(p.upper) === null) {
           await logRun(c, "drop_partition", false, {
             skipped: p.name,
             reason: "верхняя граница партиции не прочитана — срок не вычислился",
+            upper: p.upper,
           });
         }
         continue;
@@ -589,7 +635,10 @@ export async function runMaintenance(
   let fold: FoldResult = { folded: 0, failed: 0, damaged: 0 };
   let dropped: string[] = [];
   let pruned = 0;
-  let runway = 0;
+  // null — запас партиций НЕ ПРОЧИТАН (граница не разобралась). Это не ноль: ноль — это
+  // «партиций нет вовсе», а «не прочитан» — «не смогли посчитать». Разные вещи, и тревога
+  // по ним разная.
+  let runway: number | null = null;
 
   const outcome = await runSteps(
     [
@@ -643,6 +692,7 @@ export async function runMaintenance(
     foldDamaged: fold.damaged,
     dropped,
     pruned,
+    /** Суток до конца партиций; null — запас НЕ ПРОЧИТАН (граница не разобралась). */
     runway,
     epoch: currentEpoch(),
     /** Шаги, которые не отработали: на здоровом прогоне — пусто. */

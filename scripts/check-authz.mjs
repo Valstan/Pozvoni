@@ -33,7 +33,7 @@ import { updateOwnCard } from "../lib/market.ts";
 import { idFromText, idOf, installIdOf, isDbInt, textOf, DB_INT_MAX, DB_INT_MIN } from "../lib/request-input.ts";
 import { publishedEntry } from "../lib/published-entry.ts";
 import { updateMonth } from "../lib/entry-trust.ts";
-import { utcDay, utcDayStart } from "../lib/day.ts";
+import { utcDay, utcDayStart, utcDayStartOf } from "../lib/day.ts";
 import { cleanText } from "../lib/comment-text.ts";
 import {
   MAX_ADDRESS,
@@ -1053,8 +1053,32 @@ eq(utcDayStart(new Date("2026-12-01T23:59:59.999Z")).toISOString(), "2026-12-01T
   "сутки: конец суток — то же начало");
 eq(utcDayStart(new Date("2026-12-02T00:00:00.000Z")).toISOString(), "2026-12-02T00:00:00.000Z",
   "сутки: следующие сутки — новое начало");
-eq(utcDayStart(new Date("2026-12-01T12:00:00.000Z")).toISOString().slice(0, 10),
+// ⚠️ Сравнение идёт через ВЛАДЕЛЬЦА правила (`utcDay`), а не через свою копию разбора
+// (`toISOString().slice(0, 10)`): гейт, который проверяет «один экземпляр правила», не
+// должен держать второй.
+eq(utcDay(utcDayStart(new Date("2026-12-01T12:00:00.000Z"))),
   utcDay(new Date("2026-12-01T12:00:00.000Z")), "сутки: начало и дата — один календарь");
+
+// ⚠️ Начало суток по ЗАПИСИ ДНЯ — вторая форма того же правила (`utcDayStartOf`,
+// `lib/day.ts`). Проверяется без базы, потому что это чистая функция.
+//
+// Смысл проверки — не «функция работает», а «не ISO — не прочитано». Граница партиции
+// приходит из PostgreSQL в написании сессии (`DateStyle`), и при `DateStyle =
+// 'Postgres, MDY'` это `12-14-2026`: разбор такой строки молча давал Invalid Date, то
+// есть `NaN`, а `NaN` в сравнении всегда ложь — тревога «запас партиций на исходе»
+// гасла ровно тогда, когда система не смогла посчитать запас.
+eq(utcDayStartOf("2026-12-14")?.toISOString(), "2026-12-14T00:00:00.000Z",
+  "сутки: начало по записи дня");
+eq(utcDayStartOf("2026-12-14")?.toISOString(), utcDayStart(new Date("2026-12-14T00:00:00Z")).toISOString(),
+  "сутки: начало по записи дня и по моменту — один календарь");
+eq(utcDayStartOf("12-14-2026"), null,
+  "сутки: запись дня не в ISO — не прочитано (а не NaN)");
+eq(utcDayStartOf("2026-2-14"), null,
+  "сутки: запись дня не каноническая — не прочитано");
+eq(utcDayStartOf("2026-02-31"), null,
+  "сутки: несуществующая дата — не прочитано");
+eq(utcDayStartOf(""), null,
+  "сутки: пустая запись — не прочитано");
 
 eq(cleanText("  много   пробелов \n и строк  "), "много пробелов и строк",
   "текст: пробелы схлопнуты, края убраны");
