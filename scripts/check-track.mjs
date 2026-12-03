@@ -48,7 +48,8 @@ const gate = await import("../lib/track-gate.ts");
 const sched = await import("../lib/track-scheduler.ts");
 // Календарная дата суток — общий примитив (`lib/day.ts`), а не своя копия в гейте:
 // гейт, который проверяет «один экземпляр правила», не должен держать второй.
-const { utcDay } = await import("../lib/day.ts");
+// Там же — начало суток: и по моменту, и по записи дня (одна форма правила, две формы входа).
+const { utcDay, utcDayStartOf } = await import("../lib/day.ts");
 // Предел пачки — у владельца (`lib/track-limits.ts`), а не через переэкспорт из модуля
 // поездки: у границы один владелец и один путь импорта (гейт `check:brain`, §5.23).
 const { MAX_BATCH } = await import("../lib/track-limits.ts");
@@ -153,7 +154,13 @@ try {
   const startedAt = new Date("2026-09-07T08:00:00Z");
   await maint.ensurePartitions(pool, startedAt);
   const runway = await maint.partitionRunwayDays(pool, startedAt);
-  runway >= 14 ? ok(`партиций вперёд: ${runway} суток`) : fail(`партиций вперёд всего ${runway} суток`);
+  if (runway === null) {
+    // «Запас НЕ ПРОЧИТАН» на живой базе с каноническими границами невозможно: значит правило
+    // «не прочиталось → не молчать» разошлось с тем, как границы читаются на самом деле.
+    fail("партиций вперёд: запас НЕ ПРОЧИТАН — граница партиции не разобралась");
+  } else {
+    runway >= 14 ? ok(`партиций вперёд: ${runway} суток`) : fail(`партиций вперёд всего ${runway} суток`);
+  }
 
   // --- заводим поездку
   const tripKey = crypto.newTripKey();
@@ -1768,7 +1775,10 @@ try {
     before === null ? ok("без прогонов свежесть — null, а не ноль") : fail(`ожидался null, получено ${before}`);
 
     const r = await maint.runMaintenance(pool, startedAt);
-    typeof r.runway === "number" ? ok(`прогон регламента вернул запас партиций: ${r.runway} сут`) : fail("прогон не вернул запас");
+    // «Запас НЕ ПРОЧИТАН» (null) — третье состояние, и на здоровой базе оно невозможно.
+    r.runway !== null && typeof r.runway === "number"
+      ? ok(`прогон регламента вернул запас партиций: ${r.runway} сут`)
+      : fail(`прогон не вернул запас партиций (получено ${r.runway})`);
     eq(r.failed.length, 0, "на здоровой базе ни один шаг регламента не отказал");
 
     const after = await sched.hoursSinceLastRun();
@@ -2058,6 +2068,9 @@ try {
     eq(maint.partitionAged("2026-09-14", cutoff), false, "партиция: граница после отсечки — не пора");
     eq(maint.partitionAged(null, cutoff), false, "партиция: граница не прочитана — не пора (и не удаляем)");
     eq(maint.partitionAged("не-дата", cutoff), false, "партиция: граница не разобралась — не пора");
+    // ⚠️ Граница, прочитанная не в ISO, — тот же случай: «не пора», и сырьё не уходит.
+    // Именно такую строку PostgreSQL отдаёт при `DateStyle = 'Postgres, MDY'`.
+    eq(maint.partitionAged("12-14-2026", cutoff), false, "партиция: граница не в ISO — не пора (и не удаляем)");
   }
 
   // --- граница партиции: ОДИН экземпляр правила на оба потребителя
@@ -2075,14 +2088,49 @@ try {
   {
     const bounds = await maint.partitionBounds(pool);
     eq(bounds.length > 0, true, "каталог партиций прочитан");
-    const uppers = bounds.map((b) => b.upper).filter((u) => !!u).sort();
-    const last = uppers.at(-1);
-    const expected = last
-      ? Math.floor((new Date(last + "T00:00:00Z").getTime() - startedAt.getTime()) / 86400000)
-      : 0;
+    // ⚠️ Ожидание считается ОБЩИМ примитивом (`utcDayStartOf`, `lib/day.ts`), а не своей
+    // копией разбора: гейт, который проверяет «один экземпляр правила», не должен держать
+    // второй — иначе он проверяет свою копию, а не модуль.
+    const starts = bounds
+      .map((b) => (b.upper === null ? null : utcDayStartOf(b.upper)))
+      .filter((d) => d !== null);
+    const last = starts.length ? Math.max(...starts.map((d) => d.getTime())) : null;
+    const expected = last === null ? 0 : Math.floor((last - startedAt.getTime()) / 86400000);
     eq(await maint.partitionRunwayDays(pool, startedAt), expected,
       "запас партиций и каталог границ — одно и то же правило");
     eq(bounds.every((b) => b.name.startsWith("point_")), true, "в каталоге только партиции точек");
+  }
+
+  // --- граница, написанная не в ISO: запас НЕ ПРОЧИТАН, а не NaN
+  //
+  // ⚠️ Это тот самый случай, который раньше гасил тревогу молча.
+  //
+  // PostgreSQL рисует границу партиции в написании ТЕКУЩЕЙ сессии (`DateStyle`): при
+  // `DateStyle = 'Postgres, MDY'` та же граница приходит как `12-14-2026`, и
+  // `new Date("12-14-2026T00:00:00Z")` — это Invalid Date, то есть `NaN`. А `NaN` в
+  // сравнении всегда ложь: тревога «запас партиций на исходе» — единственное, что
+  // предупреждает об остановке приёма точек, — МОЛЧА ГАСЛА, а в журнал уходило «запас
+  // партиций NaN суток».
+  //
+  // Проверка на живой базе: та же сессия, только с другим `DateStyle`.
+  {
+    const client = await pool.connect();
+    try {
+      await client.query("SET datestyle = 'Postgres, MDY'");
+      const badBounds = await maint.partitionBounds(client);
+      eq(badBounds.length > 0, true, "каталог партиций прочитан (сессия с не-ISO DateStyle)");
+      eq(
+        badBounds.every((b) => b.upper !== null && !/^\d{4}-\d{2}-\d{2}$/.test(b.upper)),
+        true,
+        "при DateStyle = 'Postgres, MDY' граница приходит не в ISO — ровно тот случай, который раньше давал NaN",
+      );
+      const bad = await maint.partitionRunwayDays(client, startedAt);
+      eq(bad, null, "запас партиций НЕ ПРОЧИТАН, когда граница не в ISO");
+      eq(Number.isNaN(bad), false, "запас не NaN — иначе тревога «запас на исходе» молчала бы");
+    } finally {
+      await client.query("RESET datestyle");
+      client.release();
+    }
   }
 
   // --- ретеншн аккаунтов посетителей: 12 месяцев без входа (решение владельца 2026-09-03)
