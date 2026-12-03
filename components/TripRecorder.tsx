@@ -436,12 +436,28 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
   const finish = useCallback(async (reason: "user" | "idle" = "user") => {
     stopWatch();
     closeSegment(sampler.current);
+    // Лестница напоминаний и удержание экрана — снимаем СРАЗУ: запись остановлена, и
+    // независимо от того, дошло ли закрытие до сервера, человек больше не записывает.
+    idleClear(idle.current);
+    setNagCount(0);
+    try { await wakeLock.current?.release(); } catch { /* уже отпущен */ }
+    wakeLock.current = null;
     const s = session.current;
     // Сессию снимаем СРАЗУ: фикс, пришедший между отправкой и закрытием, записался бы в
     // очередь уже закрытой поездки — и потерялся бы вместе с ней.
     session.current = null;
     if (s) {
-      const { delivery } = await deliverThenClose(
+      // ⚠️ `closed` — это «ДОШЛО ли закрытие до сервера», а не «закрылась ли поездка». Поле
+      // возвращалось всегда, а читался только `delivery`: разборка была `{ delivery }`, и
+      // поле `closed` молча выбрасывалось.
+      //
+      // Чем это обернулось. Обрыв связи в момент закрытия — запрос не доходит, поездка
+      // остаётся ОТКРОКОЙ на сервере, а человек видел «Поездка завершена»: точки ушли,
+      // ошибки нет, `delivery.complete` — истина, и никакого текста. Дальше регламент через
+      // шесть часов закрывает поездку как `abandoned` — а это РАСКРЫТИЕ маршрута контакту
+      // (`docs/SHARING.md`, «раскрытие: поездка закрыта как idle / abandoned»). То есть
+      // человек нажал «завершить» и получил ровно обратное обещанному.
+      const { delivery, closed } = await deliverThenClose(
         queue.current,
         runnerFor(s),
         async () => {
@@ -450,6 +466,22 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
       );
       saveQueue(browserStore(), queue.current);
       setQueued(queue.current.length);
+
+      // ⚠️ Закрытие НЕ дошло. Молчать об этом нельзя, и поездку нельзя считать закрытой:
+      // сессию НЕ снимаем — в ней токен записи, а он единственный способ закрыть поездку.
+      // Поездка остаётся в списке незакрытой, и её можно закрыть ещё раз (кнопка «Завершить
+      // поездку»), вместо того чтобы висеть открытой до автозакрытия.
+      if (!closed) {
+        session.current = s;
+        setActiveTrip(s);
+        setPhase("paused");
+        setError(
+          "точки ушли, но закрыть поездку не вышло: связь оборвалась. Поездка осталась открытой — " +
+            "сервер закроет её через шесть часов и откроет маршрут контакту. Закройте поездку ещё раз.",
+        );
+        return;
+      }
+
       // Честно: поездка закрыта, и уйти точкам больше некуда. Обещать «уйдут сами» здесь
       // нельзя — обещание было бы ложью ровно тогда, когда человек уже закрыл поездку и
       // думает, что всё записано. А ушли все — сообщения о связи быть не должно.
@@ -459,8 +491,6 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
           : "точки не все ушли: нет связи — поездка закрыта, эти точки потеряны",
       );
     }
-    try { await wakeLock.current?.release(); } catch { /* уже отпущен */ }
-    wakeLock.current = null;
     // Хранилище — через правило (`clearSession`): доступ к нему бросает в приватном
     // режиме, а бросок здесь прерывал завершение на полпути — поездка на сервере уже
     // закрыта, а экран продолжал показывать «идёт запись».
@@ -468,8 +498,6 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     runner.current = null;
     setLastTrip(s);
     setActiveTrip(null);
-    idleClear(idle.current);
-    setNagCount(0);
     setPhase("finished");
     setAutoFinished(reason === "idle");
   }, [api, runnerFor, stopWatch]);
@@ -596,8 +624,8 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
           {phase === "paused" && (
             <p className="page-sub">
               Это <b>прошлая незакрытая</b> поездка — она прервалась, когда страница ушла в
-              фон или закрылась. Пока она не закончена, новую начать нельзя: продолжите её
-              или завершите, и кнопка «Начать поездку» вернётся.
+              фон или закрылась, либо закрыть её не вышло. Пока она не закончена, новую начать
+              нельзя: продолжите её или завершите, и кнопка «Начать поездку» вернётся.
             </p>
           )}
           <div className="rec-row">
