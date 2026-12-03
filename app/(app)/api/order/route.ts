@@ -4,6 +4,7 @@ import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
 import { publishedEntry } from "@/lib/published-entry";
 import { idOf, honeypotFilled, textOf } from "@/lib/request-input";
+import { phoneDigitCount } from "@/lib/phone-key";
 import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE } from "@/lib/form-limits";
 
 // Вызов из приложения с адресом (спринт 8, п.3): «звонит и сразу свой адрес вводил».
@@ -34,7 +35,10 @@ export async function POST(request: Request) {
   const lng = num(body.lng, 50.5, 50.9);
   if (entryId === null) return bad("Нужен entryId.");
   if (address.length < 3) return bad("Нужен адрес.");
-  if (!/\d{6,}/.test(phone.replace(/\D/g, ""))) return bad("Нужен телефон для обратного звонка.");
+  // ⚠️ Счёт цифр — общее правило (`phoneDigitCount`, `lib/phone-key.ts`). Прежде здесь стояла
+  // своя выжимка цифр из телефона: правило «сколько цифр в номере» было написано в четырёх
+  // местах и в двух видах, и правка одного места ничего не сказала бы остальным.
+  if (phoneDigitCount(phone) < 6) return bad("Нужен телефон для обратного звонка.");
 
   // ⚠️ Общего (сайтового) потолка у этого эндпоинта не было — единственного POST без него.
   // Каждый вызов пишет в `market.request` через общий с приёмом трасс пул (`max: 4`,
