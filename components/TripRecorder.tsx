@@ -14,6 +14,7 @@ import {
 } from "@/lib/track-sampling";
 import {
   IDLE,
+  answerStillHere,
   idleClear,
   idleReset,
   idleTick,
@@ -137,6 +138,24 @@ function closeProblem(failure: Failure | null): string {
   );
 }
 
+/**
+ * Что сказать человеку, когда ответ «я здесь» не дошёл до сервера.
+ *
+ * ⚠️ Молчать об этом нельзя: пока сервер не знает, что человек на месте, его лестница
+ * «мёртвой руки» считает молчание своей жизнью — 20 минут без точек поднимают тревогу, а
+ * ещё 10 минут ОТКРЫВАЮТ маршрут доверенному контакту (`docs/SHARING.md`). То есть человек,
+ * нажавший «я здесь», увидел бы «вопрос снят», а его маршрут всё равно раскрыли бы.
+ *
+ * ⚠️ Различаются два вида отказа, как и везде в поездочном контуре: сервер ответил и
+ * отказал (у него есть причина) — и ответа не было вовсе (обрыв связи).
+ */
+function stillHereProblem(failure: unknown): string {
+  if (failure instanceof ServerRefusal) {
+    return `сервер не принял ответ: ${failure.reason || "попробуйте ещё раз"}`;
+  }
+  return "нет связи — сервер не узнал, что вы здесь; нажмите ещё раз";
+}
+
 // Лестница «человек забыл выключить запись» — это НЕ удобство, а половина «мёртвой руки».
 //
 // Мировая практика трекеров (Strava, Runkeeper, Garmin, водительские приложения) сводится к
@@ -171,6 +190,12 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
   const [queued, setQueued] = useState(() => loadQueue(browserStore()).length);
   /** Сколько напоминаний «вы ещё пишете?» уже показано без ответа. */
   const [nagCount, setNagCount] = useState(0);
+  /**
+   * Ответ «я здесь» не дошёл до сервера — сказать об этом отдельно от общей строки ошибки:
+   * общая строка может нести другое (экран погас, закрытие не дошло), а здесь — ровно одно:
+   * сервер не услышал человека, и вопрос «вы ещё записываете?» остаётся.
+   */
+  const [stillHereNote, setStillHereNote] = useState<string | null>(null);
   /** Поездку закрыл таймер, а не человек — это надо сказать прямо, а не молча закрыть. */
   const [autoFinished, setAutoFinished] = useState(false);
   const [lastFixAgoS, setLastFixAgoS] = useState<number | null>(null);
@@ -634,12 +659,40 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
    * Человек ответил «я здесь» — лестница сбрасывается, поездка продолжается. Серверу тоже
    * говорим «всё в порядке»: его лестница считает молчание независимо и могла уже поднять
    * тревогу контактам (M0.A §5.3, окно отмены).
+   *
+   * ⚠️ ПОРЯДОК ЗНАЧИМ: сброс лестницы — ПОСЛЕ ответа сервера, и только если он дошёл.
+   *
+   * Что было. Сброс стоял ДО отправки, а отправка шла с `.catch(() => {})` — отказ глотался
+   * молча. То есть человек видел «вопрос снят» (блок напоминания исчезал), а сервер не знал,
+   * что человек на месте, — и его лестница «мёртвой руки» продолжала считать молчание.
+   *
+   * Чем это обернулось. 20 минут без точек на сервере — тревога, ещё 10 минут — РАСКРЫТИЕ
+   * маршрута доверенному контакту (`docs/SHARING.md`). Пока идёт запись, точки идут каждую
+   * минуту (heartbeat) и тревога не поднимается, — но heartbeat требует фикса геолокации, а
+   * фикса может не быть вовсе (нет сигнала, телефон в подвале). Тогда сервер считал тишину
+   * настоящей, а человек — живым: он только что нажал «я здесь». И его маршрут всё равно
+   * раскрывали контакту — то есть человек ответил, а его выдали тревоге.
+   *
+   * Теперь правило одно и у владельца (`answerStillHere`, `lib/track-idle.ts`): не дошёл
+   * ответ — лестница НЕ сброшена, вопрос остаётся (нажать можно ещё раз), а человек узнаёт,
+   * что сервер его не услышал. Слова — здесь, исход — у владельца.
    */
-  const stillHere = useCallback(() => {
-    idleReset(idle.current, Date.now());
-    setNagCount(0);
+  const stillHere = useCallback(async () => {
     const s = session.current;
-    if (s) void api({ action: "ok", tripId: s.tripId, writeToken: s.writeToken }).catch(() => {});
+    if (!s) return;
+    const r = await answerStillHere(
+      idle.current,
+      async () => {
+        await api({ action: "ok", tripId: s.tripId, writeToken: s.writeToken });
+      },
+      Date.now(),
+    );
+    if (!r.ok) {
+      setStillHereNote(stillHereProblem(r.error));
+      return;
+    }
+    setNagCount(0);
+    setStillHereNote(null);
   }, [api]);
 
   const stale = lastFixAgoS !== null && lastFixAgoS > 30;
@@ -688,8 +741,12 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
                 Ничего не движется уже {stillMin} мин. Если поездка кончилась — завершите её.
                 {nagCount >= IDLE.count && " Через пять минут запись завершится сама."}
               </p>
+              {/* Ответ не дошёл — сказано тут же, у кнопки: сервер не услышал, тревога на нём
+                  не снята, и маршрут он всё равно может открыть контакту. Вопрос остаётся —
+                  нажать можно ещё раз. */}
+              {stillHereNote && <p className="rec-error">{stillHereNote}</p>}
               <div className="rec-row">
-                <button className="rec-btn" onClick={stillHere}>Я здесь, продолжаем</button>
+                <button className="rec-btn" onClick={() => void stillHere()}>Я здесь, продолжаем</button>
                 <button className="rec-btn rec-stop" onClick={() => void finish("user")}>
                   Завершить
                 </button>
