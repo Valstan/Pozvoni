@@ -1160,10 +1160,16 @@ try {
       eq(await edits.createEntryEdit(1, "89120000000", null, pool), "created",
         "после решения тот же номер можно предложить снова");
 
-      // Приёмка без Payload: заглушка с тем же контрактом, что у findByID и update.
+      // Приёмка без Payload: заглушка с тем же контрактом, что у чтения записи
+      // (`readEntryForStaff`, `lib/entry-read.ts`) и у записи.
+      //
+      // ⚠️ Контракт чтения — `find`, а не `findByID`: у владельца правила «записи нет» и
+      // «не прочиталось» различаются САМИ, потому что `find` на отсутствующей записи не
+      // возвращает документов, а на ошибке базы бросает. Заглушка повторяет это: пустой
+      // список — «записи нет», а исключение — «не прочиталось».
       const calls = [];
       const fake = (entry) => ({
-        findByID: () => (entry ? Promise.resolve(entry) : Promise.reject(new Error("Not Found"))),
+        find: () => Promise.resolve({ docs: entry ? [entry] : [] }),
         update: (a) => { calls.push(a); return Promise.resolve(a); },
       });
       const pending = async () =>
@@ -1174,6 +1180,37 @@ try {
         "запись удалена, пока правка ждала: правка гаснет, а не роняет очередь");
       const { rows: [g] } = await pool.query(`SELECT status FROM market.entry_edit WHERE id = $1`, [id]);
       eq(g.status, 3, "погашена автоматом (3), а не приписана персоналу как отказ (2)");
+
+      // ⚠️ СБОЙ ЧТЕНИЯ — не то же самое, что «записи нет».
+      //
+      // Чем это обернулось. Чтение карточки было обёрнуто в `.catch(() => null)`, и `.catch`
+      // ловил НЕ «записи нет», а ЛЮБУЮ ошибку чтения. Оборвалось соединение с базой — и правка
+      // гасилась со статусом 3 («истекла»), номер, предложенный посетителем, ПРОПАДАЛ
+      // НАВСЕГДА, а персоналу говорилось «запись удалена — правка погашена». Отказ базы
+      // выдавался за «карточку удалили» — ложь и одновременно тихая потеря данных.
+      //
+      // Теперь ошибка чтения доходит до потребителя: приёмка падает, правка остаётся в очереди,
+      // и персонал может нажать ещё раз. Номер при этом не теряется.
+      {
+        await edits.createEntryEdit(2, "+7 905 000-00-01", null, pool);
+        const brokenId = await pending();
+        const broken = {
+          find: () => Promise.reject(new Error("соединение с базой оборвано")),
+          update: (a) => { calls.push(a); return Promise.resolve(a); },
+        };
+        let readFailed = null;
+        try {
+          await edits.approveEntryEdit(broken, brokenId, pool);
+        } catch (e) {
+          readFailed = String(e?.message ?? e);
+        }
+        eq(readFailed !== null, true, "сбой чтения не выдаётся за «запись удалена» — приёмка падает");
+        const { rows: [alive] } = await pool.query(
+          `SELECT status FROM market.entry_edit WHERE id = $1`, [brokenId]);
+        eq(alive.status, 0, "правка осталась в очереди: её можно принять после восстановления базы");
+        eq(calls.length, 0, "и номер в карточку не попал");
+        await pool.query(`DELETE FROM market.entry_edit WHERE id = $1`, [brokenId]);
+      }
 
       await edits.createEntryEdit(1, "89120000000", null, pool);
       id = await pending();
@@ -1215,11 +1252,11 @@ try {
         };
         const wait = makeBarrier(2);
         const slowPayload = () => ({
-          findByID: async () => {
+          find: async () => {
             await wait();
             // Снимок, а не живой объект: читатель должен увидеть состояние на момент
             // чтения — иначе гонка не проявилась бы даже на старой реализации.
-            return { ...card, phones: card.phones.map((p) => ({ ...p })) };
+            return { docs: [{ ...card, phones: card.phones.map((p) => ({ ...p })) }] };
           },
           update: async ({ data }) => { card.phones = data.phones; },
         });
@@ -1264,7 +1301,7 @@ try {
         let release;
         const hold = new Promise((r) => { release = r; });
         const stuck = {
-          findByID: async () => ({ id: 7, phones: [] }),
+          find: async () => ({ docs: [{ id: 7, phones: [] }] }),
           // Запись номера — последний шаг перед пометкой: блокировка строки правки к этому
           // моменту уже взята, и именно это проверяется.
           update: async () => { reached = true; await hold; },
@@ -1316,7 +1353,7 @@ try {
           await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
             [edits.entryEditLockKey(8)]);
           const payload = {
-            findByID: async () => ({ id: 8, phones: [] }),
+            find: async () => ({ docs: [{ id: 8, phones: [] }] }),
             update: async () => {},
           };
           const pending = edits.approveEntryEdit(payload, q8.id, pool).then(() => { finished = true; });

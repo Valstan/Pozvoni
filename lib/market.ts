@@ -12,6 +12,7 @@ import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
 import { textOf, isDbInt } from "./request-input.ts";
 import { isOwnCard } from "./entry-owner.ts";
+import { readEntryForStaff } from "./entry-read.ts";
 import {
   MAX_ADDRESS,
   MAX_DESCRIPTION,
@@ -150,7 +151,7 @@ export function claimLockKey(entryId: number): string {
  *
  * ⚠️ Третье: заявка может вести на УДАЛЁННУЮ запись справочника — внешнего ключа на
  * `public.entries` у `market.claim` нет намеренно (сироты подметает регламент), а персонал
- * видит такую заявку в очереди как «#<id>». Раньше `payload.find` отдавал пустой список,
+ * видит такую заявку в очереди как «#<id>». Раньше чтение записи отдавало пустой список,
  * проверка владельца проходила, и `payload.update` бросал `NotFound` необработанно:
  * персонал получал 500 вместо ответа. Теперь исход отдельный — «запись удалена», — и заявка
  * гаснет автоматом (статус 3), а не отказом персонала: человек, который её подавал, не
@@ -183,6 +184,13 @@ export function claimLockKey(entryId: number): string {
  * же условием `status = 0`. Отказ или погашение, пришедшие следом, упираются в блокировку и
  * после нашего COMMIT отпадают: строка уже не `status = 0`, и `WHERE` их обновления не
  * срабатывает. Поведение одиночного запроса прежнее.
+ *
+ * ⚠️ Шестое, и это про чтение, а не про запись. Запись читается ПРАВИЛОМ
+ * (`readEntryForStaff`, `lib/entry-read.ts`): «записи нет» и «прочитать не удалось» — это
+ * разные вещи, и различие получается само собой (см. модуль-владелец). Раньше здесь стоял
+ * собственный `payload.find`, а в двух других местах — `findByID` с `.catch(() => null)`,
+ * и ошибка чтения в одном из них выдавалась за «запись удалена». Теперь правило одно и у
+ * владельца, а потребители берут канонический экземпляр.
  */
 export async function approveClaim(
   payload: Payload,
@@ -203,18 +211,16 @@ export async function approveClaim(
     // Замок ждёт только эту карточку: разные карточки и разные заявки не мешают друг другу.
     await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [claimLockKey(claim.entry_id)]);
 
-    const current = await payload.find({
-      collection: "entries", where: { id: { equals: claim.entry_id } }, limit: 1, depth: 0, overrideAccess: true,
-    });
+    const current = await readEntryForStaff(payload, claim.entry_id);
     // Записи нет — подтверждать нечего. Гасим заявку автоматом (3 = истекла, а не отказ
     // персонала) и отвечаем словами.
-    if (!current.docs[0]) {
+    if (!current) {
       await c.query(`UPDATE market.claim SET status = 3 WHERE id = $1 AND status = 0`, [claimId]);
       await c.query("COMMIT");
       return "gone";
     }
     // Владелец перечитывается ПОД замком: пока он не записан, карточку занимает другой.
-    if (current.docs[0].owner) {
+    if (current.owner) {
       await c.query("ROLLBACK");
       return "taken";
     }
@@ -356,7 +362,15 @@ function normalizePrices(rows: { label: string; value: string }[]): {
  * ⚠️ «Только своя запись» — правило общее (`isOwnCard`, `lib/entry-owner.ts`), а не своя
  * копия сравнения: прежде здесь стояло `Number(cur.owner) !== userId`, то есть форма
  * значения (число или объект отношения) решалась здесь заново, а правка правила в
- * потребителе ничего не сказала бы этому месту.
+ * потребителе ничего бы не сказала этому месту.
+ *
+ * ⚠️ Запись читается ПРАВИЛОМ (`readEntryForStaff`, `lib/entry-read.ts`), и это меняет
+ * ответ при сбое. Прежде здесь стояло `findByID(...).catch(() => null)`, и `.catch` ловил
+ * НЕ «карточки нет», а ЛЮБУЮ ошибку чтения: оборвалось соединение с базой — и владелец
+ * получал «Это не ваша карточка» (403). То есть интерфейс врал о причине, а его правка
+ * молча терялась. Теперь ошибка чтения уходит наверх исключением, и человек видит честное
+ * «Не сохранилось — попробуйте ещё раз» — а его карточка остаётся в том виде, в каком он
+ * её оставил.
  */
 export async function updateOwnCard(
   payload: Payload,
@@ -364,7 +378,7 @@ export async function updateOwnCard(
   entryId: number,
   patch: CardPatch,
 ): Promise<CardSave> {
-  const cur = await payload.findByID({ collection: "entries", id: entryId, depth: 0, overrideAccess: true }).catch(() => null);
+  const cur = await readEntryForStaff(payload, entryId);
   if (!cur || !isOwnCard(cur.owner, userId)) return { ok: false };
   // Правило обрезки текста — общее (`lib/request-input.ts`, `textOf`). Здесь оно нужно с
   // одним отличием: поле, которого нет, — это `undefined`, а не пустая строка, иначе

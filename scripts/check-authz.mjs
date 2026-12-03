@@ -526,9 +526,19 @@ eq(acceptablePhone(""), false, "номер в очередь правок: пу�
 
 {
   const updates = [];
+  // ⚠️ Контракт чтения записи — `find`, а не `findByID`: у владельца правила
+  // (`readEntryForStaff`, `lib/entry-read.ts`) «записи нет» и «не прочиталось» различаются
+  // САМИ, потому что `find` на отсутствующей записи не возвращает документов, а на ошибке
+  // базы бросает. Заглушка повторяет это: пустой список — «записи нет».
   const payload = {
-    findByID: async ({ id }) =>
-      id === 7 ? { id: 7, owner: 42 } : id === 8 ? { id: 8, owner: 99 } : null,
+    find: async ({ where }) => ({
+      docs:
+        where?.id?.equals === 7
+          ? [{ id: 7, owner: 42 }]
+          : where?.id?.equals === 8
+            ? [{ id: 8, owner: 99 }]
+            : [],
+    }),
     update: async (args) => {
       updates.push(args);
       return { docs: [] };
@@ -552,6 +562,30 @@ eq(acceptablePhone(""), false, "номер в очередь правок: пу�
   eq((await updateOwnCard(payload, 42, 99, { description: "нет такой" })).ok, false,
     "правка карточки: несуществующей карточки — отказ");
   eq(updates.length, 1, "правка карточки: несуществующую тоже не пишем");
+
+  // ⚠️ СБОЙ ЧТЕНИЯ — не «не ваша карточка».
+  //
+  // Чем это обернулось. Чтение было обёрнуто в `.catch(() => null)`, и ошибка чтения
+  // (оборвалось соединение с базой) отдавалась как «карточки нет» — то есть владелец получал
+  // 403 «Это не ваша карточка» на запрос, который на самом деле ничего не прочитал. Ему врали
+  // о причине, а его правка молча терялась.
+  //
+  // Теперь ошибка чтения уходит наверх: человек видит честное «Не сохранилось — попробуйте
+  // ещё раз», а карточка остаётся в том виде, в каком он её оставил.
+  {
+    const broken = {
+      find: async () => { throw new Error("соединение с базой оборвано"); },
+      update: async (args) => { updates.push(args); return { docs: [] }; },
+    };
+    let failed = null;
+    try {
+      await updateOwnCard(broken, 42, 7, { description: "при сбое чтения" });
+    } catch (e) {
+      failed = String(e?.message ?? e);
+    }
+    eq(failed !== null, true, "сбой чтения не выдаётся за «не ваша карточка» — правка падает");
+    eq(updates.length, 1, "и в карточку при сбое чтения ничего не записано");
+  }
 }
 
 // ── 12a. Границы формы карточки — обрезка ровно по тем числам, что и раньше ─────────────
@@ -567,7 +601,7 @@ eq(acceptablePhone(""), false, "номер в очередь правок: пу�
 {
   const updates = [];
   const payload = {
-    findByID: async () => ({ id: 7, owner: 42, phones: [] }),
+    find: async () => ({ docs: [{ id: 7, owner: 42, phones: [] }] }),
     update: async (args) => {
       updates.push(args);
       return { docs: [] };
@@ -618,7 +652,7 @@ eq(acceptablePhone(""), false, "номер в очередь правок: пу�
 {
   const updates = [];
   const payload = {
-    findByID: async () => ({ id: 7, owner: 42, phones: [] }),
+    find: async () => ({ docs: [{ id: 7, owner: 42, phones: [] }] }),
     update: async (args) => {
       updates.push(args);
       return { docs: [] };
