@@ -6,8 +6,8 @@ import { installId } from "@/lib/install-id";
 import {
   closeSegment,
   decide,
+  isMoving,
   newSamplerState,
-  POLICY,
   toApiPoint,
   type Fix,
   type SamplerState,
@@ -319,26 +319,8 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     lastFixAt.current = Date.now();
     setAccuracyM(Math.round(pos.coords.accuracy));
 
-    // Движение сбрасывает лестницу напоминаний: человек явно едет, спрашивать не о чем.
-    //
-    // ⚠️ Порог «едем / стоим» — ТОТ ЖЕ, что в политике записи точек (`POLICY.stopSpeedMs`,
-    // `lib/track-sampling.ts`): «ниже этой скорости считаем, что стоим». Политика и лестница
-    // отвечают на один вопрос (стоит человек или едет), и потому порог должен быть один.
-    //
-    // Раньше он был написан здесь руками (`IDLE.speedMs`), и комментарий прямо говорил, что
-    // это «та же величина, что в политике выборки» — то есть автор знал, что правило одно, и
-    // всё равно продублировал его. Стоило порогу сдвинуться в политике — и лестница
-    // напоминаний продолжала бы считать движением по старой мере: человек едет, а приложение
-    // спрашивает «вы ещё записываете?». Теперь обе половины берут канонический экземпляр.
     const speed = typeof pos.coords.speed === "number" && !Number.isNaN(pos.coords.speed)
       ? pos.coords.speed : null;
-    if (speed !== null && speed >= POLICY.stopSpeedMs) {
-      // Движение сбрасывает лестницу: человек явно едет, спрашивать не о чем. Правило
-      // сброса — общее (`lib/track-idle.ts`), как и сами часы.
-      const hadNag = idle.current.lastNagAt !== null;
-      idleReset(idle.current, Date.now());
-      if (hadNag) setNagCount(0);
-    }
 
     const fix: Fix = {
       lat: pos.coords.latitude,
@@ -351,6 +333,25 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     };
 
     const d = decide(sampler.current, fix);
+
+    // Движение сбрасывает лестницу напоминаний: человек явно едет, спрашивать не о чем.
+    //
+    // ⚠️ Едет человек — по ДВУМ честным признакам, и оба у владельца правила
+    // (`lib/track-sampling.ts`, `isMoving`): браузер назвал скорость выше порога либо
+    // человек физически сдвинулся (точка записана как «движение»).
+    //
+    // ⚠️ Раньше браузер БЕЗ скорости (а он её не сообщает — `coords.speed === null`) считался
+    // «не едет»: человек ЕХАЛ, а лестница спрашивала «вы ещё записываете?», и через три
+    // молчаливых напоминания поездка закрывалась сама с причиной `idle` — а такая поездка
+    // РАСКРЫВАЕТ маршрут доверенному контакту (`docs/SHARING.md`). То есть обычная поездка
+    // получала в данных признак «с человеком что-то случилось».
+    if (isMoving(speed, d)) {
+      // Правило сброса — общее (`lib/track-idle.ts`), как и сами часы.
+      const hadNag = idle.current.lastNagAt !== null;
+      idleReset(idle.current, Date.now());
+      if (hadNag) setNagCount(0);
+    }
+
     if (!d.record) return;
 
     queue.current.push({ seq: s.nextSeq, point: toApiPoint(fix, d) });
