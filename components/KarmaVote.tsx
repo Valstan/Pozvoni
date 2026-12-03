@@ -4,6 +4,7 @@ import { useCallback, useState, useSyncExternalStore } from "react";
 import { installId } from "@/lib/install-id";
 import { ORG_KEY, phoneKey } from "@/lib/phone-key";
 import type { KarmaCount } from "@/lib/karma";
+import { pressVote, readKarmaAnswer, type KarmaTally, type KarmaView } from "@/lib/karma-client";
 
 // Плюс-минус у организации и у каждого номера (решение владельца 2026-09-10). Без входа:
 // «пока чтобы плюсовали и минусовали без авторизации, чтобы начать жизнь сайта хотя бы».
@@ -11,6 +12,12 @@ import type { KarmaCount } from "@/lib/karma";
 // Своё нажатие показывается сразу, не дожидаясь сервера: голос — жест, а жест без отклика
 // человек повторяет. Сервер отвечает итоговым состоянием, и если он не согласен, состояние
 // откатывается к его слову: число на карточке общее, и врать в пользу оптимизма нельзя.
+//
+// ⚠️ ИТОГ НА КАРТОЧКЕ — СЕРВЕРНЫЙ. Правило живёт в `lib/karma-client.ts` и в этом компоненте
+// его нет: виджет показывает то, что прислал сервер, и НЕ пересчитывает итог сам. Прежде он
+// считал его сам — по памяти о своём голосе, — и стоило этой памяти разойтись с базой (обрыв
+// связи в момент голосования, недоступное хранилище), на карточке оставался «+1», которого в
+// базе нет. Разбор — `lib/karma-client.ts`.
 //
 // Повторное нажатие той же кнопки ОТЗЫВАЕТ голос. Без отзыва человек, ткнувший минус
 // случайно, ничего исправить не может, и единственный доступный ему ход — уйти.
@@ -55,7 +62,10 @@ function writeMine(key: string, v: -1 | 0 | 1) {
     if (v === 0) localStorage.removeItem(key);
     else localStorage.setItem(key, String(v));
   } catch {
-    /* не запомнили — не беда */
+    /* Не запомнили — и это теперь не беда: ИТОГ на карточке приходит с сервера, а без
+       памяти о своём голосе не покажется только подсветка своей кнопки. Прежде итог
+       считался виджетом по этой самой памяти, и «не беда» было ложью: не помнил — значит
+       посчитал неверно. Разбор — lib/karma-client.ts. */
   }
   for (const l of listeners) l();
 }
@@ -80,28 +90,25 @@ export default function KarmaVote({
     () => 0 as const,
   );
 
-  const [up, setUp] = useState(count?.up ?? 0);
-  const [down, setDown] = useState(count?.down ?? 0);
+  // Итог на карточке: с сервера (пришёл с отрисовки — см. `count`), дальше — из ответа на
+  // голос. Виджет своего счёта не ведёт: см. шапку файла и `lib/karma-client.ts`.
+  const [tally, setTally] = useState<KarmaTally>({ up: count?.up ?? 0, down: count?.down ?? 0 });
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
-  const shift = (from: -1 | 0 | 1, to: -1 | 0 | 1, u: number, d: number) => {
-    setUp(u + (to === 1 ? 1 : 0) - (from === 1 ? 1 : 0));
-    setDown(d + (to === -1 ? 1 : 0) - (from === -1 ? 1 : 0));
-  };
 
   async function send(value: -1 | 1) {
     if (busy) return;
     setBusy(true);
     setNote(null);
 
-    const was = state;
-    const wasUp = up;
-    const wasDown = down;
-    const next: -1 | 0 | 1 = was === value ? 0 : value;
-
-    shift(was, next, up, down);
-    writeMine(key, next);
+    // Состояние ДО нажатия — и итог, и свой голос. Оно нужно для отката при отказе сервера
+    // или обрыве связи.
+    const before: KarmaView = { tally, mine: state };
+    // Мгновенный отклик: жест не ждёт сеть. Это ДОГАДКА, а не итог — правда придёт от
+    // сервера и заменит её.
+    const shown = pressVote(before, value);
+    setTally(shown.tally);
+    writeMine(key, shown.mine);
 
     try {
       const r = await fetch("/api/karma", {
@@ -109,21 +116,32 @@ export default function KarmaVote({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ entryId, phone, value, installId: installId() }),
       });
-      const j = (await r.json()) as { error?: string; state?: -1 | 0 | 1 };
+      const j = (await r.json()) as { error?: string };
       if (!r.ok) {
-        setUp(wasUp);
-        setDown(wasDown);
-        writeMine(key, was);
+        setTally(before.tally);
+        writeMine(key, before.mine);
         setNote(j.error ?? "не принято");
-      } else if (j.state !== undefined && j.state !== next) {
-        // Сервер знает лучше: у него общий счёт, у нас догадка.
-        shift(next, j.state, wasUp, wasDown);
-        writeMine(key, j.state);
+        return;
       }
+      // ⚠️ Сервер — источник правды: и про ИТОГ, и про голос человека.
+      //
+      // Итог от сервера, а не пересчитанный виджетом: только сервер считает строки
+      // `crowd.karma`, и только он знает, что было с голосом до нажатия. Прежде виджет
+      // считал итог сам, по памяти о своём голосе, — и после расхождения этой памяти с
+      // базой на карточке оставался «+1», которого в базе нет.
+      const answer = readKarmaAnswer(j);
+      if (!answer) {
+        // Ответа о карме нет — доверять нечему: отклик оставляем, но говорим честно.
+        setNote("ответ сервера без итога — число на карточке может быть неточным");
+        return;
+      }
+      setTally(answer.tally);
+      // Память о своём голосе — по ответу сервера: так расхождение, накопленное обрывом
+      // связи, затягивается само, и следующий голос считается от верного места.
+      writeMine(key, answer.mine);
     } catch {
-      setUp(wasUp);
-      setDown(wasDown);
-      writeMine(key, was);
+      setTally(before.tally);
+      writeMine(key, before.mine);
       setNote("нет связи");
     } finally {
       setBusy(false);
@@ -141,7 +159,7 @@ export default function KarmaVote({
         title={phone ? `Хвалю номер ${phone}` : "Хвалю службу: плюс — доволен, число — сумма голосов"}
         onClick={() => void send(1)}
       >
-        +{up > 0 && <span className="karma-n">{up}</span>}
+        +{tally.up > 0 && <span className="karma-n">{tally.up}</span>}
       </button>
       <button
         type="button"
@@ -151,7 +169,7 @@ export default function KarmaVote({
         title={phone ? `Жалуюсь на номер ${phone}` : "Жалуюсь на службу: минус — недоволен, число — сумма голосов"}
         onClick={() => void send(-1)}
       >
-        −{down > 0 && <span className="karma-n">{down}</span>}
+        −{tally.down > 0 && <span className="karma-n">{tally.down}</span>}
       </button>
       {note && <span className="rec-error">{note}</span>}
     </span>

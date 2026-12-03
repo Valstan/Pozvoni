@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { karmaReady, vote, type Vote } from "@/lib/karma";
+import { karmaReady, karmaTally, vote, type Vote } from "@/lib/karma";
 import { publishedEntry } from "@/lib/published-entry";
 import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
@@ -79,5 +79,17 @@ export async function POST(request: Request) {
 
   const r = await vote(entryId, phone, installId, value);
   if (r === "bad_target") return bad("У этого поля нет номера — оценивать нечего.");
-  return NextResponse.json({ ok: true, state: r === "cleared" ? 0 : value });
+  // ⚠️ Итог на карточке знает только сервер: он один считает строки `crowd.karma`.
+  //
+  // Раньше ответ называл лишь состояние СВОЕГО голоса, а итог на карточке виджет считал
+  // сам — и считал по памяти о своём голосе, которая стоило один раз разойтись с базой
+  // (обрыв связи в момент голосования, недоступное хранилище), как на карточке оставался
+  // «+1», которого в базе нет. Разбор — `lib/karma-client.ts`.
+  const tally = await karmaTally(entryId, phoneKey(phone));
+  return NextResponse.json({
+    ok: true,
+    state: r === "cleared" ? 0 : value,
+    up: tally.up,
+    down: tally.down,
+  });
 }

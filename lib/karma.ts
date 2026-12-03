@@ -24,6 +24,7 @@ import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
 import { deviceRef } from "./crowd-signals.ts";
 import { ORG_KEY, phoneKey, isRealPhone } from "./phone-key.ts";
+import { isDbInt } from "./request-input.ts";
 
 /** Голос живёт год от последнего изменения — как и звёзды. */
 export const KARMA_RETENTION_DAYS = 365;
@@ -134,6 +135,45 @@ export async function vote(
   }
 }
 
+/**
+ * Подсчёт голосов — ОДИН кусок SQL на оба чтения итога.
+ *
+ * ⚠️ Зачем так. Итог кармы («сколько плюсов и сколько минусов») — ПРАВИЛО, и оно было
+ * написано дважды: здесь (набор карточек, `karmaStats`) и в клиенте (виджет сам пересчитывал
+ * итог при нажатии — `components/KarmaVote.tsx`). Копия в клиенте разошлась с серверной и
+ * показывала число, которого в базе нет. Теперь правило одно и оно у сервера, а клиент
+ * берёт итог из ответа на голос (`lib/karma-client.ts`).
+ *
+ * Два чтения — одно выражение: что считается плюсом и что минусом, должно быть написано
+ * один раз, иначе правка одного чтения тихо разъедется с другим.
+ */
+const TALLY_COLUMNS = `count(*) FILTER (WHERE vote = 1)::text  AS up,
+                       count(*) FILTER (WHERE vote = -1)::text AS down`;
+
+/**
+ * Итог голосов по ОДНОЙ паре «карточка, номер» — то, что показывает виджет.
+ *
+ * ⚠️ Сервер — единственный, кто умеет этот итог считать: он один видит строки `crowd.karma`.
+ * Клиент знает только свой голос и общий счёт на момент отрисовки, — досчитать он может
+ * лишь догадкой, а догадка расходится с базой (см. `lib/karma-client.ts`).
+ *
+ * Идентификатор проверяется ЗДЕСЬ, а не только в роуте, по тому же правилу, что у
+ * `removeWorker` и `rate` (`lib/request-input.ts`): значение, которое база не примет, не
+ * должно до неё доходить.
+ */
+export async function karmaTally(
+  entryId: number,
+  phoneKeyValue: string,
+  pool: Pool = trackPool(),
+): Promise<KarmaCount> {
+  if (!isDbInt(entryId)) return { up: 0, down: 0 };
+  const { rows } = await pool.query<{ up: string; down: string }>(
+    `SELECT ${TALLY_COLUMNS} FROM crowd.karma WHERE entry_id = $1 AND phone_key = $2`,
+    [entryId, phoneKeyValue],
+  );
+  return { up: Number(rows[0]?.up ?? 0), down: Number(rows[0]?.down ?? 0) };
+}
+
 /** Карма набора карточек. Ключ — entry_id; карточки без единого голоса ключа не получают. */
 export async function karmaStats(
   entryIds: number[],
@@ -148,9 +188,7 @@ export async function karmaStats(
     up: string;
     down: string;
   }>(
-    `SELECT entry_id, phone_key,
-            count(*) FILTER (WHERE vote = 1)::text  AS up,
-            count(*) FILTER (WHERE vote = -1)::text AS down
+    `SELECT entry_id, phone_key, ${TALLY_COLUMNS}
        FROM crowd.karma
       WHERE entry_id = ANY($1)
       GROUP BY entry_id, phone_key`,
