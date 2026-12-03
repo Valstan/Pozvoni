@@ -92,7 +92,12 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
         </p>
         {edits.length === 0 && <p className="page-sub">Предложений нет.</p>}
         <ul className="share-list">
-          {edits.map((e) => (
+          {edits.map((e) => {
+            // Ссылка «позвонить» — только у настоящего номера (правило владельца,
+            // `lib/phone-key.ts`). Предложенный номер проходит приёмку с цифрами, но
+            // ссылку строит владелец правила, а не потребитель.
+            const href = telHref(e.raw);
+            return (
             <li key={e.id} className="cab-claim">
               <div>
                 <b>{e.entryName}</b>
@@ -100,7 +105,7 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
                   <span className="share-meta"> · карточка ещё черновик</span>
                 )}
                 <br />
-                новый номер: <a href={telHref(e.raw)}>{e.raw}</a>
+                новый номер: {href ? <a href={href}>{e.raw}</a> : <span>{e.raw}</span>}
                 {e.entryPhones.length > 0 && (
                   <>
                     <br />
@@ -129,7 +134,8 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
                 </div>
               )}
             </li>
-          ))}
+            );
+          })}
         </ul>
         {/* Отказ — под своей очередью: нажавший «Позвонил, добавляю» должен видеть причину
             отказа здесь, а не под заголовком другой очереди. */}

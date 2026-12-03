@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import Link from "next/link";
 import PageHead from "@/components/PageHead";
 import { resolveSite, siteCanonical } from "@/lib/sites";
+import { telHref } from "@/lib/phone-key";
 
 // Страница «О нас / Контакты» — мандат brain 2026-10-01: владелец согласился 01.10
 // публиковать свои персональные данные, снят последний блокер (страница висела с 09.10).
@@ -37,6 +38,10 @@ interface ContactField {
 
 // Восемь полей канона. В href телефона — сырой номер (часть телефонов не наберётся
 // с пробелами), в подписи — каноническая форма с пробелами.
+//
+// ⚠️ Ссылка «позвонить» строится правилом владельца (`telHref`, `lib/phone-key.ts`), а не
+// строкой в этом файле: правило одно на продукт, и вторая копия разошлась бы с карточкой
+// и кабинетом молча. Номер здесь настоящий, поэтому ссылка получится та же, что и раньше.
 const CONTACTS: ContactField[] = [
   { label: "ФИО", value: "Валентин Савиных" },
   { label: "Должность", value: "Full-cycle разработчик" },
@@ -45,7 +50,7 @@ const CONTACTS: ContactField[] = [
   { label: "Telegram", value: "@VAL_STAN", href: "https://t.me/VAL_STAN" },
   { label: "Email", value: "valstan@valstan.ru", href: "mailto:valstan@valstan.ru" },
   { label: "GitHub", value: "https://github.com/Valstan", href: "https://github.com/Valstan" },
-  { label: "Телефон", value: "+7 922 900-59-10", href: "tel:+79229005910" },
+  { label: "Телефон", value: "+7 922 900-59-10", href: telHref("+7 922 900-59-10") ?? undefined },
 ];
 
 export default function KontaktyPage() {

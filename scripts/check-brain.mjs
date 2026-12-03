@@ -855,6 +855,7 @@ const PRIMITIVES = [
       ["components/CabinetOwner.tsx", /from "@\/lib\/phone-key"/],
       ["components/Favorites.tsx", /from "@\/lib\/phone-key"/],
       ["components/TripChat.tsx", /from "@\/lib\/phone-key"/],
+      ["app/(app)/kontakty/page.tsx", /from "@\/lib\/phone-key"/],
     ],
   },
   {
@@ -3743,6 +3744,79 @@ for (const g of LIMIT_GROUPS) {
     ok("правило: заявка «это мой бизнес» — клиент рисует по статусу, который вернул сервер");
   } else {
     fail("правило: заявка «это мой бизнес» — " + problems.join("; "));
+  }
+}
+
+// ── 5.35 Поле карточки без цифр — не номер: ссылки «позвонить» и отметки о звонке нет ─────
+//
+// ⚠️ Что было (промт КАРМАНА #1131). Поле карточки — это свободный текст, и «по договору»
+// или «уточняйте» в нём обычное дело (`collections/Entries.ts`: `phones[].number` — text).
+// Признак «поле — это номер» в проекте есть (`isRealPhone`, `lib/phone-key.ts`), и по нему
+// уже прятался виджет кармы. А вот ССЫЛКА «позвонить» строилась ВСЕГДА:
+//
+//   <a className="dir-phone" href={telHref(p.number)} onClick={onCall}>{p.number}</a>
+//
+// то есть поле без цифр получало `tel:` без номера — ссылку в пустоту, набирать нечего.
+//
+// Чем это обернулось. По нажатию на такое поле клиент ещё и ПИСАЛ отметку о звонке
+// (`crowd.signal`, `/api/signal`) и спрашивал «дозвонились?». То есть карточка, у которой
+// номер не набирается, собирала звонки в агрегате, и «не ответили» по полю, которое
+// номером не является, могло выбить её из «быстрого набора» (`lib/hot-numbers.ts`,
+// `excluded`: `noAnswer >= 3 && noAnswer * 2 > answered + noAnswer`).
+//
+// Правило: ссылка «позвонить» и отметка о звонке полагаются ТОЛЬКО настоящему номеру, и
+// решает это ВЛАДЕЛЕЦ правила (`telHref` отказывает сам) — потребитель не может построить
+// ссылку мимо признака «поле — это номер».
+//
+// ⚠️ Проверка — НАСТОЯЩИМИ функциями (в `check:client`: `telHref("по договору") === null`),
+// а здесь — структурная часть: ссылка строится только владельцем, и отметка о звонке
+// висит на ссылке владельца, а не на поле.
+{
+  const OWNER = "lib/phone-key.ts";
+  const CALLER = "components/CallPhones.tsx";
+  const problems = [];
+
+  // 1. Ссылка «позвонить» — только из владельца. По ВСЕМ файлам: копия правила в
+  //    потребителе — это ровно тот класс, что линза называет «правка в одном месте
+  //    ничего не скажет остальным».
+  //
+  //    Исключение одно — эталон проверки (`scripts/check-client.mjs`): он хранит
+  //    ожидаемые значения, а не правило. Сам гейт из проверки исключён выше.
+  const EXCEPT = new Set([OWNER, "scripts/check-client.mjs"]);
+  const copies = [];
+  for (const [f, code] of codeByFile) {
+    if (EXCEPT.has(f)) continue;
+    if (/tel:/.test(code)) copies.push(f);
+  }
+  if (copies.length > 0) {
+    problems.push(`ссылка «позвонить» строится мимо владельца в: ${copies.join(", ")}`);
+  }
+
+  // 2. Отметка о звонке — на ссылке владельца, и только на ней. Раньше обработчик стоял
+  //    на поле без проверки, и поле без цифр писало звонок в агрегат карточки.
+  const caller = codeByFile.get(CALLER) ?? "";
+  const hrefVar = caller.match(/const\s+([A-Za-z_$][\w$]*)\s*=\s*[^;\n]*\btelHref\s*\(/);
+  const handlers = caller.match(/onClick=\{onCall\}/g) ?? [];
+  if (!hrefVar) {
+    problems.push(`${CALLER}: ссылка «позвонить» не берётся у владельца (telHref)`);
+  } else if (handlers.length !== 1) {
+    problems.push(
+      `${CALLER}: обработчик отметки о звонке встречается ${handlers.length} раз — он должен быть один, на ссылке`,
+    );
+  } else {
+    const at = caller.indexOf("onClick={onCall}");
+    const open = caller.lastIndexOf("<a", at);
+    const close = caller.indexOf(">", at);
+    const tag = open >= 0 && close > at ? caller.slice(open, close) : "";
+    if (!tag.includes(`href={${hrefVar[1]}}`)) {
+      problems.push(`${CALLER}: отметка о звонке висит не на ссылке владельца (${hrefVar[1]})`);
+    }
+  }
+
+  if (problems.length === 0) {
+    ok("правило: поле без цифр — не номер: ссылки «позвонить» и отметки о звонке у него нет");
+  } else {
+    fail("правило: поле без цифр — не номер — " + problems.join("; "));
   }
 }
 
