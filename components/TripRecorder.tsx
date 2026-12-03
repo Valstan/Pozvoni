@@ -26,11 +26,13 @@ import {
   clearSession,
   createQueueRunner,
   deliverThenClose,
+  isPermanentFailure,
   loadQueue,
   loadSession,
   saveQueue,
   saveSession,
   ServerRefusal,
+  type Delivery,
   type Failure,
   type QueuedPoint,
   type QueueRunner,
@@ -115,26 +117,38 @@ function lostPointsProblem(failure: Failure | null): string {
 }
 
 /**
- * Что сказать человеку о неудачном закрытии поездки.
+ * Что сказать человеку, когда поездку закрыть не вышло.
  *
- * ⚠️ При обрыве связи слова прежние: поездка осталась ОТКРОКОЙ на сервере, её закроет
- * регламент через шесть часов и откроет маршрут контакту — об этом надо сказать прямо.
+ * ⚠️ Про точки — ПО ФАКТУ, а не «как получилось». Раньше строка начиналась с «точки ушли»,
+ * и это была ложь: закрытие могло не дойти из-за обрыва связи, а тогда точки остались в
+ * очереди и НЕ ушли. Человек читал «точки ушли» и верил, что маршрут записан, — а в базе
+ * его не было (или был неполным). Итог доставки приходит отдельным словом, и здесь оно
+ * говорится прямо: ушли все или нет.
  *
- * ⚠️ При отказе сервера говорить «связь оборвалась» нельзя: связи не было, был ответ.
- * И обещать «сервер закроет её через шесть часов» тоже нельзя — сервер отказал закрывать,
- * то есть поездки на сервере может уже не быть, и тогда раскрытия не будет вовсе.
+ * ⚠️ Повтор советуется НЕ ВСЕГДА. Отказ сервера — навсегда: сервер эти данные не примет
+ * больше никогда, и «попробуйте закрыть поездку ещё раз» — совет бессмысленный. Признак
+ * общий (`isPermanentFailure`, `lib/track-client.ts`): пока он был выведен из порядка
+ * веток в соседнем сообщении, здесь о нём забыли, и человек получал совет, который не
+ * мог сработать.
  */
-function closeProblem(failure: Failure | null): string {
-  if (failure && failure.kind !== "offline") {
+function closeProblem(closeFailure: Failure | null, delivery: Delivery): string {
+  const points = delivery.complete ? "точки ушли" : "точки не все ушли";
+  const reason = closeFailure?.reason ? ` (${closeFailure.reason})` : "";
+  if (isPermanentFailure(closeFailure)) {
     return (
-      "точки ушли, но закрыть поездку не вышло: сервер отказал" +
-      (failure.reason ? ` (${failure.reason})` : "") +
-      ". Попробуйте закрыть поездку ещё раз."
+      `${points}, но закрыть поездку не вышло: сервер отказал${reason}. Повтор не поможет — ` +
+      "этот запрос сервер больше не примет."
+    );
+  }
+  if (closeFailure && closeFailure.kind === "server-error") {
+    return (
+      `${points}, но закрыть поездку не вышло: сервер ответил ошибкой${reason}. ` +
+      "Попробуйте закрыть поездку ещё раз."
     );
   }
   return (
-    "точки ушли, но закрыть поездку не вышло: связь оборвалась. Поездка осталась открытой — " +
-      "сервер закроет её через шесть часов и откроет маршрут контакту. Закройте поездку ещё раз."
+    `${points}, но закрыть поездку не вышло: связь оборвалась. Поездка осталась открытой — ` +
+    "сервер закроет её через шесть часов и откроет маршрут контакту. Закройте поездку ещё раз."
   );
 }
 
@@ -179,6 +193,20 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
   // мигание пустого поля, а правило react-hooks/set-state-in-effect право по существу.
   const [phase, setPhase] = useState<Phase>(() => (loadSession(browserStore()) ? "paused" : "idle"));
   const [error, setError] = useState<string | null>(null);
+  /**
+   * Доставка точек — ОТДЕЛЬНАЯ строка от общей ошибки.
+   *
+   * ⚠️ Почему отдельная. Строка ошибки была одна на ВСЕ причины, и доставка обнуляла её
+   * целиком (`setError(delivery.complete ? null : …)`). А носила она в том числе
+   * предупреждение «экран может погаснуть сам — тогда запись прервётся» — то есть ровно
+   * то, что человеку сказать НУЖНО, и что относится к другой причине. Предупреждение
+   * жило до ближайшей успешной доставки, то есть до пятнадцати секунд после старта, — а
+   * риск оставался до конца поездки. И наоборот: обрыв связи в доставке стирал всё, что
+   * человеку сказать о старте или о геолокации.
+   *
+   * Теперь у доставки своя строка, и успешная доставка обнуляет только её.
+   */
+  const [deliveryNote, setDeliveryNote] = useState<string | null>(null);
   const [needLogin, setNeedLogin] = useState(false);
   /**
    * Старт идёт — кнопка заблокирована. Без этого двойное нажатие на медленной сети
@@ -329,7 +357,9 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     const delivery = await runnerFor(s).send(queue.current);
     saveQueue(browserStore(), queue.current);
     setQueued(queue.current.length);
-    setError(delivery.complete ? null : deliveryProblem(delivery.failure));
+    // ⚠️ Строка ДОСТАВКИ, а не общая строка ошибки: успешная доставка не имеет права
+    // стирать то, что сказано о другой причине (см. `deliveryNote`).
+    setDeliveryNote(delivery.complete ? null : deliveryProblem(delivery.failure));
   }, [runnerFor]);
 
   useEffect(() => {
@@ -416,14 +446,36 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
   }, []);
 
   const acquireWakeLock = useCallback(async () => {
+    // ⚠️ Предупреждение — по РЕЗУЛЬТАТУ, а не по исключению.
+    //
+    // Что было. Предупреждение «экран может погаснуть сам — тогда запись прервётся»
+    // показывалось только тогда, когда браузер ОТКЛОНИЛ запрос удержания. Если API нет
+    // вовсе (`navigator.wakeLock === undefined` — целый класс браузеров и режимов), то
+    // `navigator.wakeLock?.request("screen")` давало `undefined`, `?? null` — `null`,
+    // исключения не было, и предупреждения тоже не было.
+    //
+    // Чем это обернулось. Ровно там, где риск реальнее всего — экран гаснет, браузер душит
+    // вкладку, запись рвётся, поездка остаётся открытой, а через полчаса сервер открывает
+    // маршрут доверенному контакту, — человек не получал ни слова. И риск этот не
+    // выдуманный: без Wake Lock экран гаснет, страница уходит в фон, и запись
+    // прерывается by-design (M0.A §2.5).
+    //
+    // Теперь решение — по факту: удержания нет → говорим. Способ неважен: отказ браузера,
+    // отсутствие API или иное — риск один и тот же.
+    //
+    // Отказ запроса ловится отдельно и НЕ роняет старт поездки: поездка на сервере уже
+    // создана, и бросок здесь оставил бы человека с «не удалось начать поездку» при живой
+    // поездке. Предупреждение при этом всё равно показывается — удержания-то нет.
+    let lock: WakeLockSentinel | null = null;
     try {
-      // Без Wake Lock экран гаснет, страница уходит в фон и запись прерывается — это
-      // главная хрупкость foreground-записи (M0.A §2.5).
-      wakeLock.current = await navigator.wakeLock?.request("screen") ?? null;
+      lock = await (navigator.wakeLock?.request("screen") ?? null);
     } catch {
-      // Не «ошибка записи»: часть браузеров отдаёт Wake Lock только внутри жеста человека,
-      // а мы просим его уже после сетевого запроса. Запись при этом идёт — рвётся она не
-      // от отказа в блокировке, а от погасшего экрана, и сказать надо ровно это.
+      lock = null;
+    }
+    wakeLock.current = lock;
+    if (!lock) {
+      // Не «ошибка записи»: запись при этом идёт — рвётся она не от отказа в блокировке,
+      // а от погасшего экрана, и сказать надо ровно это.
       setError("экран может погаснуть сам — тогда запись прервётся; держите его включённым");
     }
   }, []);
@@ -466,6 +518,7 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
   async function start() {
     if (starting) return;
     setError(null);
+    setDeliveryNote(null);
     setNeedLogin(false);
     setStarting(true);
     try {
@@ -511,6 +564,7 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
 
   async function resume() {
     setError(null);
+    setDeliveryNote(null);
     closeSegment(sampler.current);
     // Отправитель очереди — на восстановленную поездку: её точки лежат в очереди из
     // хранилища и должны уйти в эту поездку, а не в какую-нибудь другую.
@@ -584,6 +638,9 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
       );
       saveQueue(browserStore(), queue.current);
       setQueued(queue.current.length);
+      // Доставка закончилась — её строка больше не нужна: ниже говорится о точках и о
+      // закрытии вместе, одним сообщением.
+      setDeliveryNote(null);
 
       // ⚠️ Закрытие НЕ дошло. Молчать об этом нельзя, и поездку нельзя считать закрытой:
       // сессию НЕ снимаем — в ней токен записи, а он единственный способ закрыть поездку.
@@ -593,7 +650,9 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
         session.current = s;
         setActiveTrip(s);
         setPhase("paused");
-        setError(closeProblem(closeFailure));
+        // ⚠️ Итог доставки — в сообщение: без него строка утверждала «точки ушли» даже там,
+        // где они остались в очереди (обрыв связи), и человек верил, что маршрут записан.
+        setError(closeProblem(closeFailure, delivery));
         return;
       }
 
@@ -804,6 +863,7 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
       )}
 
       {error && <p className="rec-error">{error}</p>}
+      {deliveryNote && <p className="rec-error">{deliveryNote}</p>}
     </section>
   );
 }
