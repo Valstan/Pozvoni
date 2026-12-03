@@ -469,8 +469,14 @@ try {
       const market = await import("../lib/market.ts");
       await pool.query(MARKET_DDL_DOWN);
       await pool.query(MARKET_DDL_UP);
-      eq(await market.createClaim(1, 7), "created", "заявка создана");
-      eq(await market.createClaim(1, 7), "exists", "повторная заявка — та же");
+      // ⚠️ Итог подачи заявки — ДВА поля, и оба проверяются: «переоткрыл ли этот вызов
+      // заявку» и «каков её статус СЕЙЧАС». Второе — то, что рисует клиент, и раньше его
+      // не было вовсе: сервер отвечал «created»/«exists», а клиент рисовал «заявка
+      // отправлена — мы позвоним подтвердить» по ЛЮБОМУ ответу. То есть человек, чью
+      // заявку отклонили, ждал звонка, которого не будет. Замерено на живой базе.
+      eq((await market.createClaim(1, 7)).state, "created", "заявка создана");
+      eq((await market.createClaim(1, 7)).state, "exists", "повторная заявка — та же");
+      eq((await market.createClaim(1, 7)).status, 0, "статус заявки, которую ждёт персонал");
       eq((await market.myClaims(7)).get(1), 0, "у посетителя заявка ждёт");
       eq(await market.rejectClaim(1), true, "персонал отклонил");
       eq((await market.myClaims(7)).get(1), 2, "статус — отклонена");
@@ -496,7 +502,7 @@ try {
         (await pool.query(`SELECT id FROM market.claim WHERE entry_id = $1 AND user_id = $2`, [entry, user]))
           .rows[0]?.id;
       {
-        eq(await market.createClaim(1, 9), "created", "заявка второго посетителя создана");
+        eq((await market.createClaim(1, 9)).state, "created", "заявка второго посетителя создана");
         // id заявки — ИЗ БАЗЫ, а не по счёту: `GENERATED ALWAYS AS IDENTITY` продолжается
         // через всю проверку, и выдуманный номер проверял бы несуществующую строку.
         const c9 = await claimIdOf(1, 9);
@@ -665,7 +671,7 @@ try {
       // владельца проходила, и `payload.update` бросал `NotFound` необработанно: персонал
       // получал 500 и думал, что сайт сломан.
       {
-        eq(await market.createClaim(4, 13), "created", "заявка на карточку, которой скоро не будет");
+        eq((await market.createClaim(4, 13)).state, "created", "заявка на карточку, которой скоро не будет");
         const c13 = await claimIdOf(4, 13);
         const vanished = {
           find: async () => ({ docs: [] }),                   // записи больше нет
@@ -2294,10 +2300,20 @@ try {
 
         // Истёкшую можно подать заново — иначе UNIQUE (entry_id, user_id) запирал бы
         // человека навсегда из-за того, что персонал не дошёл до звонка.
-        eq(await market.createClaim(14, 2), "created", "истёкшую заявку можно подать заново");
+        eq((await market.createClaim(14, 2)).state, "created", "истёкшую заявку можно подать заново");
+        eq((await market.createClaim(14, 2)).status, 0, "переоткрытая заявка ждёт звонка");
         eq((await market.myClaims(2)).get(14), 0, "заявка снова ждёт звонка");
         await pool.query(`UPDATE market.claim SET status = 2 WHERE entry_id = 14`);
-        eq(await market.createClaim(14, 2), "exists", "отклонённую заявку кнопкой не переоткрыть");
+        // ⚠️ ГЛАВНОЕ утверждение находки (промт КАРМАНА #1104). Отклонённую заявку кнопка
+        // не переоткрывает — и сервер обязан сказать, что она ОТКЛОНЕНА, а не «отправлена».
+        // Прежде он отвечал «exists», а клиент рисовал по ЛЮБОМУ ответу «заявка отправлена —
+        // мы позвоним подтвердить»: человек, чью заявку отклонили, ждал звонка, которого
+        // не будет. На СТАРОЙ реализации это утверждение падает: статуса в ответе нет вовсе.
+        eq((await market.createClaim(14, 2)).state, "exists", "отклонённую заявку кнопкой не переоткрыть");
+        eq((await market.createClaim(14, 2)).status, 2, "отклонённая заявка осталась отклонённой — клиент рисует отказ, а не «отправлена»");
+        // То же для подтверждённой: заявку подтвердили, карточка у человека уже его.
+        await pool.query(`UPDATE market.claim SET status = 1 WHERE entry_id = 14`);
+        eq((await market.createClaim(14, 2)).status, 1, "подтверждённая заявка осталась подтверждённой");
         await pool.query(`DELETE FROM market.claim WHERE user_id = 2`);
 
         // (б) Возраст заявки снимает защиту ДО гашения: предикат смотрит на дату, а не
