@@ -18,7 +18,8 @@
 // сценариями без браузера — `scripts/check-client.mjs`.
 
 import type { TrackPoint } from "./track-crypto.ts";
-import { MAX_BATCH } from "./track-limits.ts";
+import { MAX_BATCH, pointAccepted } from "./track-limits.ts";
+import { isDbInt } from "./request-input.ts";
 
 /**
  * Сессия поездки на устройстве: чем поездка закрывается и куда досылаются точки.
@@ -108,16 +109,55 @@ export function storeRemove(store: Store | null, key: string): boolean {
  *
  * `null` — сессии нет (поездка не начата) либо значение нечитаемое. Нечитаемое значение
  * — это тоже «нет»: мусор в хранилище не должен превращаться в поездку без номера.
+ *
+ * ⚠️ Проверяются ПОЛЯ, а не только «это объект». Прежде стояло `typeof v === "object"`, и
+ * этого было мало: значение `{"tripId":42}` (или `{}`) проходило как сессия, а у такой
+ * «сессии» нет ни номера поездки, ни токена записи, ни времени старта.
+ *
+ * Чем это обернулось. Человек открывает страницу — а там «прошлая незакрытая поездка», и
+ * кнопка «Продолжить». Отсюда точки уходят с `tripId = undefined` и `tMs = NaN` (время старта
+ * — тоже `undefined`), сервер такую точку не принимает и отклоняет пачку целиком, а плохая
+ * точка остаётся в очереди навсегда (см. `loadQueue`) — то есть поездка не идёт никогда, а
+ * человек получает «сервер не принял точки: сами они не уйдут». Причина была не на сервере,
+ * и объявить её «отказом сервера» — значит соврать о том, где беда.
+ *
+ * Правило одно: сессия — это поездка с номером, токеном, временем и счётчиком. Нет
+ * чего-то из этого — сессии нет.
  */
 export function loadSession(store: Store | null): TripSession | null {
   const raw = storeGet(store, LS_SESSION);
   if (!raw) return null;
   try {
-    const v = JSON.parse(raw) as TripSession | null;
-    return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+    const v = JSON.parse(raw) as unknown;
+    return sessionOk(v) ? v : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Годится ли значение как сессия поездки.
+ *
+ * ⚠️ Идентификатор — тем же правилом, что база (`isDbInt`, `lib/request-input.ts`): число,
+ * которое база не примет, не должно и доезжать до запроса. Токен — непустая строка: без него
+ * поездку не закрыть и не дослать в неё точки. Время и счётчик — конечные неотрицательные
+ * числа: из неконечного времени старта получается `tMs = NaN`, а такую точку сервер не
+ * принимает (см. `loadQueue`).
+ */
+function sessionOk(v: unknown): v is TripSession {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const s = v as Record<string, unknown>;
+  return (
+    isDbInt(s.tripId) &&
+    s.tripId > 0 &&
+    typeof s.writeToken === "string" &&
+    s.writeToken !== "" &&
+    typeof s.startedAtMs === "number" &&
+    Number.isFinite(s.startedAtMs) &&
+    typeof s.nextSeq === "number" &&
+    Number.isInteger(s.nextSeq) &&
+    s.nextSeq >= 0
+  );
 }
 
 /** Сохранить сессию. `false` — не сохранилось (хранилище недоступно). */
@@ -138,16 +178,36 @@ export function clearSession(store: Store | null): boolean {
  * число или объект, то `queue.push(...)` на нём падал — то есть запись поездки
  * переставала работать целиком, а человек видел «нет связи». Теперь мусор — это пустая
  * очередь, а не поломка записи.
+ *
+ * ⚠️ И элементы очереди проверяются ТОЖЕ — тем же правилом, что принимает сервер
+ * (`pointAccepted`, `lib/track-limits.ts`). Иначе испорченная точка оставалась бы в очереди
+ * навсегда: сервер отклоняет пачку целиком, если плоха хотя бы одна точка в ней, а плохая
+ * точка снимается с очереди только вместе с ОТПРАВЛЕННОЙ пачкой. То есть одна испорченная
+ * точка заблокировала бы доставку всех остальных — навсегда, и человек читал бы «сервер не
+ * принял точки: сами они не уйдут», хотя виноват был мусор в его же хранилище.
+ *
+ * Испорченная точка отбрасывается: она всё равно не уйдёт никогда, а её удержание блокирует
+ * остальные.
  */
 export function loadQueue(store: Store | null): QueuedPoint[] {
   const raw = storeGet(store, LS_QUEUE);
   if (!raw) return [];
   try {
-    const v = JSON.parse(raw) as QueuedPoint[] | null;
-    return Array.isArray(v) ? v : [];
+    const v = JSON.parse(raw) as unknown;
+    if (!Array.isArray(v)) return [];
+    return v.filter(queuedPointOk);
   } catch {
     return [];
   }
+}
+
+/** Годится ли элемент очереди — номер точки и сама точка, как их принимает сервер. */
+function queuedPointOk(item: unknown): item is QueuedPoint {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+  const q = item as Record<string, unknown>;
+  return (
+    typeof q.seq === "number" && Number.isInteger(q.seq) && q.seq >= 0 && pointAccepted(q.point)
+  );
 }
 
 /** Сохранить очередь. `false` — не сохранилось (хранилище недоступно). */

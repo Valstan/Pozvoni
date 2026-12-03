@@ -34,6 +34,7 @@ import { IDLE, answerStillHere, idleClear, idleReset, idleTick, newIdleState } f
 import { postJson } from "../lib/client-post.ts";
 import { createSuggestRunner, SUGGEST_DEBOUNCE_MS } from "../lib/suggest-client.ts";
 import { pressVote, readKarmaAnswer } from "../lib/karma-client.ts";
+import { pointAccepted } from "../lib/track-limits.ts";
 
 let failed = 0;
 const ok = (m) => console.log(`✓ ${m}`);
@@ -126,6 +127,80 @@ const brokenStore = {
   eq(loadSession(store), null, "нечитаемая сессия — сессии нет");
   store.raw.set(LS_SESSION, "[]");
   eq(loadSession(store), null, "сессия не-объект — сессии нет");
+}
+
+// ── мусор в хранилище не превращается в поездку ─────────────────────────────────────────
+//
+// ⚠️ Что здесь проверяется. Проверка «это объект» — это проверка формы, а не содержания:
+// значение `{"tripId":42}` проходило как сессия, и у такой «сессии» не было ни номера
+// поездки, ни токена записи, ни времени старта. Человек открывал страницу — а там «прошлая
+// незакрытая поездка» и кнопка «Продолжить», и поездка эта не идёт никогда.
+//
+// ⚠️ Чем это обернулось. Отсюда точки уходили с `tripId = undefined` и `tMs = NaN` (время
+// старта — тоже `undefined`). Сервер такую точку не принимает и отклоняет ПАЧКУ целиком, а
+// плохая точка остаётся в очереди навсегда (снимаются только ОТПРАВЛЕННЫЕ) — то есть
+// блокирует доставку всех остальных точек поездки, а человек читает «сервер не принял точки:
+// сами они не уйдут». Причина была не на сервере, и назвать её отказом сервера — значит
+// соврать, где беда.
+//
+// ⚠️ И вторая половина того же класса. Элементы очереди проверяются ТОЙ ЖЕ проверкой, что
+// принимает сервер: иначе испорченная точка осталась бы в очереди и заблокировала бы
+// доставку остальных — навсегда, и по той же лжи.
+{
+  const store = memStore();
+
+  store.raw.set(LS_SESSION, JSON.stringify({ tripId: 42 }));
+  eq(loadSession(store), null, "сессия без токена и времени старта — сессии нет");
+  store.raw.set(
+    LS_SESSION,
+    JSON.stringify({ tripId: 42, writeToken: "t", startedAtMs: 1, nextSeq: "x" }),
+  );
+  eq(loadSession(store), null, "сессия с нечисловым счётчиком точек — сессии нет");
+  store.raw.set(
+    LS_SESSION,
+    JSON.stringify({ tripId: 42, writeToken: "t", startedAtMs: 1, nextSeq: 0 }),
+  );
+  eq(loadSession(store) !== null, true, "целая сессия — сессия");
+
+  store.raw.set(LS_QUEUE, JSON.stringify([point(0), null, point(1)]));
+  eq(loadQueue(store).length, 2, "испорченный элемент очереди отброшен");
+  store.raw.set(LS_QUEUE, JSON.stringify([{ seq: 0, point: { tMs: 1, latE7: null } }]));
+  eq(loadQueue(store).length, 0, "точка с не-числовой координатой в очереди отброшена");
+  store.raw.set(LS_QUEUE, JSON.stringify([{ seq: -1, point: point(0).point }]));
+  eq(loadQueue(store).length, 0, "точка с отрицательным номером в очереди отброшена");
+
+  // Главное свойство: в очереди остаются только те точки, которые сервер примет.
+  store.raw.set(LS_QUEUE, JSON.stringify([point(0), { seq: 1, point: { tMs: 1 } }, point(2)]));
+  const kept = loadQueue(store);
+  eq(
+    kept.every((q) => pointAccepted(q.point)),
+    true,
+    "в очереди остались только точки, которые сервер примет",
+  );
+}
+
+// ── испорченная точка не блокирует доставку остальных ─────────────────────────────────
+//
+// ⚠️ Что здесь проверяется. Сервер отклоняет ПАЧКУ целиком, если плоха хотя бы одна точка в
+// ней, а снять плохую точку с очереди можно только вместе с ОТПРАВЛЕННОЙ пачкой. То есть
+// плохая точка в очереди — это не «потерянная точка», а КЛИНОВ, который не даёт уехать ни
+// одной другой: отказ 4xx клиент считает постоянным (`isPermanentFailure`), и человек читает
+// «сервер не принял точки: сами они не уйдут, поездку лучше закрыть».
+//
+// Проверяется ровно то свойство, ради которого всё и затевалось: очередь, восстановленная из
+// хранилища, уходит ЦЕЛИКОМ — то есть мусор в ней не стоит остальных точек.
+{
+  const store = memStore();
+  store.raw.set(LS_QUEUE, JSON.stringify([point(0), { seq: 1, point: { tMs: 1 } }, point(2)]));
+  const queue = loadQueue(store);
+  const sent = [];
+  const runner = createQueueRunner(async (batch) => {
+    sent.push(...batch.map((b) => b.seq));
+  });
+  const d = await runner.send(queue);
+  eq(d.complete, true, "очередь из хранилища уходит целиком");
+  eq(sent.length, 2, "ушли все годные точки");
+  eq(sent.join(","), "0,2", "ушли именно те точки, которые сервер примет");
 }
 
 // ── очередь уходит пачками по пределу сервера ──────────────────────────────────────────

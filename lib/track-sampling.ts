@@ -7,6 +7,8 @@
 //
 // Здесь нет ни одного обращения к браузеру: чистые функции над числами.
 
+import { pointClamp, POINT_LIMITS } from "./track-limits.ts";
+
 /** Фикс от геолокации, приведённый к тому, что нам нужно. */
 export type Fix = {
   lat: number;
@@ -79,6 +81,33 @@ export const POLICY = {
   /** Стоянка длиннее — одна точка в минуту вместо N одинаковых. */
   stopAfterMs: 60_000,
 } as const;
+
+/**
+ * Годится ли фикс — все его числа конечны.
+ *
+ * ⚠️ Почему это правило, а не «и так сойдёт». Фикс без конечных чисел — это НЕ измерение,
+ * а мусор: браузер отдаёт координаты не-числом, когда геолокация не сошлась (а скорость он
+ * отдаёт не-числом штатно — `null`, и это другое).
+ *
+ * Чем это обернулось. Такой фикс писался в очередь как обычная точка — только с `NaN` вместо
+ * координат, — а `JSON.stringify` превращает `NaN` в `null`. Сервер такую точку не принимает
+ * и отклоняет ПАЧКУ ЦЕЛИКОМ («Неверная точка в пачке», 400). Плохая точка остаётся в очереди
+ * навсегда (снимаются только отправленные), отказ 4xx клиент считает постоянным, — и одна
+ * плохая точка блокирует доставку ВСЕХ точек поездки, а человек читает «сервер не принял
+ * точки: сами они не уйдут».
+ *
+ * То же «неизвестно — не ноль», что у неизвестной скорости: мы НЕ ЗНАЕМ, где человек, —
+ * значит, точки у него нет.
+ */
+function fixUsable(fix: Fix): boolean {
+  return (
+    Number.isFinite(fix.lat) &&
+    Number.isFinite(fix.lng) &&
+    Number.isFinite(fix.accuracyM) &&
+    Number.isFinite(fix.tMs) &&
+    (fix.speedMs === null || Number.isFinite(fix.speedMs))
+  );
+}
 
 export function newSamplerState(): SamplerState {
   return {
@@ -195,6 +224,16 @@ const NO: Decision = { record: false, reason: "none", flags: 0, stopS: 0 };
  * которую браузер не гарантирует.
  */
 export function decide(state: SamplerState, fix: Fix): Decision {
+  // ⚠️ Фикс без конечных чисел точкой НЕ становится — даже первым фиксом сегмента.
+  //
+  // Точка с нечисловой координатой сервер не примет никогда, а пачка с такой точкой
+  // отклоняется целиком — то есть один мусорный фикс заблокировал бы всю поездку. Отсекать
+  // его здесь — значит не дать мусору попасть в очередь (см. `fixUsable`).
+  //
+  // Состояние при этом НЕ трогается: отброшенный фикс не сдвигает ни геометрическую базу,
+  // ни часы, ни счётчик стоянки, — иначе мусор в браузере менял бы трассу.
+  if (!fixUsable(fix)) return NO;
+
   const poor = fix.accuracyM > POLICY.maxAccuracyM;
 
   const commit = (d: Decision): Decision => {
@@ -331,16 +370,34 @@ export function closeSegment(state: SamplerState): void {
   state.lastStopEmit = null;
 }
 
-/** Точка трассы в том виде, в каком её ждёт API (координаты в E7 — M0.A §2.3). */
+/**
+ * Точка трассы в том виде, в каком её ждёт API (координаты в E7 — M0.A §2.3).
+ *
+ * ⚠️ Границы полей — общие (`POINT_LIMITS`, `lib/track-limits.ts`): это ровно тот диапазон,
+ * который принимает сервер (`pointAccepted`), и правило одно на пару «сервер ↔ клиент».
+ *
+ * Что было. Клиент обрезал свои числа «по памяти» (`Math.min(65_535, …)`), а координаты и
+ * время — не обрезал вовсе, и потому умел отправить точку, которую сервер не примет НИКОГДА.
+ * Одна такая точка отклоняет пачку целиком и остаётся в очереди навсегда — то есть блокирует
+ * доставку всех точек поездки (разбор — `lib/track-limits.ts`, `POINT_LIMITS`).
+ *
+ * Теперь каждое поле одолжается по общей границе, и точка, которую собрал клиент, сервер
+ * примет: проверяет это `check:sampling`.
+ */
 export function toApiPoint(fix: Fix, d: Decision) {
   return {
-    tMs: Math.max(0, Math.round(fix.tMs)),
-    latE7: Math.round(fix.lat * 1e7),
-    lngE7: Math.round(fix.lng * 1e7),
-    accDm: Math.min(65_535, Math.max(0, Math.round(fix.accuracyM * 10))),
-    // 0xFFFF — «скорость неизвестна», а не «ноль»: браузер часто не даёт её вовсе.
-    spdCms: fix.speedMs === null ? 65_535 : Math.min(65_534, Math.max(0, Math.round(fix.speedMs * 100))),
-    flags: d.flags,
-    stopS: Math.min(65_535, d.stopS),
+    tMs: pointClamp("tMs", fix.tMs),
+    latE7: pointClamp("latE7", fix.lat * 1e7),
+    lngE7: pointClamp("lngE7", fix.lng * 1e7),
+    accDm: pointClamp("accDm", fix.accuracyM * 10),
+    // 0xFFFF — «скорость неизвестна», а не «ноль»: браузер часто не даёт её вовсе. Названная
+    // скорость на единицу ниже верхней границы — иначе названная и неизвестная выглядели бы
+    // одинаково (верхняя граница = 0xFFFF = «неизвестна»).
+    spdCms:
+      fix.speedMs === null
+        ? POINT_LIMITS.spdCms.max
+        : Math.min(POINT_LIMITS.spdCms.max - 1, pointClamp("spdCms", fix.speedMs * 100)),
+    flags: pointClamp("flags", d.flags),
+    stopS: pointClamp("stopS", d.stopS),
   };
 }

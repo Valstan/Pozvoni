@@ -372,7 +372,10 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     const s = session.current;
     if (!s) return;
     lastFixAt.current = Date.now();
-    setAccuracyM(Math.round(pos.coords.accuracy));
+    // ⚠️ Точность на экране — число, а не «NaN». Браузер отдаёт её не-числом, когда
+    // геолокация не сошлась, а `Math.round(NaN)` — это NaN, и человек читал «точность ≈ NaN м».
+    // Не-число — это «не знаем», и оно значит «показывать нечего» (`null`).
+    setAccuracyM(Number.isFinite(pos.coords.accuracy) ? Math.round(pos.coords.accuracy) : null);
 
     const speed = typeof pos.coords.speed === "number" && !Number.isNaN(pos.coords.speed)
       ? pos.coords.speed : null;
