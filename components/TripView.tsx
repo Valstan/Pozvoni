@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import type { ShareView } from "@/lib/track-share";
 import { timeRu } from "@/lib/format";
+import { createPoller, type Poller } from "@/lib/client-poll";
 import TripChat from "@/components/TripChat";
 
 const MapView = dynamic(() => import("@/components/MapView"), {
@@ -32,6 +33,15 @@ export default function TripView({ lookup }: { lookup: string }) {
   const [error, setError] = useState<string | null>(null);
   // Открытие уже состоялось — дальше страница только опрашивает сервер. Опрос не должен
   // попасть в счётчик просмотров, который пассажир видит в своей панели.
+  //
+  // ⚠️ Отметка ставится ПО ОТВЕТУ, а не по отправке — и это правильно: открытие засчитывает
+  // сервер, а сервер отвечает 200 только тогда, когда засчитал. Пока ответа нет, следующий
+  // запрос должен уйти как ещё одно открытие, а не как опрос.
+  //
+  // ⚠️ Поэтому запросы страницы НЕ МОГУТ накладываться: иначе второй запрос, ушедший до
+  // ответа первого, увидел бы `opened === false` и сервер засчитал бы одно открытие дважды
+  // (пассажир видел бы «открывали 2 раз» от одного человека). Отсюда опрос через общий
+  // примитив «один запрос за раз» (`lib/client-poll.ts`).
   const opened = useRef(false);
 
   const load = useCallback(async () => {
@@ -63,11 +73,26 @@ export default function TripView({ lookup }: { lookup: string }) {
     }
   }, [lookup]);
 
+  // ⚠️ Один запрос за раз — общим правилом (`lib/client-poll.ts`): следующая итерация идёт
+  // после предыдущей, а не поверх неё.
+  //
+  // Чем это было хуже. Ответы приходят не по порядку: медленный запрос, ушедший раньше,
+  // может вернуться позже быстрого. Старый снимок тогда перезаписывал новый — и вид поездки
+  // откатывался НАЗАД («поездка идёт» после «маршрут раскрыт»), а `setError(null)` от
+  // позднего ответа стирал ошибку, которую показал более свежий запрос.
+  const poller = useRef<Poller | null>(null);
+
   useEffect(() => {
+    // Опрос создаётся здесь, а не во время рендера: работа опроса читает `opened` (ссылка),
+    // и передавать такую работу куда-либо из тела рендера нельзя.
+    const p = createPoller(load, POLL_MS);
+    poller.current = p;
     // Первый запрос — следующим тиком (setState в теле эффекта — каскадный рендер).
-    const first = setTimeout(() => void load(), 0);
-    const t = setInterval(() => void load(), POLL_MS);
-    return () => { clearTimeout(first); clearInterval(t); };
+    p.start();
+    return () => {
+      p.stop();
+      poller.current = null;
+    };
   }, [load]);
 
   if (error) return <p className="rec-error">{error}</p>;
@@ -152,7 +177,10 @@ export default function TripView({ lookup }: { lookup: string }) {
             credentials: "same-origin",
             body: JSON.stringify({ verifier, text }),
           });
-          if (res.ok) void load();
+          // ⚠️ Перечитывание — через тот же опрос, а не отдельным запросом: отдельный запрос
+          // наложился бы на опрос, и поздний ответ опроса стёр бы только что отправленное
+          // сообщение. Опрос сам повторится после текущего запроса.
+          if (res.ok) poller.current?.reload();
           return res.ok;
         }}
       />

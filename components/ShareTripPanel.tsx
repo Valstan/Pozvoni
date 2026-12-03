@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ShareInfo } from "@/lib/track-share";
 import type { ChatMessage } from "@/lib/track-chat";
 import { MAX_CONTACT_PHONE, MAX_LABEL } from "@/lib/track-limits";
+import { createPoller, type Poller } from "@/lib/client-poll";
 import TripChat from "@/components/TripChat";
 
 // Панель «поделиться поездкой» внутри записи (M0.A §5.2, §8.7: сильный дефолт, но не гейт).
@@ -13,6 +14,16 @@ import TripChat from "@/components/TripChat";
 // нём нет (M0.A §5.5: журнал просмотров постфактум, без данных о получателе).
 
 type Api = (body: Record<string, unknown>) => Promise<Record<string, unknown>>;
+
+/**
+ * Как часто перечитывается переписка, мс.
+ *
+ * ⚠️ Это ОТДЕЛЬНОЕ правило, а не копия опроса вида поездки (`components/TripView.tsx`):
+ * опросов два, и они разные — один читает переписку, другой читает состояние поездки.
+ * Тот же довод, что у `MAX_SEARCH_QUERY` и `MAX_ORG_QUERY` (`lib/form-limits.ts`): одинаковое
+ * число у разных правил — не повод сливать их в одну константу.
+ */
+const CHAT_POLL_MS = 10_000;
 
 export default function ShareTripPanel({
   api, tripId, writeToken, finished,
@@ -26,6 +37,10 @@ export default function ShareTripPanel({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [phone, setPhone] = useState("");
   const [phoneSaved, setPhoneSaved] = useState(false);
+  /** Переключатель «показывать маршрут живьём» ждёт ответа сервера. */
+  const [liveBusy, setLiveBusy] = useState(false);
+  /** Значение «показ маршрута» уже известно: его прочитал сервер или задал человек. */
+  const liveKnown = useRef(false);
 
   // Переписка (спринт 6): опрос раз в 10 с, пока панель на экране.
   const loadMessages = useCallback(async () => {
@@ -35,10 +50,25 @@ export default function ShareTripPanel({
     } catch { /* нет связи — покажем, что есть */ }
   }, [api, tripId, writeToken]);
 
+  // ⚠️ Один запрос за раз — общим правилом (`lib/client-poll.ts`): следующая итерация идёт
+  // после предыдущей, а не поверх неё.
+  //
+  // Чем это было хуже. Ответы приходят не по порядку: медленный запрос, ушедший раньше,
+  // может вернуться позже быстрого. Старый список тогда перезаписывал свежий — и только
+  // что отправленное сообщение ИСЧЕЗАЛО с экрана пассажира до следующего опроса (до десяти
+  // секунд тишины в ответ на отправленное сообщение).
+  const poller = useRef<Poller | null>(null);
+
   useEffect(() => {
-    const first = setTimeout(() => void loadMessages(), 0);
-    const t = setInterval(() => void loadMessages(), 10_000);
-    return () => { clearTimeout(first); clearInterval(t); };
+    // Опрос создаётся здесь, а не во время рендера: работа опроса читает состояние
+    // компонента, и передавать такую работу куда-либо из тела рендера нельзя.
+    const p = createPoller(loadMessages, CHAT_POLL_MS);
+    poller.current = p;
+    p.start();
+    return () => {
+      p.stop();
+      poller.current = null;
+    };
   }, [loadMessages]);
 
   async function savePhone() {
@@ -52,7 +82,13 @@ export default function ShareTripPanel({
     try {
       const r = await api({ action: "shares", tripId, writeToken });
       setShares((r.shares as ShareInfo[]) ?? []);
-      setLive(Boolean(r.live));
+      // Значение «показ маршрута» обновляет только тот, кто его знает: сервер — при ПЕРВОМ
+      // чтении, человек — переключателем. Иначе ответ сервера, прочитанный ДО переключения,
+      // пришёл бы позже и затер бы намерение: человек выключил показ, а галочка снова включена.
+      if (!liveKnown.current) {
+        liveKnown.current = true;
+        setLive(Boolean(r.live));
+      }
     } catch { /* список не обязателен */ }
   }, [api, tripId, writeToken]);
 
@@ -92,8 +128,28 @@ export default function ShareTripPanel({
   }
 
   async function toggleLive() {
-    try { await api({ action: "live", tripId, writeToken, live: !live }); setLive(!live); }
-    catch { setNote("не удалось переключить"); }
+    // ⚠️ Пока идёт запрос — переключатель заблокирован.
+    //
+    // Без этого два быстрых нажатия уходили двумя ОДИНАКОВЫМИ запросами: оба читали `live`
+    // из одного и того же состояния, и оба слали одно и то же значение. Человек, который
+    // ВЫКЛЮЧАЛ показ маршрута всем, у кого есть ссылка, оставался с включённым показом —
+    // сервер получил «включить» дважды, а человек думал, что выключил.
+    //
+    // Это не «галочка для красоты»: показ маршрута живым — это ровно то, что человек НЕ
+    // хочет раздавать, и намерение «выключить» обязано дойти.
+    if (liveBusy) return;
+    const next = !live;
+    setLiveBusy(true);
+    try {
+      await api({ action: "live", tripId, writeToken, live: next });
+      // Сервер подтвердил — теперь это значение и есть правда.
+      liveKnown.current = true;
+      setLive(next);
+    } catch {
+      setNote("не удалось переключить");
+    } finally {
+      setLiveBusy(false);
+    }
   }
 
   return (
@@ -134,7 +190,14 @@ export default function ShareTripPanel({
 
       {!finished && (
         <label className="share-live">
-          <input type="checkbox" checked={live} onChange={() => void toggleLive()} />
+          {/* ⚠️ Пока идёт запрос — переключатель заблокирован: второе нажатие ушло бы
+              тем же значением, что и первое (см. `toggleLive`). */}
+          <input
+            type="checkbox"
+            checked={live}
+            disabled={liveBusy}
+            onChange={() => void toggleLive()}
+          />
           Показывать маршрут живьём всем, у кого есть ссылка — только на эту поездку
         </label>
       )}
@@ -184,7 +247,10 @@ export default function ShareTripPanel({
             onSend={async (text) => {
               try {
                 await api({ action: "chat", tripId, writeToken, text });
-                await loadMessages();
+                // ⚠️ Перечитывание — через тот же опрос, а не отдельным запросом: отдельный
+                // запрос наложился бы на опрос, и поздний ответ опроса стёр бы только что
+                // отправленное сообщение (опрос сам повторится после текущего запроса).
+                poller.current?.reload();
                 return true;
               } catch { return false; }
             }}
