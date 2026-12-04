@@ -1814,16 +1814,21 @@ try {
       eq((await cm.reviewQueue(pool)).some((r) => r.id === id), false, "и из очереди ушёл");
 
       // Требование владельца — не жалоба, и исход у него всегда честный.
+      //
+      // ⚠️ КАРТОЧКА передаётся, а не выводится из списка владельца: раньше функция получала
+      // список идентификаторов и отбирала комментарий по `entry_id = ANY(...)`, то есть
+      // вопрос «моя ли карточка?» решался ПОТРЕБИТЕЛЕМ — списком. Теперь решение принимает
+      // правило владельца (`isOwnCard`, `lib/entry-owner.ts`), а сюда приходит карточка.
       const own = a2.id;
-      eq(await cm.demandByOwner([2], own, pool), "not_found", "чужой карточки требование не касается");
-      eq(await cm.demandByOwner([1], own, pool), "hidden", "требование скрывает сразу, не дожидаясь трёх жалоб");
-      eq(await cm.demandByOwner([1], own, pool), "already_pending", "повтор — «уже ждёт решения»");
+      eq(await cm.demandByOwner(2, own, pool), "not_found", "чужой карточки требование не касается");
+      eq(await cm.demandByOwner(1, own, pool), "hidden", "требование скрывает сразу, не дожидаясь трёх жалоб");
+      eq(await cm.demandByOwner(1, own, pool), "already_pending", "повтор — «уже ждёт решения»");
       eq(await cm.restoreByStaff(own, pool), true, "персонал рассмотрел и оставил");
-      eq(await cm.demandByOwner([1], own, pool), "kept", "владелец видит исход, а не молчаливое ok");
-      eq(await cm.demandByOwner([1], id, pool), "requeued", "требование к возвращённому — снова в очередь");
+      eq(await cm.demandByOwner(1, own, pool), "kept", "владелец видит исход, а не молчаливое ok");
+      eq(await cm.demandByOwner(1, id, pool), "requeued", "требование к возвращённому — снова в очередь");
       eq((await cm.reviewQueue(pool)).some((r) => r.id === id), true, "и оно правда в очереди");
       eq(await cm.hideByStaff(id, pool), true, "персонал скрыл насовсем");
-      eq(await cm.demandByOwner([1], id, pool), "removed", "скрытый персоналом — «уже скрыт»");
+      eq(await cm.demandByOwner(1, id, pool), "removed", "скрытый персоналом — «уже скрыт»");
       eq((await cm.listComments(1, [num], null, 10, pool)).some((c) => c.id === id), false,
         "скрытый персоналом из ленты ушёл совсем, без заглушки");
 
@@ -1930,6 +1935,25 @@ try {
     (!bad.ok && bad.reason === "not_found")
       ? ok("чужой токен записи отклонён и не выдаёт существование поездки")
       : fail(`чужой токен не отклонён: ${JSON.stringify(bad)}`);
+
+    // ⚠️ Отзыв ссылки — СОСТОЯНИЕ, а не разовое действие.
+    //
+    // Отзыв срабатывал условием `revoked_at IS NULL`, то есть ровно один раз: повторный
+    // вызов (двойное нажатие, потерянный ответ, вторая вкладка) получал 404 — и человек видел
+    // «не удалось отозвать» на действии, которое удалось. Теперь отзыв идемпотентен.
+    {
+      const share = await import("../lib/track-share.ts");
+      const made = await share.createShare(h.tripId, h.writeToken, "отзыв-проверка");
+      eq(made.ok, true, "отзыв: ссылка выдана");
+      const shareId = made.ok ? made.share.id : 0;
+      eq(await share.revokeShare(h.tripId, h.writeToken, shareId), true, "отзыв: первый — успех");
+      eq(await share.revokeShare(h.tripId, h.writeToken, shareId), true,
+        "отзыв: повтор — тоже успех (уже отозвано, а не отказ)");
+      eq(await share.revokeShare(h.tripId, h.writeToken, 999999999), false,
+        "отзыв: несуществующей ссылки — отказ");
+      eq(await share.revokeShare(h.tripId, "чужой-токен", shareId), false,
+        "отзыв: чужой токен записи не отзывает");
+    }
 
     // Причина завершения — вход для лестницы эскалации спринта 4. Поездка, закрытая
     // таймером после неподвижности и трёх неотвеченных напоминаний, может означать не

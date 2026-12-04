@@ -343,6 +343,33 @@ export async function ownedEntries(payload: Payload, userId: number): Promise<En
   });
 }
 
+/**
+ * «Моя ли карточка?» — по идентификатору КАРТОЧКИ, а не по списку.
+ *
+ * ⚠️ Правило одно и у владельца (`isOwnCard`, `lib/entry-owner.ts`), и здесь оно
+ * ПРИМЕНЯЕТСЯ, а не решается заново.
+ *
+ * ⚠️ Что было. Кабинет отвечал на этот вопрос СПИСКОМ своих карточек: он читал
+ * `ownedEntries` целиком и сравнивал сам. То есть один вопрос («моя ли карточка с таким
+ * id?») получал два ответа — сравнение владельца у владельца правила (`isOwnCard`) и
+ * выборка по базе у кабинета, — а вопрос про ОДНУ карточку стоил чтения ВСЕХ карточек
+ * владельца. Список тянут ради одной проверки, и правка правила в одном месте ничего бы
+ * не сказала другому.
+ *
+ * ⚠️ Форма ответа не изменилась: и старая, и новая отвечают «да» и «нет» про одну и ту же
+ * карточку. Разница — в том, КТО решает, и в том, сколько приходится прочитать.
+ */
+export async function ownsEntry(
+  payload: Payload,
+  userId: number,
+  entryId: number,
+): Promise<boolean> {
+  // Запись читается ПРАВИЛОМ (`readEntryForStaff`, `lib/entry-read.ts`): «записи нет» —
+  // это `null`, а ошибка чтения уходит наверх исключением и не превращается в «не моя».
+  const cur = await readEntryForStaff(payload, entryId);
+  return cur !== null && isOwnCard(cur.owner, userId);
+}
+
 export type CardPatch = {
   description?: string;
   address?: string;

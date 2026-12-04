@@ -398,6 +398,25 @@ export type DemandResult =
   | "not_found";
 
 /**
+ * Какая карточка у комментария — то есть о чём он написан.
+ *
+ * ⚠️ Зачем отдельная функция. Владелец требует удалить комментарий о СВОЕЙ карточке, и
+ * вопрос «какая это карточка?» должен быть разрешён ДО того, как потребитель спросит
+ * правило «моя ли она» (`isOwnCard`, `lib/entry-owner.ts`). Раньше потребитель шёл
+ * обратным путём: брал список карточек владельца и проверял, есть ли нужная в списке, — то
+ * есть вопрос «моя ли карточка?» решался СПИСКОМ, а правило имело два ответа.
+ *
+ * `null` — такого комментария нет.
+ */
+export async function commentEntryId(id: number, pool: Pool = trackPool()): Promise<number | null> {
+  const { rows } = await pool.query<{ entry_id: number }>(
+    `SELECT entry_id FROM market.comment WHERE id = $1`,
+    [id],
+  );
+  return rows[0]?.entry_id ?? null;
+}
+
+/**
  * Требование владельца карточки удалить комментарий.
  *
  * ⚠️ Отдельно от жалоб, и это выстрадано заранее. В первом проекте требование было жалобой с
@@ -409,9 +428,16 @@ export type DemandResult =
  *
  * Сам владелец удалить чужой комментарий не может: справочник, где бизнес стирает критику
  * одним нажатием, врёт посетителю.
+ *
+ * ⚠️ Карточка — ПЕРЕДАНА, а не выведена из списка владельца. Раньше функция получала список
+ * идентификаторов карточек владельца и отбирала комментарий по `entry_id = ANY(...)`. То есть
+ * вопрос «чья это карточка?» решался ПОТРЕБИТЕЛЕМ — списком, — и правило «моя ли карточка»
+ * имело два ответа: список здесь и сравнение владельца у владельца правила
+ * (`isOwnCard`, `lib/entry-owner.ts`). Теперь потребитель решает вопрос правилом владельца
+ * и передаёт сюда КАКУЮ карточку имеет комментарий, а решение «о своей ли карточке» — не его.
  */
 export async function demandByOwner(
-  ownedEntryIds: number[],
+  entryId: number,
   id: number,
   pool: Pool = trackPool(),
 ): Promise<DemandResult> {
@@ -419,8 +445,8 @@ export async function demandByOwner(
     state: number; owner_demand_at: Date | null; decided_at: Date | null;
   }>(
     `SELECT state, owner_demand_at, decided_at FROM market.comment
-      WHERE id = $1 AND entry_id = ANY($2)`,
-    [id, ownedEntryIds],
+      WHERE id = $1 AND entry_id = $2`,
+    [id, entryId],
   );
   if (!c) return "not_found";
   if (c.state === 2) return "removed";
