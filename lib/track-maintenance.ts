@@ -9,6 +9,9 @@ import {
 import { readTripPoints } from "./track-points.ts";
 // Календарь — общий примитив (`lib/day.ts`): и «какая сегодня дата», и «момент начала суток».
 import { utcDay, utcDayStart, utcDayStartOf } from "./day.ts"; // общий примитив календарной даты (единственный экземпляр)
+// Изоляция очереди — общий примитив (`lib/queue-isolation.ts`): «отказ одного элемента —
+// не отказ очереди». Правило одно на все уровни регламента (процедура, поездка, аккаунт).
+import { isolateQueue, type QueueItem, type QueueResult } from "./queue-isolation.ts";
 
 // Регламент горячего и холодного слоёв: партиции вперёд, свёртка, автозакрытие, удаление
 // по возрасту. Разбор решений — docs/TRIP_SCHEMA.md, требования — M0.A §3.
@@ -336,6 +339,10 @@ export type FoldResult = {
  * срока хранения целиком. Теперь такая поездка пропускается, её отказ пишется в журнал
  * прогонов, а остальные сворачиваются.
  *
+ * ⚠️ Изоляция — ОБЩЕЕ правило (`isolateQueue`, `lib/queue-isolation.ts`), а не своя копия
+ * здесь: «отказ одного элемента — не отказ очереди» работает на всех уровнях регламента
+ * (процедура, поездка, аккаунт), и правило одно — у владельца.
+ *
  * Повреждённые ТОЧКИ внутри поездки пропускаются — правило одно на все чтения точек
  * (`lib/track-points.ts`).
  */
@@ -354,75 +361,84 @@ export async function foldDueTrips(pool: Pool, now: Date, limit = 50): Promise<F
       [new Date(now.getTime() - FOLD_DELAY_HOURS * 3600000), limit],
     );
 
-    for (const t of due.rows) {
-      let problem: string | null = null;
-      try {
-        // Транзакция на поездку: замок уровня транзакции умирает вместе с ней, а проверка
-        // и свёртка идут под одним и тем же замком.
-        await c.query("BEGIN");
-        await c.query("SELECT pg_advisory_xact_lock($1, $2)", [TRIP_LOCK_CLASS, t.id]);
+    // ⚠️ Поездки свёртываются ПО ОДНОЙ, и отказ одной не отменяет остальные: изоляция —
+    // общее правило (`isolateQueue`, `lib/queue-isolation.ts`), то же, что у шагов регламента
+    // и у аккаунтов ретеншна.
+    await isolateQueue(
+      due.rows.map((t) => ({
+        name: String(t.id),
+        run: async () => {
+          try {
+            // Транзакция на поездку: замок уровня транзакции умирает вместе с ней, а проверка
+            // и свёртка идут под одним и тем же замком.
+            await c.query("BEGIN");
+            await c.query("SELECT pg_advisory_xact_lock($1, $2)", [TRIP_LOCK_CLASS, t.id]);
 
-        // ⚠️ Перепроверка ПОД замком. Список поездок прочитан БЕЗ замка, и между чтением
-        // и нашим захватом поездку могла свернуть другой прогон: два одновременных
-        // прогона регламента выбирали одну и ту же поездку, оба её сворачивали, и в
-        // журнал уничтожения падало по две строки на одну поездку, а счётчик `folded`
-        // показывал две свёртки вместо одной. Теперь второй, дождавшись замка, видит
-        // `rolled_at` и пропускает поездку: свёртка одна, и запись в журнал одна.
-        const { rows: [fresh] } = await c.query<{ rolled_at: Date | null }>(
-          `SELECT rolled_at FROM track.trip WHERE id = $1`,
-          [t.id],
-        );
-        if (!fresh || fresh.rolled_at) {
-          skipped += 1;
-          await c.query("COMMIT");
-          continue;
-        }
+            // ⚠️ Перепроверка ПОД замком. Список поездок прочитан БЕЗ замка, и между чтением
+            // и нашим захватом поездку могла свернуть другой прогон: два одновременных
+            // прогона регламента выбирали одну и ту же поездку, оба её сворачивали, и в
+            // журнал уничтожения падало по две строки на одну поездку, а счётчик `folded`
+            // показывал две свёртки вместо одной. Теперь второй, дождавшись замка, видит
+            // `rolled_at` и пропускает поездку: свёртка одна, и запись в журнал одна.
+            const { rows: [fresh] } = await c.query<{ rolled_at: Date | null }>(
+              `SELECT rolled_at FROM track.trip WHERE id = $1`,
+              [t.id],
+            );
+            if (!fresh || fresh.rolled_at) {
+              skipped += 1;
+              await c.query("COMMIT");
+              return;
+            }
 
-        const read = await readTripPoints(c, {
-          id: t.id,
-          day: t.day,
-          started_at: t.started_at,
-          trip_key_wrapped: t.trip_key_wrapped,
-          key_epoch: t.key_epoch,
-        });
-        damaged += read.damaged;
-        const pts = read.points;
-        const startedMs = new Date(t.started_at).getTime();
+            const read = await readTripPoints(c, {
+              id: t.id,
+              day: t.day,
+              started_at: t.started_at,
+              trip_key_wrapped: t.trip_key_wrapped,
+              key_epoch: t.key_epoch,
+            });
+            damaged += read.damaged;
+            const pts = read.points;
+            const startedMs = new Date(t.started_at).getTime();
 
-        // Число оставленных вершин — из того же прореживания, а не из второго прогона
-        // того же алгоритма: повторный Douglas–Peucker по всей трассе стоил второго
-        // полного прохода, а результат был тот же — функция чистая.
-        let vertices = 0;
-        if (pts.length === 0) {
-          // Свернуть нечего, но и висеть вечно нельзя: помечаем свёрнутой пустой.
-          await c.query(`UPDATE track.trip SET rolled_at = now(), folded_vertices = 0 WHERE id = $1`, [t.id]);
-        } else {
-          const keepIdx = douglasPeucker(pts, DP_EPS_E7);
-          const kept = keepIdx.map((i) => pts[i]);
-          vertices = kept.length;
-          const blob = sealTripField(read.key, "folded", t.id, startedMs, packTrack(kept));
-          await c.query(
-            `UPDATE track.trip SET folded_track = $2, folded_vertices = $3, rolled_at = now() WHERE id = $1`,
-            [t.id, blob, kept.length],
-          );
-        }
-        await c.query(
-          `INSERT INTO track.erasure_log (action, basis, target, rows_est, detail)
-           VALUES ('fold', 'retention_30d', $1, $2, $3)`,
-          [String(t.id), pts.length, JSON.stringify({ vertices, damaged: read.damaged })],
-        );
-        await c.query("COMMIT");
-        folded++;
-      } catch (e) {
-        // Отказ одной поездки — не отказ всего прогона. Громко: строка в журнале прогонов.
-        problem = e instanceof Error ? e.message : String(e);
-        await c.query("ROLLBACK").catch(() => {});
-      }
-      if (problem !== null) {
+            // Число оставленных вершин — из того же прореживания, а не из второго прогона
+            // того же алгоритма: повторный Douglas–Peucker по всей трассе стоил второго
+            // полного прохода, а результат был тот же — функция чистая.
+            let vertices = 0;
+            if (pts.length === 0) {
+              // Свернуть нечего, но и висеть вечно нельзя: помечаем свёрнутой пустой.
+              await c.query(`UPDATE track.trip SET rolled_at = now(), folded_vertices = 0 WHERE id = $1`, [t.id]);
+            } else {
+              const keepIdx = douglasPeucker(pts, DP_EPS_E7);
+              const kept = keepIdx.map((i) => pts[i]);
+              vertices = kept.length;
+              const blob = sealTripField(read.key, "folded", t.id, startedMs, packTrack(kept));
+              await c.query(
+                `UPDATE track.trip SET folded_track = $2, folded_vertices = $3, rolled_at = now() WHERE id = $1`,
+                [t.id, blob, vertices],
+              );
+            }
+            await c.query(
+              `INSERT INTO track.erasure_log (action, basis, target, rows_est, detail)
+               VALUES ('fold', 'retention_30d', $1, $2, $3)`,
+              [String(t.id), pts.length, JSON.stringify({ vertices, damaged: read.damaged })],
+            );
+            await c.query("COMMIT");
+            folded++;
+          } catch (e) {
+            // Отказ одной поездки — не отказ всего прогона. Откат — здесь же, а запись в
+            // журнал прогонов — по цепочке изоляции (сразу после отказа, до следующей
+            // поездки: журнал отказов и есть доказательство исполнения срока).
+            await c.query("ROLLBACK").catch(() => {});
+            throw e;
+          }
+        },
+      })),
+      async (name, error) => {
         failed++;
-        await logRun(c, "fold", false, { trip: t.id, error: problem }).catch(() => {});
-      }
-    }
+        await logRun(c, "fold", false, { trip: Number(name), error }).catch(() => {});
+      },
+    );
     await logRun(c, "fold", true, { folded, due: due.rowCount, failed, damaged, skipped });
     return { folded, failed, damaged };
   } finally {
@@ -573,14 +589,6 @@ export async function pruneFolded(pool: Pool, now: Date): Promise<number> {
 }
 
 /**
- * Шаг регламента: имя (для журнала) и действие.
- */
-export type MaintenanceStep = { name: string; run: () => Promise<unknown> };
-
-/** Итог прогона шагов: что отработало и что нет. */
-export type StepOutcome = { done: string[]; failed: { name: string; error: string }[] };
-
-/**
  * Прогон шагов по одному: отказ одного шага — не отказ остальных.
  *
  * ⚠️ Зачем это отдельное правило, а не «просто try/catch в каждом шаге».
@@ -599,24 +607,20 @@ export type StepOutcome = { done: string[]; failed: { name: string; error: strin
  * Отказ не глотается: он попадает в `failed` и пишется в журнал громко. Молчаливый
  * прогон без части шагов — это ровно тот «тихий отказ», который проект уже называл
  * недопустимым.
+ *
+ * ⚠️ Изоляция — ОБЩЕЕ правило (`isolateQueue`, `lib/queue-isolation.ts`), а не своя копия
+ * здесь. Правило «отказ одного элемента очереди — не отказ очереди» одно на все уровни
+ * регламента (процедура — здесь, поездка — `foldDueTrips`, аккаунт —
+ * `pruneVisitorAccounts`), и оно живёт у владельца. Здесь осталось только СЛОВА регламента:
+ * как называется упавший шаг в журнале.
  */
 export async function runSteps(
-  steps: MaintenanceStep[],
+  steps: QueueItem[],
   log: (message: string) => void = () => {},
-): Promise<StepOutcome> {
-  const done: string[] = [];
-  const failed: { name: string; error: string }[] = [];
-  for (const step of steps) {
-    try {
-      await step.run();
-      done.push(step.name);
-    } catch (e) {
-      const error = e instanceof Error ? e.message : String(e);
-      failed.push({ name: step.name, error });
-      log(`регламент трасс: шаг «${step.name}» НЕ ОТРАБОТАЛ: ${error}`);
-    }
-  }
-  return { done, failed };
+): Promise<QueueResult> {
+  return isolateQueue(steps, (name, error) => {
+    log(`регламент трасс: шаг «${name}» НЕ ОТРАБОТАЛ: ${error}`);
+  });
 }
 
 /**
