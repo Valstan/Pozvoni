@@ -16,18 +16,18 @@ import { trackPool } from "./track-db.ts";
 import { openMessage, openTripField, sealMessage, sealTripField, unwrapTripKey } from "./track-crypto.ts";
 import { authorizeWrite } from "./track-trips.ts";
 import { checkShareAccess } from "./track-access.ts";
-import { chatTextProblem, MAX_CONTACT_PHONE } from "./track-limits.ts";
+import { chatTextProblem, MAX_CONTACT_PHONE, MAX_PER_TRIP } from "./track-limits.ts";
 import { phoneDigits } from "./phone-key.ts";
 
 // Предел длины сообщения и правило его приёмки живут в `lib/track-limits.ts` — одном чистом
 // месте, откуда их берут и сервер, и клиент (поле ввода в чате).
 //
-// ⚠️ Здесь предел больше НЕ переэкспортируется. Пока экспорт был, его читали два роута, и
-// число зналось по двум адресам — а значит, правка предела могла разъехаться с правилом
-// приёмки, которое тоже живёт рядом. Теперь и число, и правило берутся из одного модуля, а
-// экспорт без единого читателя — мёртвый код, который читается как часть контракта (тот же
-// довод, что у `detachUserReferences` в `lib/account-retention.ts`).
-const MAX_PER_TRIP = 300;
+// ⚠️ Потолок переписки (`MAX_PER_TRIP`) живёт там же — и он ОДИН и на запись, и на чтение.
+// Раньше он стоял здесь локальной константой, а окно чтения было отдельным числом (200) в
+// параметре `listMessages`. Два числа означали одно и то же («сколько сообщений в поездке»),
+// и разойтись они могли молча: при 201 сообщении первые сто были не видны НИКОМУ — их
+// шифровали, считали по ним лимит записи, хранили по сроку и удаляли вместе с сырьём, — но
+// показать их не мог никто. Теперь потолок один, и берётся он у владельца.
 
 export type Author = "passenger" | "contact";
 const AUTHOR_CODE: Record<Author, number> = { passenger: 1, contact: 2 };
@@ -145,8 +145,17 @@ export async function contactSend(lookup: Buffer, verifier: string | null, viewe
   return insertMessage(a.tripId, "contact", a.shareId, text);
 }
 
-/** Переписка поездки, расшифрованная в памяти; после свёртки — пусто. */
-export async function listMessages(tripId: number, limit = 200): Promise<ChatMessage[]> {
+/**
+ * Переписка поездки, расшифрованная в памяти; после свёртки — пусто.
+ *
+ * ⚠️ Окно чтения — это потолок записи (`MAX_PER_TRIP`), а не своё число. Смысл ровно
+ * такой: всё, что можно написать, обязано быть видно. Окно было меньше потолка (200 при
+ * 300), и первые сто сообщений поездки не видел НИКТО — ни пассажир, ни контакт по ссылке:
+ * их шифровали, считали по ним лимит записи и хранили по сроку, а в список они не попадали.
+ * Клиент перезаписывает список ответом целиком (`components/ShareTripPanel.tsx`), то есть
+ * добраться до старых сообщений было нечем.
+ */
+export async function listMessages(tripId: number, limit = MAX_PER_TRIP): Promise<ChatMessage[]> {
   const pool = trackPool();
   const t = await tripRow(pool, tripId);
   if (!t || t.rolled_at) return [];
