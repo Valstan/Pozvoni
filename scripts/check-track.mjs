@@ -310,6 +310,31 @@ try {
     eq(vc2.view_count, vc0.view_count + 1, "а обычное открытие — увеличивает счётчик");
     eq(vc2.last_viewed_at?.getTime(), later.getTime(), "и двигает время последнего просмотра");
 
+    // ⚠️ ОПРОС НЕ ПРИВЯЗЫВАЕТ ССЫЛКУ К ВОШЕДШЕМУ (промт КАРМАНА #1183).
+    //
+    // Метка `poll` означает «страница перечитывает тот же открытый документ», и она
+    // обязана значить одно и то же для счётчика открытий, времён просмотра И привязки к
+    // вошедшему («поездки знакомых»). Раньше привязка была единственным столбцом этого
+    // UPDATE, который метку игнорировал, — и ссылка могла привязаться к тому, кто зашёл
+    // в «ПОЗВОНИ» ПОСЛЕ открытия (клиент шлёт verifier в каждом запросе, `components/
+    // TripView.tsx`), а не к тому, кто её открыл.
+    {
+      const lookup2 = randomBytes(16);
+      const verifier2 = randomBytes(32).toString("base64url");
+      await pool.query(
+        `INSERT INTO track.share (trip_id, lookup_id, verifier_hash, label) VALUES ($1, $2, $3, 'маме')`,
+        [trip.id, lookup2, createHash("sha256").update(verifier2).digest()],
+      );
+      await share.resolveShare(lookup2, verifier2, 77, startedAt, true);
+      const { rows: [b0] } = await pool.query(
+        `SELECT viewer_user_id FROM track.share WHERE lookup_id = $1`, [lookup2]);
+      eq(b0.viewer_user_id, null, "опрос не привязывает ссылку к вошедшему");
+      await share.resolveShare(lookup2, verifier2, 77, startedAt, false);
+      const { rows: [b1] } = await pool.query(
+        `SELECT viewer_user_id FROM track.share WHERE lookup_id = $1`, [lookup2]);
+      eq(b1.viewer_user_id, 77, "а открытие с ключом — привязывает к вошедшему");
+    }
+
     // лестница на времени поездки: silenceMin молчания → тревога
     const min = (n) => new Date(startedAt.getTime() + n * 60_000);
     await pool.query(`UPDATE track.trip SET last_point_at = $2 WHERE id = $1`, [trip.id, startedAt]);

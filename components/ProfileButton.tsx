@@ -2,6 +2,7 @@ import Link from "next/link";
 import { oidcConfig } from "@/lib/oidc";
 import { currentUser } from "@/lib/session";
 import { unseenForUser } from "@/lib/market";
+import { recordingEnabled } from "@/lib/track-gate";
 import { ROOT_SITE, siteHref, type Site } from "@/lib/sites";
 
 // Правая часть тулбара: одна кнопка вместо строки из шести ссылок (решение владельца
@@ -85,8 +86,13 @@ export default async function ProfileButton({ site }: { site: Site }) {
             {/* Единственное постоянное место входа в запись поездки. Показывается только
                 персоналу и только при включённом выключателе — оба условия те же, что в
                 lib/track-gate.ts, чтобы пункт меню не вёл в 404. Граница этапа A: запись
-                положена персоналу, значит ссылка живёт там, где её не видит посетитель. */}
-            {process.env.TRACK_RECORDING === "on" && <Link href="/zapis">Запись поездки</Link>}
+                положена персоналу, значит ссылка живёт там, где её не видит посетитель.
+
+                ⚠️ Выключатель берётся у ВЛАДЕЛЬЦА (`recordingEnabled`, `lib/track-gate.ts`),
+                а не читается здесь своей строкой: правило «открыт ли этап записи» было
+                написано в четырёх местах, и правка одной копии ничего не сказала бы
+                остальным. */}
+            {recordingEnabled() && <Link href="/zapis">Запись поездки</Link>}
           </>
         )}
         <Link href="/dannye">Ваши данные</Link>

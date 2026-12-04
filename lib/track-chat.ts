@@ -53,10 +53,23 @@ type TripKeyRow = { id: number; started_at: Date; trip_key_wrapped: Buffer; key_
  *
  * Поэтому строка читается сначала, а ключ разворачивается отдельно и только когда он
  * ещё есть: «переписки нет» — это ответ, а не падение.
+ *
+ * ⚠️ `lock` — тот же запрос берёт ЗАМОК на строку (`FOR UPDATE`). Раньше это были два
+ * запроса: сначала `SELECT id FROM track.trip … FOR UPDATE`, результат которого
+ * ВЫБРАСЫВАЛСЯ, а потом ещё один `SELECT` тех же полей. То есть строка поездки читалась
+ * дважды на каждое сообщение, а замок брался запросом, который ничего не приносил, —
+ * ровно тот класс, что уже закрыт в `lib/track-share.ts` («строка поездки читалась дважды:
+ * здесь — на проверке права, и ещё раз — на свойстве»). Теперь замок и чтение — один
+ * запрос, и лишний круглёт к базе (пул общий с приёмом точек, `max: 4`) ушёл.
  */
-async function tripRow(c: { query: Pool["query"] }, tripId: number): Promise<TripKeyRow | null> {
+async function tripRow(
+  c: { query: Pool["query"] },
+  tripId: number,
+  lock = false,
+): Promise<TripKeyRow | null> {
   const { rows } = await c.query<TripKeyRow>(
-    `SELECT id, started_at, trip_key_wrapped, key_epoch, rolled_at FROM track.trip WHERE id = $1`,
+    `SELECT id, started_at, trip_key_wrapped, key_epoch, rolled_at
+       FROM track.trip WHERE id = $1${lock ? " FOR UPDATE" : ""}`,
     [tripId],
   );
   return rows[0] ?? null;
@@ -100,8 +113,10 @@ async function insertMessage(
   const c = await pool.connect();
   try {
     await c.query("BEGIN");
-    await c.query(`SELECT id FROM track.trip WHERE id = $1 FOR UPDATE`, [tripId]);
-    const t = await tripRow(c, tripId);
+    // Строка поездки читается ОДИН раз — и тем же запросом берётся её замок
+    // (`tripRow(…, lock)`): раньше здесь стоял отдельный `SELECT id … FOR UPDATE`,
+    // результат которого выбрасывался, а строка читалась вторым запросом.
+    const t = await tripRow(c, tripId, true);
     if (!t) { await c.query("ROLLBACK"); return { ok: false, reason: "not_found" }; }
     // Свёрнутая поездка — переписка уже удалена, писать некуда.
     if (t.rolled_at) { await c.query("ROLLBACK"); return { ok: false, reason: "closed" }; }
