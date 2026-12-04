@@ -78,10 +78,11 @@ export default function ShareTripPanel({
     } catch { setNote("не удалось сохранить номер"); }
   }
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (): Promise<ShareInfo[]> => {
     try {
       const r = await api({ action: "shares", tripId, writeToken });
-      setShares((r.shares as ShareInfo[]) ?? []);
+      const list = (r.shares as ShareInfo[]) ?? [];
+      setShares(list);
       // Значение «показ маршрута» обновляет только тот, кто его знает: сервер — при ПЕРВОМ
       // чтении, человек — переключателем. Иначе ответ сервера, прочитанный ДО переключения,
       // пришёл бы позже и затер бы намерение: человек выключил показ, а галочка снова включена.
@@ -89,7 +90,11 @@ export default function ShareTripPanel({
         liveKnown.current = true;
         setLive(Boolean(r.live));
       }
-    } catch { /* список не обязателен */ }
+      return list;
+    } catch {
+      // Список не обязателен: не пришёл — показываем, что есть. И ответа о ссылке тут нет.
+      return [];
+    }
   }, [api, tripId, writeToken]);
 
   // Первый запрос — следующим тиком: setState прямо в теле эффекта даёт каскадный рендер,
@@ -123,8 +128,20 @@ export default function ShareTripPanel({
   }
 
   async function revoke(id: number) {
-    try { await api({ action: "revoke", tripId, writeToken, shareId: id }); await refresh(); }
-    catch { setNote("не удалось отозвать"); }
+    try {
+      await api({ action: "revoke", tripId, writeToken, shareId: id });
+      await refresh();
+    } catch {
+      // ⚠️ Ответ мог потеряться по дороге — а ссылка при этом отозвана. Поэтому спрашиваем
+      // у сервера, что он думает о ссылке, и верим ЕМУ, а не своему отказу: состоянием
+      // ссылки владеет сервер, и он же отзывает.
+      //
+      // ⚠️ Отзыв идемпотентен (`revokeShare`, `lib/track-share.ts`): отозвать уже отозванное
+      // — успех, а не отказ. Повторный вызов (двойное нажатие) больше не показывает
+      // «не удалось отозвать» на действии, которое удалось.
+      const list = await refresh();
+      if (!list.some((s) => s.id === id && s.revokedAt)) setNote("не удалось отозвать");
+    }
   }
 
   async function toggleLive() {

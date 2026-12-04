@@ -140,9 +140,17 @@ export function loadSession(store: Store | null): TripSession | null {
  *
  * ⚠️ Идентификатор — тем же правилом, что база (`isDbInt`, `lib/request-input.ts`): число,
  * которое база не примет, не должно и доезжать до запроса. Токен — непустая строка: без него
- * поездку не закрыть и не дослать в неё точки. Время и счётчик — конечные неотрицательные
- * числа: из неконечного времени старта получается `tMs = NaN`, а такую точку сервер не
- * принимает (см. `loadQueue`).
+ * поездку не закрыть и не дослать в неё точки. Время — конечное число: из бесконечного
+ * времени старта получается `tMs = NaN`, а такую точку сервер не принимает (см. `loadQueue`).
+ *
+ * ⚠️ Счётчик точек (`nextSeq`) — ТОЖЕ тем же правилом, что и номер поездки. Раньше он
+ * проверялся своей строкой (`Number.isInteger`), а «целое» и «целое, которое примет база» —
+ * разные вещи: колонка `track.point.seq` — это `integer` (int4), и
+ * `Number.isInteger(2147483648)` — истина. Сессия с таким счётчиком в хранилище заставила бы
+ * сервер отвергать пачку целиком, а клиент считает отказ 4xx ПОСТОЯННЫМ (см.
+ * `isPermanentFailure`), — то есть поездка встала бы намертво. Практическая достижимость
+ * низкая (счётчик растёт от нуля), но правило «клиент и сервер понимают точку одинаково»
+ * обязано быть одно, а не «одинаково, пока счётчик не переполнится».
  */
 function sessionOk(v: unknown): v is TripSession {
   if (!v || typeof v !== "object" || Array.isArray(v)) return false;
@@ -154,8 +162,7 @@ function sessionOk(v: unknown): v is TripSession {
     s.writeToken !== "" &&
     typeof s.startedAtMs === "number" &&
     Number.isFinite(s.startedAtMs) &&
-    typeof s.nextSeq === "number" &&
-    Number.isInteger(s.nextSeq) &&
+    isDbInt(s.nextSeq) &&
     s.nextSeq >= 0
   );
 }
@@ -201,13 +208,20 @@ export function loadQueue(store: Store | null): QueuedPoint[] {
   }
 }
 
-/** Годится ли элемент очереди — номер точки и сама точка, как их принимает сервер. */
+/**
+ * Годится ли элемент очереди — номер точки и сама точка, как их принимает сервер.
+ *
+ * ⚠️ Номер точки — ТЕМ ЖЕ правилом, что база (`isDbInt`, `lib/request-input.ts`), а не своей
+ * проверкой «целое». `track.point.seq` — колонка `integer` (int4), и «целое» и «целое,
+ * которое примет база» — разные вещи. Клиент и сервер обязаны понимать точку одинаково:
+ * сервер отклоняет ПАЧКУ целиком, если плоха хотя бы одна точка в ней, а клиент считает
+ * отказ 4xx постоянным (см. `isPermanentFailure`) — то есть одна точка, которую сервер не
+ * примет, заблокировала бы доставку ВСЕХ точек поездки навсегда.
+ */
 function queuedPointOk(item: unknown): item is QueuedPoint {
   if (!item || typeof item !== "object" || Array.isArray(item)) return false;
   const q = item as Record<string, unknown>;
-  return (
-    typeof q.seq === "number" && Number.isInteger(q.seq) && q.seq >= 0 && pointAccepted(q.point)
-  );
+  return isDbInt(q.seq) && q.seq >= 0 && pointAccepted(q.point);
 }
 
 /** Сохранить очередь. `false` — не сохранилось (хранилище недоступно). */

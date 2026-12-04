@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { approveClaim, markRequest, marketReady, ownedEntries, rejectClaim, updateOwnCard, type CardPatch } from "@/lib/market";
+import { approveClaim, markRequest, marketReady, ownedEntries, ownsEntry, rejectClaim, updateOwnCard, type CardPatch } from "@/lib/market";
 import { addWorker, removeWorker } from "@/lib/ratings";
 import {
   MAX_PHONES_PER_ENTRY,
@@ -7,7 +7,7 @@ import {
   entryEditsReady,
   rejectEntryEdit,
 } from "@/lib/entry-edits";
-import { commentsReady, demandByOwner, hideByStaff, restoreByStaff } from "@/lib/comments";
+import { commentEntryId, commentsReady, demandByOwner, hideByStaff, restoreByStaff } from "@/lib/comments";
 import { idOf } from "@/lib/request-input";
 import { MAX_WORKERS } from "@/lib/form-limits";
 
@@ -70,8 +70,11 @@ export async function POST(request: Request) {
     case "worker_add":
     case "worker_remove": {
       if (id === null) return bad("Нужен id карточки.");
-      const mine = (await ownedEntries(payload, userId)).some((e) => e.id === id);
-      if (!mine) return bad("Это не ваша карточка.", 403);
+      // ⚠️ «Моя ли карточка?» решает ПРАВИЛО владельца (`ownsEntry` → `isOwnCard`,
+      // `lib/entry-owner.ts`), а не список. Раньше здесь читался весь список «моих
+      // карточек» (`ownedEntries`) и сравнивался он сам: то есть один вопрос получал два
+      // ответа, а вопрос про ОДНУ карточку стоил чтения ВСЕХ карточек владельца.
+      if (!(await ownsEntry(payload, userId, id))) return bad("Это не ваша карточка.", 403);
       if (body.action === "worker_add") {
         const w = await addWorker(id, typeof body.name === "string" ? body.name : "");
         // ⚠️ Потолок работников — общим правилом (`MAX_WORKERS`, `lib/form-limits.ts`).
@@ -145,9 +148,24 @@ export async function POST(request: Request) {
       // остальных действий владельца. Исход возвращается всегда, а не молчаливое ok.
       if (id === null) return bad("Нужен id комментария.");
       if (!(await commentsReady())) return bad("Комментарии пока недоступны.", 503);
-      const mine = (await ownedEntries(payload, userId)).map((e) => e.id);
-      if (mine.length === 0) return bad("У вас нет карточек.", 403);
-      const r = await demandByOwner(mine, id);
+      // ⚠️ Вопрос «моя ли карточка?» решает ПРАВИЛО владельца (`ownsEntry` →
+      // `isOwnCard`, `lib/entry-owner.ts`). Раньше кабинет отвечал на него СПИСКОМ своих
+      // карточек и сравнивал сам, а правило имело два ответа: список здесь и сравнение
+      // владельца у владельца правила.
+      //
+      // ⚠️ Различие двух отказов сохранено: у человека вообще нет карточек — это не то
+      // же, что «комментарий не о вашей карточке». Список читается ТОЛЬКО ради слов и
+      // ТОЛЬКО в пути отказа: решение принимает правило выше.
+      const refuse = async (): Promise<NextResponse> => {
+        const mine = await ownedEntries(payload, userId);
+        return mine.length === 0
+          ? bad("У вас нет карточек.", 403)
+          : bad("Это не комментарий о вашей карточке.", 404);
+      };
+      const entryId = await commentEntryId(id);
+      if (entryId === null) return refuse();
+      if (!(await ownsEntry(payload, userId, entryId))) return refuse();
+      const r = await demandByOwner(entryId, id);
       return r === "not_found"
         ? bad("Это не комментарий о вашей карточке.", 404)
         : NextResponse.json({ ok: true, result: r });
