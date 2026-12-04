@@ -2,10 +2,12 @@
 
 import { useState } from "react";
 import OrgPicker from "@/components/OrgPicker";
+import { HoneypotField, honeypotValue } from "@/components/Honeypot";
 import { CATEGORY_LABELS } from "@/lib/category-labels";
 import { phoneKey } from "@/lib/phone-key";
 import { CATEGORIES } from "@/lib/sites";
 import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE, MAX_SUGGEST_PHONES } from "@/lib/form-limits";
+import { HONEYPOT_FIELD } from "@/lib/request-input";
 // Форма выбранной подсказки — у владельца (`lib/org-search.ts`). Раньше её брали из
 // компонента подсказок: контракт «сервер ↔ браузер» жил в двух местах, и правка одного
 // не говорила бы другому.
@@ -68,7 +70,9 @@ export default function SuggestForm({
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const website = String(new FormData(event.currentTarget).get("website") ?? "");
+    // Ловушка для ботов — значение из формы, под тем же именем, что читает сервер
+    // (`HONEYPOT_FIELD`). Разметка поля — у владельца (`components/Honeypot.tsx`).
+    const trap = honeypotValue(new FormData(event.currentTarget));
     const fresh = phones.map((p) => p.trim()).filter((p) => p !== "" && !isKnown(p));
     if (fresh.length === 0) {
       setMessage(
@@ -93,7 +97,7 @@ export default function SuggestForm({
           // Адрес — только новой организации: у выбранной карточка не трогается вовсе.
           ...(!picked && address.trim() ? { address: address.trim() } : {}),
           note,
-          website,
+          [HONEYPOT_FIELD]: trap,
         }),
       });
       const json = (await r.json()) as { error?: string };
@@ -223,14 +227,8 @@ export default function SuggestForm({
               placeholder="по городу от 100 ₽"
             />
           </label>
-          {/* honeypot: люди его не видят, боты заполняют */}
-          <input
-            name="website"
-            tabIndex={-1}
-            autoComplete="off"
-            aria-hidden="true"
-            style={{ position: "absolute", left: "-9999px" }}
-          />
+          {/* honeypot: люди его не видят, боты заполняют — разметка у владельца */}
+          <HoneypotField />
           <button type="submit" disabled={state === "busy"}>
             {state === "busy" ? "Отправляю…" : "Отправить на проверку"}
           </button>

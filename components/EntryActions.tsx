@@ -2,9 +2,11 @@
 
 import { useState } from "react";
 import AddressSearch from "@/components/AddressSearch";
+import { HoneypotField, honeypotValue } from "@/components/Honeypot";
 import { addressToSend, type AddressPick } from "@/lib/address-pick";
 import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE } from "@/lib/form-limits";
 import { postJson } from "@/lib/client-post";
+import { HONEYPOT_FIELD } from "@/lib/request-input";
 
 // Действия на карточке справочника (спринт 8): «Вызвать с адресом» (если у карточки есть
 // владелец, который вызов увидит) и «Это мой бизнес» (вошедшему, пока владельца нет).
@@ -43,7 +45,11 @@ export default function EntryActions({
   async function order(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = e.currentTarget;
-    const data = Object.fromEntries(new FormData(form).entries());
+    // ⚠️ Форма читается ОДИН раз: из неё идут и поля человека, и значение ловушки для
+    // ботов, а две разборки `FormData` разъехались бы (одна — про поля, вторая — про
+    // ловушку), и правило «что уходит в запрос — видно в запросе» перестало бы читаться.
+    const fd = new FormData(form);
+    const data = Object.fromEntries(fd.entries());
     // ⚠️ Что уходит в запрос — общее правило (`lib/address-pick.ts`): адресом едет то, что
     // человек видит в поле, а координаты — только пока они описывают ИМЕННО этот адрес.
     //
@@ -63,7 +69,9 @@ export default function EntryActions({
         lng: to.lng,
         phone: data.phone,
         note: data.note,
-        website: data.website,
+        // Ловушка для ботов — под тем же именем, что читает сервер (`HONEYPOT_FIELD`).
+        // Имя и разметка поля — у владельцев, здесь только значение.
+        [HONEYPOT_FIELD]: honeypotValue(fd),
       },
       { notOk: "Не получилось.", offline: "Нет связи." },
     );
@@ -155,7 +163,7 @@ export default function EntryActions({
             Примечание (не обязательно)
             <input name="note" maxLength={MAX_NOTE} placeholder="подъезд 2, к 18:00" />
           </label>
-          <input name="website" tabIndex={-1} autoComplete="off" aria-hidden="true" style={{ position: "absolute", left: "-9999px" }} />
+          <HoneypotField />
           <p className="share-meta">Адрес и телефон увидит только этот бизнес; через 30 дней вызов удалится.</p>
           <div className="rec-row">
             <button type="submit" disabled={state === "busy"}>{state === "busy" ? "Отправляю…" : "Вызвать"}</button>
