@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import AddressSearch from "@/components/AddressSearch";
-import type { Hit } from "@/components/MapView";
+import { addressToSend, type AddressPick } from "@/lib/address-pick";
 import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE } from "@/lib/form-limits";
 import { postJson } from "@/lib/client-post";
 
@@ -22,7 +22,15 @@ export default function EntryActions({
   claimed: number | null;
 }) {
   const [open, setOpen] = useState(false);
-  const [hit, setHit] = useState<Hit | null>(null);
+  /**
+   * Выбранная точка из подсказок и текст поля.
+   *
+   * ⚠️ Это ДВА разных значения, а не два имени одного. Точка — это координаты выбранной
+   * подписи; текст — то, что человек видит в поле. Что из них уедет в запрос, решает
+   * владелец правила (`lib/address-pick.ts`), а не форма.
+   */
+  const [pick, setPick] = useState<AddressPick | null>(null);
+  const [address, setAddress] = useState("");
   const [state, setState] = useState<"idle" | "busy" | "done" | "error">("idle");
   const [message, setMessage] = useState("");
   const [claim, setClaim] = useState<number | null>(claimed);
@@ -36,6 +44,13 @@ export default function EntryActions({
     e.preventDefault();
     const form = e.currentTarget;
     const data = Object.fromEntries(new FormData(form).entries());
+    // ⚠️ Что уходит в запрос — общее правило (`lib/address-pick.ts`): адресом едет то, что
+    // человек видит в поле, а координаты — только пока они описывают ИМЕННО этот адрес.
+    //
+    // Раньше здесь стояло `address: hit?.label ?? data.address` — то есть подпись подсказки
+    // важнее написанного человеком: стоило исправить адрес после выбора, и в запрос уходило
+    // ПРЕЖНЕЕ значение, а бизнес получал адрес, которого человек не выбирал.
+    const to = addressToSend(pick, address);
     setState("busy");
     // Сеть, разбор тела и причина отказа — общим правилом (`postJson`,
     // `lib/client-post.ts`).
@@ -43,9 +58,9 @@ export default function EntryActions({
       "/api/order",
       {
         entryId,
-        address: hit?.label ?? data.address,
-        lat: hit?.lat ?? null,
-        lng: hit?.lon ?? null,
+        address: to.address,
+        lat: to.lat,
+        lng: to.lng,
         phone: data.phone,
         note: data.note,
         website: data.website,
@@ -58,6 +73,19 @@ export default function EntryActions({
       return;
     }
     setState("done");
+  }
+
+  /**
+   * Выбор из подсказок: подпись пишется в поле.
+   *
+   * ⚠️ Раньше выбранная подпись жила ТОЛЬКО в состоянии, а поле «или впишите адрес» оставалось
+   * пустым (`defaultValue` у неконтролируемого поля работает только при появлении, а форма
+   * открывается раньше выбора). Потом, если человек правил адрес, в запрос уходила прежняя
+   * подпись. Теперь поле управляемое, и в нём видно ровно то, что уедет.
+   */
+  function pickAddress(hit: AddressPick) {
+    setPick(hit);
+    setAddress(hit.label);
   }
 
   /**
@@ -110,8 +138,14 @@ export default function EntryActions({
         <form className="suggest-form" onSubmit={order}>
           <label>
             Откуда забрать
-            <AddressSearch onPick={setHit} />
-            <input name="address" maxLength={MAX_ADDRESS} placeholder="или впишите адрес" defaultValue={hit?.label ?? ""} />
+            <AddressSearch onPick={pickAddress} />
+            <input
+              name="address"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              maxLength={MAX_ADDRESS}
+              placeholder="или впишите адрес"
+            />
           </label>
           <label>
             Ваш телефон — чтобы перезвонили
