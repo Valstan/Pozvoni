@@ -41,14 +41,36 @@ from pathlib import Path
 BUILDS_INDEX = "https://build-metadata.protomaps.dev/builds.json"
 BUILDS_BASE = "https://build.protomaps.com/"
 
-# Граница Малмыжа — OSM relation/2371919 (place=town), снята Overpass 2026-08-29.
-CITY = (50.6499788, 56.4926021, 50.7533491, 56.5321608)
-
-# Запас вокруг города. 3 км берут подъезды к городу и берег Вятки, оставаясь
-# в пределах трёх мегабайт. Полный разбор размеров — PROBE_MAPS_PROVIDER.md §6.
-MARGIN_KM = 3.0
+# Граница района — ОДИН владелец на проект: `data/region.json`.
+#
+# ⚠️ Почему не числа здесь. Граница Малмыжа была написана в ТРЁХ местах и в трёх видах:
+# здесь (`CITY` + `MARGIN_KM`), в `components/MapView.tsx` (`BOUNDS`, `MIN_ZOOM`) и в
+# `app/(app)/api/order/route.ts` (границы координат вызова). Поведение у них было одно, а
+# правка одной копии ничего не сказала бы остальным. Теперь числа лежат в одном файле,
+# который читают и Python, и TypeScript, — и этот скрипт берёт их оттуда.
+#
+# Файл — тот же снимок OSM, что и адресная база: `relation/2371919`, снят 2026-08-29.
+# Сверка «вырезка = город с запасом» — в `main()`.
+REGION_FILE = Path(__file__).resolve().parent.parent / "data" / "region.json"
 
 UA = {"User-Agent": "Pozvoni-map-build/1.0"}
+
+
+def load_region() -> dict:
+    """Граница района из файла-владельца."""
+    with REGION_FILE.open(encoding="utf-8") as f:
+        return json.load(f)
+
+
+def pads_from_km(km: float, city: tuple[float, float, float, float]) -> tuple[float, float]:
+    """Запас вокруг города в градусах — по широте и по долготе раздельно.
+
+    Градус долготы короче градуса широты, и чем ближе к полюсу — тем короче; поэтому
+    запас в километрах переводится в градусы по середине границы города.
+    """
+    lat_pad = km / 111.32
+    lon_pad = km / (111.32 * math.cos(math.radians((city[1] + city[3]) / 2)))
+    return lat_pad, lon_pad
 
 
 # --------------------------------------------------------------------------- сеть
@@ -353,20 +375,60 @@ def verify(path: Path, plan, bodies) -> None:
 
 
 def main() -> None:
+    region = load_region()
+    city = (
+        region["city"]["west"],
+        region["city"]["south"],
+        region["city"]["east"],
+        region["city"]["north"],
+    )
+    margin_km = float(region["marginKm"])
+    served = (
+        region["served"]["west"],
+        region["served"]["south"],
+        region["served"]["east"],
+        region["served"]["north"],
+    )
+
+    # ⚠️ Граница, которую мы сервисим, обязана быть городом с запасом. Расхождение здесь
+    # означало бы, что файл-владелец говорит одно, а вырезка поедет по другому — и карта
+    # (граница берётся оттуда же) покажет по краю пустоту. Молчать о таком нельзя.
+    lat_pad, lon_pad = pads_from_km(margin_km, city)
+    want = (city[0] - lon_pad, city[1] - lat_pad, city[2] + lon_pad, city[3] + lat_pad)
+    drift = max(abs(a - b) for a, b in zip(want, served))
+    if drift > 1e-6:
+        raise SystemExit(
+            "ГРАНИЦА РАСХОДИТСЯ: served в data/region.json не равен городу с запасом "
+            f"{margin_km} км\n"
+            f"  ожидается: {', '.join(f'{x:.10f}' for x in want)}\n"
+            f"  в файле:   {', '.join(f'{x:.10f}' for x in served)}"
+        )
+
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out", type=Path, default=Path("public/map/malmyzh.pmtiles"))
-    p.add_argument("--min-zoom", type=int, default=10,
-                   help="ниже 10 лежит планетарная подложка, городу не нужная")
+    p.add_argument("--min-zoom", type=int, default=int(region["minZoom"]),
+                   help="ниже этого зума лежит планетарная подложка, городу не нужная")
     p.add_argument("--max-zoom", type=int, default=None)
-    p.add_argument("--margin-km", type=float, default=MARGIN_KM)
+    p.add_argument("--margin-km", type=float, default=None,
+                   help="запас вокруг города; по умолчанию — как в data/region.json")
     p.add_argument("--gap", type=int, default=4 * 1024 * 1024,
                    help="склеивать соседние диапазоны, если разрыв меньше этого")
     a = p.parse_args()
 
-    lat_pad = a.margin_km / 111.32
-    lon_pad = a.margin_km / (111.32 * math.cos(math.radians((CITY[1] + CITY[3]) / 2)))
-    bbox = (CITY[0] - lon_pad, CITY[1] - lat_pad, CITY[2] + lon_pad, CITY[3] + lat_pad)
-    print(f"· bbox с запасом {a.margin_km} км: "
+    bbox = served
+    used_km = margin_km
+    if a.margin_km is not None and a.margin_km != margin_km:
+        # ⚠️ Другой запас — это осознанная правка границы, а не параметр печати. Но граница
+        # карты берётся из data/region.json, и без правки того файла они разойдутся: по краю
+        # карты будет пустота. Поэтому говорим громко и прямо.
+        used_km = a.margin_km
+        lat_pad, lon_pad = pads_from_km(used_km, city)
+        bbox = (city[0] - lon_pad, city[1] - lat_pad, city[2] + lon_pad, city[3] + lat_pad)
+        print(f"⚠️ ВНИМАНИЕ: запас {used_km} км вместо {margin_km} км — вырезка не совпадёт с "
+              "data/region.json, а граница карты берётся оттуда: по краю будет пустота. "
+              "Обновите served в data/region.json, если новый запас принят.")
+
+    print(f"· bbox с запасом {used_km} км: "
           f"{bbox[0]:.4f},{bbox[1]:.4f} .. {bbox[2]:.4f},{bbox[3]:.4f}")
 
     build(a.out, bbox, a.min_zoom, a.max_zoom, a.gap)

@@ -186,4 +186,60 @@ try {
   fail(`предложенная копия базы не проверяется: ${e.message}`);
 }
 
+// --- граница района и вырезка карты — одно число
+//
+// ⚠️ Зачем. Граница района была написана в трёх местах: в карте (`components/MapView.tsx`),
+// в скрипте вырезки (`scripts/build_map_extract.py`) и в приёме координат вызова
+// (`app/(app)/api/order/route.ts`). Пока копии совпадали, всё выглядело исправным; разойдись
+// они — и по краю карты появилась бы полоса пустоты, потому что тайлов за вырезкой просто
+// нет. Теперь числа лежат в одном файле (`data/region.json`), а вырезка на диске обязана
+// совпадать с ним.
+//
+// Заголовок PMTiles хранит границу в E7 (шаг 1e-7 градуса, около сантиметра), поэтому
+// сверка идёт с допуском: расхождение больше метра — это уже другая граница, а не точность
+// хранения.
+//
+// ⚠️ И зум: вырезка начинается с зума, который мы отдаём, и он тоже у владельца.
+
+try {
+  const region = JSON.parse(await readFile("data/region.json", "utf8"));
+  const head = (await readFile("public/map/malmyzh.pmtiles")).subarray(0, 127);
+  const dv = new DataView(head.buffer, head.byteOffset, head.byteLength);
+  const e7 = (at) => dv.getInt32(at, true) / 1e7;
+
+  const file = { west: e7(102), south: e7(106), east: e7(110), north: e7(114) };
+  const served = region.served;
+  const drift = Math.max(
+    Math.abs(file.west - served.west),
+    Math.abs(file.south - served.south),
+    Math.abs(file.east - served.east),
+    Math.abs(file.north - served.north),
+  );
+
+  const problems = [];
+  if (!(drift <= 1e-6)) {
+    problems.push(
+      `граница вырезки (${file.west},${file.south} … ${file.east},${file.north}) разошлась с ` +
+        `data/region.json (${served.west},${served.south} … ${served.east},${served.north}) — ` +
+        "по краю карты будет пустота",
+    );
+  }
+  if (dv.getInt8(100) !== region.minZoom) {
+    problems.push(
+      `вырезка начинается с зума ${dv.getInt8(100)}, а мы отдаём с ${region.minZoom} — ` +
+        "нижние зумы не будут отдаваться",
+    );
+  }
+  if (problems.length > 0) {
+    for (const p of problems) fail(`граница района: ${p}`);
+  } else {
+    ok(
+      `граница района: вырезка и data/region.json совпадают (расхождение ${drift.toExponential(1)}°, ` +
+        `нижний зум ${dv.getInt8(100)})`,
+    );
+  }
+} catch (e) {
+  fail(`граница района не сверяется с вырезкой карты: ${e.message}`);
+}
+
 process.exit(failed ? 1 : 0);

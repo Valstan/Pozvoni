@@ -5,6 +5,7 @@ import { limited } from "@/lib/rate-limit";
 import { publishedEntry } from "@/lib/published-entry";
 import { idOf, honeypotFilled, textOf } from "@/lib/request-input";
 import { phoneDigitCount } from "@/lib/phone-key";
+import { callLat, callLng } from "@/lib/region";
 import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE } from "@/lib/form-limits";
 
 // Вызов из приложения с адресом (спринт 8, п.3): «звонит и сразу свой адрес вводил».
@@ -16,7 +17,6 @@ import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE } from "@/lib/form-limits";
 
 export const dynamic = "force-dynamic";
 const bad = (m: string, status = 400) => NextResponse.json({ error: m }, { status });
-const num = (v: unknown, min: number, max: number) => (typeof v === "number" && v >= min && v <= max ? v : null);
 
 export async function POST(request: Request) {
   let body: Record<string, unknown>;
@@ -31,8 +31,11 @@ export async function POST(request: Request) {
   const address = textOf(body.address, MAX_ADDRESS);
   const phone = textOf(body.phone, MAX_PHONE);
   const note = textOf(body.note, MAX_NOTE);
-  const lat = num(body.lat, 56.4, 56.6);
-  const lng = num(body.lng, 50.5, 50.9);
+  // ⚠️ Границы координат — у владельца (`callLat`/`callLng`, `lib/region.ts`): то же самое
+  // правило «похоже ли это на Малмыж» лежит в `data/region.json` вместе с границей карты,
+  // и своя копия чисел в роуте разошлась бы с ним молча.
+  const lat = callLat(body.lat);
+  const lng = callLng(body.lng);
   if (entryId === null) return bad("Нужен entryId.");
   if (address.length < 3) return bad("Нужен адрес.");
   // ⚠️ Счёт цифр — общее правило (`phoneDigitCount`, `lib/phone-key.ts`). Прежде здесь стояла

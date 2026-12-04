@@ -1,0 +1,24 @@
+{
+  "relation": "relation/2371919",
+  "snapshot": "2026-08-29",
+  "city": {
+    "west": 50.6499788,
+    "south": 56.4926021,
+    "east": 50.7533491,
+    "north": 56.5321608
+  },
+  "marginKm": 3.0,
+  "served": {
+    "west": 50.6011360189,
+    "south": 56.4656527648,
+    "east": 50.8021918811,
+    "north": 56.5591101352
+  },
+  "minZoom": 10,
+  "call": {
+    "latMin": 56.4,
+    "latMax": 56.6,
+    "lngMin": 50.5,
+    "lngMax": 50.9
+  }
+}
