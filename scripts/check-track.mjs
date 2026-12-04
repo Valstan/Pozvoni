@@ -383,6 +383,64 @@ try {
       await pool.query(`UPDATE track.trip SET rolled_at = NULL, write_token_hash = NULL WHERE id = $1`, [trip.id]);
     }
 
+    // --- потолок переписки и окно её чтения — одно число
+    //
+    // ⚠️ Что здесь. «Сколько сообщений можно написать в поездку» и «сколько сообщений видно» —
+    // это ОДНО правило, и оно обязано быть одним числом. Разошлись они молча: потолок записи
+    // был 300, а `listMessages` читал `ORDER BY seq DESC LIMIT 200`.
+    //
+    // Чем это обернулось. В поездке с 201 и более сообщениями первые сто были не видны НИКОМУ:
+    // их шифровали, считали по ним лимит записи, хранили по сроку и удаляли вместе с сырьём —
+    // а показать их не мог ни пассажир, ни контакт по ссылке (клиент перезаписывает список
+    // ответом целиком, `components/ShareTripPanel.tsx`). Документ обещает «до 300 сообщений
+    // на поездку» (`docs/SHARING.md`) — то есть обещанное человек получал не полностью, и
+    // молча.
+    //
+    // Проверка — на живой базе и на настоящих вызовах модуля: поездка заполняется потолком
+    // сообщений, и требуется, чтобы ВСЕ они были видны — и пассажиру, и контакту по ссылке.
+    // Плюс сам потолок записи: сверх него не пишут.
+    {
+      const chat = await import("../lib/track-chat.ts");
+      // Потолок — у владельца (`lib/track-limits.ts`), а не свой: у границы один владелец и
+      // один путь импорта (гейт `check:brain`, §5.23).
+      const { MAX_PER_TRIP } = await import("../lib/track-limits.ts");
+      // Сообщения пишем прямо в базу, минуя запись модуля: запись отвечает «сверх потолка не
+      // пишут», а проверке нужно ЗАПОЛНИТЬ поездку целиком. Шифротекст — настоящий, ключом
+      // поездки: AAD связывает сообщение с поездкой и с порядковым номером.
+      const params = [];
+      const tuples = [];
+      for (let seq = 0; seq < MAX_PER_TRIP; seq++) {
+        const base = params.length;
+        params.push(
+          trip.id, seq, null, 1, startedAt,
+          crypto.sealMessage(tripKey, trip.id, seq, startedAt.getTime(), `переписка ${seq}`),
+        );
+        tuples.push(`($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6})`);
+      }
+      await pool.query(
+        `INSERT INTO track.message (trip_id, seq, share_id, author, at, body) VALUES ${tuples.join(", ")}`,
+        params,
+      );
+      // Читаем настоящим модулем: видно должно быть ВСЁ, что написано.
+      const all = await chat.listMessages(trip.id);
+      eq(all.length, MAX_PER_TRIP, "переписка: видно все сообщения поездки, а не только последние");
+      eq(all[0]?.seq, 0, "переписка: самое первое сообщение видно — окно чтения его не съедает");
+      eq(all[all.length - 1]?.seq, MAX_PER_TRIP - 1, "переписка: последнее сообщение видно");
+      // Пассажир читает свою переписку по writeToken.
+      await pool.query(`UPDATE track.trip SET write_token_hash = $2 WHERE id = $1`,
+        [trip.id, createHash("sha256").update("write-проверка", "utf8").digest()]);
+      const mine = await chat.passengerMessages(trip.id, "write-проверка");
+      eq(mine?.length, MAX_PER_TRIP, "переписка: пассажир видит всю переписку поездки");
+      // Контакт по ссылке видит ту же переписку.
+      const seen = await share.resolveShare(lookup, verifier, null, startedAt);
+      eq(seen.ok && seen.view.messages.length, MAX_PER_TRIP, "переписка: контакт по ссылке видит всю переписку");
+      // Потолок записи: сверх него не пишут — и причина честная.
+      const over = await chat.passengerSend(trip.id, "write-проверка", "лишнее");
+      eq(over.ok, false, "переписка: сверх потолка не пишут");
+      eq(over.ok === false ? over.reason : "", "too_many", "переписка: причина отказа — «слишком много»");
+      await pool.query(`UPDATE track.trip SET write_token_hash = NULL WHERE id = $1`, [trip.id]);
+    }
+
     // --- поездка, у которой стёрт ключ: честный отказ вместо пятисотки
     //
     // Холодный слой живёт 6 месяцев, и `pruneFolded` обнуляет `trip_key_wrapped`: ключ
