@@ -8,7 +8,7 @@ import { publishedEntry } from "@/lib/published-entry";
 import { readAll } from "@/lib/payload-read";
 import { limited } from "@/lib/rate-limit";
 import { CATEGORIES, type EntryCategory } from "@/lib/sites";
-import { honeypotFilled, idOf, textOf } from "@/lib/request-input";
+import { HONEYPOT_FIELD, honeypotFilled, idOf, textOf } from "@/lib/request-input";
 import {
   MAX_ADDRESS,
   MAX_NOTE,
@@ -71,7 +71,9 @@ export async function POST(request: Request) {
 
   // Honeypot: поле, которое человек не видит и не заполняет. Боты заполняют. Правило одно
   // на продукт — `honeypotFilled` (`lib/request-input.ts`); здесь оно было второй копией.
-  if (honeypotFilled(body.website)) return done();
+  // Имя поля — тоже у владельца (`HONEYPOT_FIELD`), как и разметка поля в форме
+  // (`components/Honeypot.tsx`).
+  if (honeypotFilled(body[HONEYPOT_FIELD])) return done();
 
   // ⚠️ Границы полей — общими правилами (`lib/form-limits.ts`): те же числа стоят в форме
   // предложения, и правило обязано быть одно. Правка одной половины разъезжалась с другой

@@ -639,20 +639,47 @@ const PRIMITIVES = [
     // Правило было написано в трёх роутах и в трёх видах, а поведение у копий было одно:
     // правка формы ловушки разошлась бы по трём местам тихо — и ни одна правка ничего
     // не сказала бы остальным.
+    //
+    // ⚠️ Раньше гейт держал ТОЛЬКО серверную половину: проверку `honeypotFilled` в трёх
+    // роутах. Клиентская половина — поле-ловушка и его имя — была написана в шести местах и
+    // не проверялась ничем. Теперь и имя, и проверка берутся у владельца, а копия ищется по
+    // ВСЕМ файлам — §5.46 ниже.
     what: "ловушка для ботов (honeypot)",
     owner: "lib/request-input.ts",
     def: defOf("honeypotFilled"),
     users: [
-      ["app/(app)/api/order/route.ts", /honeypotFilled\(body\.website\)/],
-      ["app/(app)/api/comment/route.ts", /honeypotFilled\(body\.website\)/],
-      ["app/(app)/api/suggest/route.ts", /honeypotFilled\(body\.website\)/],
+      ["app/(app)/api/order/route.ts", /honeypotFilled\(body\[HONEYPOT_FIELD\]\)/],
+      ["app/(app)/api/comment/route.ts", /honeypotFilled\(body\[HONEYPOT_FIELD\]\)/],
+      ["app/(app)/api/suggest/route.ts", /honeypotFilled\(body\[HONEYPOT_FIELD\]\)/],
     ],
     // Своя проверка ловушки в роуте — копия правила. Обе формы, в которых она стояла:
     // и обрезка через `textOf`, и собственная проверка `.trim()`.
     copies: [
-      ["app/(app)/api/order/route.ts", /textOf\(body\.website|body\.website\.trim\(/],
-      ["app/(app)/api/comment/route.ts", /textOf\(body\.website|body\.website\.trim\(/],
-      ["app/(app)/api/suggest/route.ts", /textOf\(body\.website|body\.website\.trim\(/],
+      ["app/(app)/api/order/route.ts", /textOf\(body\[HONEYPOT_FIELD\]|body\[HONEYPOT_FIELD\]\.trim\(/],
+      ["app/(app)/api/comment/route.ts", /textOf\(body\[HONEYPOT_FIELD\]|body\[HONEYPOT_FIELD\]\.trim\(/],
+      ["app/(app)/api/suggest/route.ts", /textOf\(body\[HONEYPOT_FIELD\]|body\[HONEYPOT_FIELD\]\.trim\(/],
+    ],
+  },
+  {
+    // Имя поля-ловушки — ДОГОВОР между формой и роутом: форма рисует поле под этим именем,
+    // клиент кладёт значение в тело запроса под этим же именем, роут читает тело запроса по
+    // этому же имени. Собой они нигде не связаны — связаны только этим словом.
+    //
+    // ⚠️ Имя было написано в ШЕСТИ местах (разметка поля — в трёх формах, чтение из
+    // `FormData` — в двух, чтение из тела запроса — в трёх роутах), и гейт держал только
+    // серверную половину. Расхождение имени не даёт ошибки — ловушка отвечает «как будто всё
+    // хорошо», чтобы бот не узнал, что его поймали, — оно даёт ТИХУЮ потерю барьера.
+    what: "имя поля-ловушки для ботов",
+    owner: "lib/request-input.ts",
+    def: defOf("HONEYPOT_FIELD"),
+    users: [
+      ["components/Honeypot.tsx", /from "@\/lib\/request-input"/],
+      ["components/EntryActions.tsx", /from "@\/lib\/request-input"/],
+      ["components/EntryComments.tsx", /from "@\/lib\/request-input"/],
+      ["components/SuggestForm.tsx", /from "@\/lib\/request-input"/],
+      ["app/(app)/api/order/route.ts", /from "@\/lib\/request-input"/],
+      ["app/(app)/api/comment/route.ts", /from "@\/lib\/request-input"/],
+      ["app/(app)/api/suggest/route.ts", /from "@\/lib\/request-input"/],
     ],
   },
   {
@@ -4833,6 +4860,129 @@ for (const g of LIMIT_GROUPS) {
     fail(
       "правило: контракт «сервер ↔ браузер» — один — " + problems.join("; ") +
         " — форма ответа разойдётся с формой владельца молча, и по diff'у это не видно",
+    );
+  }
+}
+
+// ── 5.46 Ловушка для ботов: поле — одно ─────────────────────────────────────────────────
+//
+// ⚠️ Что здесь. Правило «ловушка для ботов» состоит из ДВУХ половин, и под присмотром была
+// только одна:
+//
+//   • ПРОВЕРКА (сервер): «поле заполнено → отвечаем как будто всё хорошо» — `honeypotFilled`,
+//     `lib/request-input.ts`. Её гейт §5.9 держал (три роута).
+//   • ПОЛЕ (клиент): скрытое поле, которое человек не видит и не заполняет, а бот заполняет.
+//     Оно было написано в трёх формах (`components/EntryActions.tsx`,
+//     `components/EntryComments.tsx`, `components/SuggestForm.tsx`) — и ни одна копия ничем
+//     не проверялась.
+//
+// Имя поля — ДОГОВОР между формой и роутом: форма рисует поле под этим именем, клиент
+// кладёт значение в тело запроса под этим же именем, роут читает тело запроса по этому же
+// имени. Собой они нигде не связаны — связаны только этим словом. И слово было написано в
+// ШЕСТИ местах: разметка поля (три формы), чтение из `FormData` (две формы) и чтение из
+// тела запроса (три роута).
+//
+// ⚠️ Чем это грозит. Ловушка сделана так, что отказ НЕВИДИМ: сервер отвечает «как будто всё
+// хорошо» именно для того, чтобы бот не узнал, что его поймали. Поэтому расхождение имени
+// не даёт ошибки — оно даёт ТИХУЮ потерю барьера: переименуют поле в одной форме, и бот
+// пройдёт как человек, а человек ничего не увидит. Правило «ловец живёт у владельца»
+// было написано — и обеспечено наполовину.
+//
+// Проверка идёт по ВСЕМ файлам (тот же урок, что в §5.36, §5.38, §5.39, §5.44 и §5.45),
+// и проверяет четыре вещи:
+//
+//   1. имя поля объявлено РОВНО ОДИН РАЗ — у владельца;
+//   2. литерал имени не встречается больше нигде (по ВСЕМ файлам): ни в разметке поля,
+//      ни в чтении из `FormData`, ни в чтении из тела запроса;
+//   3. поле-ловушка РИСУЕТСЯ в одном месте: скрытое поле с тройкой атрибутов
+//      (`aria-hidden` + `tabIndex` + `autoComplete`) есть только у владельца разметки;
+//   4. каждая форма и каждый роут берут имя у владельца, а не пишут его рядом.
+{
+  const NAME_OWNER = "lib/request-input.ts";
+  const FIELD_OWNER = "components/Honeypot.tsx";
+
+  // 1. Имя объявлено один раз — у владельца. Проверяется и таблицей примитивов, но здесь
+  //    важно другое: имя должно быть ОДНОЙ строкой во всём проекте.
+  const declared = [...codeByFile.entries()].filter(([, code]) =>
+    /^(?:export\s+)?const\s+HONEYPOT_FIELD\b/m.test(code),
+  ).map(([f]) => f);
+
+  // 2. Литерал имени — по ВСЕМ файлам. Иглы точечные: `type: "website"` из разметки
+  //    schema.org (`app/(app)/nomera/page.tsx`) — это НЕ поле-ловушка, и ловить его нельзя.
+  const NEEDLES = [
+    [/name=["']website["']/, "своё поле-ловушка в разметке"],
+    [/get\(["']website["']\)/, "своё чтение ловушки из FormData"],
+    [/body\.website\b/, "своё чтение ловушки из тела запроса"],
+    [/\bwebsite\s*[:,]/, "своё имя ловушки в теле запроса"],
+  ];
+  const copies = [];
+  for (const [f, code] of codeByFile) {
+    if (f === NAME_OWNER) continue;
+    for (const [re, what] of NEEDLES) {
+      if (re.test(code)) copies.push(`${f}: ${what}`);
+    }
+  }
+
+  // 3. Поле-ловушка рисуется в одном месте. Тройка атрибутов (`aria-hidden`, `tabIndex`,
+  //    `autoComplete`) — её отпечаток: по отдельности они встречаются и у других полей.
+  const painters = [];
+  for (const [f, code] of codeByFile) {
+    if (
+      /aria-hidden=["']true["']/.test(code) &&
+      /tabIndex=\{-1\}/.test(code) &&
+      /autoComplete=["']off["']/.test(code)
+    ) {
+      painters.push(f);
+    }
+  }
+
+  // 4. Потребители берут имя у владельца.
+  const CONSUMERS = [
+    "components/Honeypot.tsx",
+    "components/EntryActions.tsx",
+    "components/EntryComments.tsx",
+    "components/SuggestForm.tsx",
+    "app/(app)/api/order/route.ts",
+    "app/(app)/api/comment/route.ts",
+    "app/(app)/api/suggest/route.ts",
+  ];
+  const notFromOwner = [];
+  for (const f of CONSUMERS) {
+    const code = codeByFile.get(f);
+    if (code === undefined) {
+      notFromOwner.push(`${f}: файла нет`);
+      continue;
+    }
+    if (!/from "@\/lib\/request-input"/.test(code)) {
+      notFromOwner.push(`${f}: имя ловушки не берётся у владельца`);
+    }
+  }
+
+  const problems = [];
+  if (declared.length !== 1 || declared[0] !== NAME_OWNER) {
+    problems.push(
+      `имя ловушки объявлено ${declared.length} (${declared.join(", ") || "ни разу"}), ` +
+        `ожидалось один раз в ${NAME_OWNER}`,
+    );
+  }
+  if (copies.length > 0) problems.push(...copies);
+  if (painters.length !== 1 || painters[0] !== FIELD_OWNER) {
+    problems.push(
+      `поле-ловушка рисуется в ${painters.length} местах (${painters.join(", ") || "нигде"}), ` +
+        `ожидалось одно — ${FIELD_OWNER}`,
+    );
+  }
+  if (notFromOwner.length > 0) problems.push(...notFromOwner);
+
+  if (problems.length === 0) {
+    ok(
+      "правило: ловушка для ботов — поле одно (имя у владельца, разметка в одном месте, " +
+        "форма и роут берут у владельца — копий нет, искано по ВСЕМ файлам)",
+    );
+  } else {
+    fail(
+      "правило: ловушка для ботов — поле одно — " + problems.join("; ") +
+        " — расхождение имени не даёт ошибки, а тихо снимает барьер от ботов",
     );
   }
 }

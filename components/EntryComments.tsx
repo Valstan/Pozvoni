@@ -2,8 +2,10 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { HoneypotField, honeypotValue } from "@/components/Honeypot";
 import { installId } from "@/lib/install-id";
 import { isRealPhone, ORG_KEY, phoneKey } from "@/lib/phone-key";
+import { HONEYPOT_FIELD } from "@/lib/request-input";
 import {
   checkText,
   cleanText,
@@ -148,14 +150,16 @@ export default function EntryComments({
       setMsg(COMMENT_TEXT_MESSAGES[bad]);
       return;
     }
-    const website = String(new FormData(e.currentTarget).get("website") ?? "");
+    // Ловушка для ботов — значение из формы, под тем же именем, что читает сервер
+    // (`HONEYPOT_FIELD`). Разметка поля — у владельца (`components/Honeypot.tsx`).
+    const trap = honeypotValue(new FormData(e.currentTarget));
     setSending(true);
     setMsg(null);
     try {
       const r = await fetch("/api/comment", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ entryId, phone: about, text, installId: installId(), website }),
+        body: JSON.stringify({ entryId, phone: about, text, installId: installId(), [HONEYPOT_FIELD]: trap }),
       });
       const j = (await r.json()) as { id?: number; error?: string };
       if (!r.ok) {
@@ -278,14 +282,8 @@ export default function EntryComments({
               aria-label="Ваш комментарий"
               placeholder="Например: трубку берут сразу, приехали за 10 минут, цена как указана"
             />
-            {/* honeypot: люди его не видят, боты заполняют */}
-            <input
-              name="website"
-              tabIndex={-1}
-              autoComplete="off"
-              aria-hidden="true"
-              style={{ position: "absolute", left: "-9999px" }}
-            />
+            {/* honeypot: люди его не видят, боты заполняют — разметка у владельца */}
+            <HoneypotField />
             <button type="submit" disabled={sending}>
               {sending ? "Публикую…" : "Опубликовать"}
             </button>

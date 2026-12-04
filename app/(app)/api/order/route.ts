@@ -3,7 +3,7 @@ import { createRequest, marketReady } from "@/lib/market";
 import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
 import { publishedEntry } from "@/lib/published-entry";
-import { idOf, honeypotFilled, textOf } from "@/lib/request-input";
+import { HONEYPOT_FIELD, idOf, honeypotFilled, textOf } from "@/lib/request-input";
 import { phoneDigitCount } from "@/lib/phone-key";
 import { callLat, callLng } from "@/lib/region";
 import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE } from "@/lib/form-limits";
@@ -22,8 +22,10 @@ export async function POST(request: Request) {
   let body: Record<string, unknown>;
   try { body = (await request.json()) as Record<string, unknown>; } catch { return bad("Неверный запрос."); }
   // Honeypot: поле, которое человек не видит. Правило одно на продукт — `honeypotFilled`
-  // (`lib/request-input.ts`); здесь оно было второй копией.
-  if (honeypotFilled(body.website)) return NextResponse.json({ ok: true });
+  // (`lib/request-input.ts`); здесь оно было второй копией. Имя поля — тоже у владельца
+  // (`HONEYPOT_FIELD`): форма рисует поле под тем же именем, и разойтись они могут только
+  // молча — ловушка отвечает «как будто всё хорошо», чтобы бот не узнал, что его поймали.
+  if (honeypotFilled(body[HONEYPOT_FIELD])) return NextResponse.json({ ok: true });
 
   const entryId = idOf(body.entryId);
   // ⚠️ Границы полей — общими правилами (`lib/form-limits.ts`): те же числа стоят в форме
