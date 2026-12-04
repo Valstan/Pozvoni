@@ -5,6 +5,7 @@ import { acceptablePhone, createEntryEdit, entryEditsReady } from "@/lib/entry-e
 import { nameKey } from "@/lib/org-search";
 import { phoneKey } from "@/lib/phone-key";
 import { publishedEntry } from "@/lib/published-entry";
+import { readAll } from "@/lib/payload-read";
 import { limited } from "@/lib/rate-limit";
 import { CATEGORIES, type EntryCategory } from "@/lib/sites";
 import { honeypotFilled, idOf, textOf } from "@/lib/request-input";
@@ -122,14 +123,23 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Нужны название и телефон." }, { status: 400 });
     }
     const key = nameKey(name);
-    const { docs } = await payload.find({
-      collection: "entries",
-      where: { category: { equals: category } },
-      limit: 1000,
-      pagination: false,
-      depth: 0,
-      overrideAccess: true,
-    });
+    // ⚠️ Чтение — ЦЕЛИКОМ (`readAll`, `lib/payload-read.ts`).
+    //
+    // Раньше здесь стояло `limit: 1000, pagination: false`. `pagination: false` в Payload
+    // означает «все записи», но явный `limit` рядом с ним перебивает это: адаптер строит
+    // `LIMIT` по числу, а не по флажку. То есть «все» на самом деле было «первые 1000».
+    //
+    // Чем это обернулось бы. Поиск близнека по названию нужен, чтобы не завести вторую
+    // «Стрелу» — ровно то, о чём говорит модуль подсказок: «именно так рождаются
+    // дубли». И если живая «Стрела» стояла за пределом потолка, близнека не находило —
+    // и человек завёл бы вторую карточку. Для справочника маленького города это пока
+    // латентно, но правило «читать целиком» одно на продукт.
+    const docs = await readAll<{ id: number; name: string; status?: string | null }>(
+      payload,
+      "entries",
+      { category: { equals: category } },
+      { depth: 0, overrideAccess: true },
+    );
     const twins = docs.filter((d) => nameKey(d.name) === key);
     // Отклонённую запись не воскрешаем и в неё не пишем: номер, дописанный в невидимую
     // отклонённую карточку, исчез бы бесследно. Такое предложение становится новым

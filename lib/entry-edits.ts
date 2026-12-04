@@ -13,8 +13,10 @@ import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
 import { phoneKey, isRealPhone, phoneDigitCount } from "./phone-key.ts";
 import { textOf } from "./request-input.ts";
+import { readByIds } from "./payload-read.ts";
 import { readEntryForStaff } from "./entry-read.ts";
 import { MAX_NOTE, MAX_PHONE } from "./form-limits.ts";
+import type { Entry } from "../payload-types.ts";
 
 /** Сколько правка ждёт персонал, прежде чем погаснуть автоматом. */
 export const EDIT_GRACE_DAYS = 60;
@@ -256,14 +258,16 @@ export async function pendingEntryEdits(
     `SELECT id, entry_id, raw, note, at FROM market.entry_edit WHERE status = 0 ORDER BY at LIMIT 200`,
   );
   if (rows.length === 0) return [];
-  const { docs } = await payload.find({
-    collection: "entries",
-    where: { id: { in: [...new Set(rows.map((r) => r.entry_id))] } },
-    limit: 200,
-    depth: 0,
-    overrideAccess: true,
+  // ⚠️ Чтение записей — ЦЕЛИКОМ (`readByIds`, `lib/payload-read.ts`).
+  //
+  // Раньше здесь стояло `limit: 200` рядом с пределом выборки 200 — и числа совпадали
+  // лишь случайно: подними любое из них, и чтение начнёт ронять записи молча (персонал
+  // увидел бы «#<id> (запись удалена)» у живой карточки). Потолок выборки и потолок
+  // чтения — разные числа и разные места.
+  const entries = await readByIds<Entry>(payload, "entries", rows.map((r) => r.entry_id), {
+    depth: 0, overrideAccess: true,
   });
-  const byId = new Map(docs.map((d) => [d.id, d]));
+  const byId = new Map(entries.map((d) => [d.id, d]));
   return rows.map((r) => {
     const e = byId.get(r.entry_id);
     return {

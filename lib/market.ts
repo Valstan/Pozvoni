@@ -12,6 +12,7 @@ import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
 import { textOf, isDbInt } from "./request-input.ts";
 import { isOwnCard } from "./entry-owner.ts";
+import { readAll, readByIds } from "./payload-read.ts";
 import { readEntryForStaff } from "./entry-read.ts";
 import {
   MAX_ADDRESS,
@@ -134,18 +135,28 @@ export async function pendingClaims(payload: Payload): Promise<Claim[]> {
     `SELECT id, entry_id, user_id, at FROM market.claim WHERE status = 0 ORDER BY at`,
   );
   if (rows.length === 0) return [];
-  const entries = await payload.find({
-    collection: "entries",
-    where: { id: { in: rows.map((r) => r.entry_id) } },
-    limit: 200, depth: 0, overrideAccess: true,
+  // ⚠️ Чтение — ЦЕЛИКОМ (`readByIds`, `lib/payload-read.ts`), а не «первые 200».
+  //
+  // Раньше здесь стояло `payload.find({ where: { id: { in: … } }, limit: 200 })`, а выборка
+  // заявок шла БЕЗ предела. То есть строк в очереди могло быть сколько угодно, а имена и
+  // телефоны читались только у первых двухсот записей. Остальные показывались персоналу
+  // как «#<id> (запись удалена)» и БЕЗ номера — то есть живая запись объявлялась удалённой,
+  // и позвонить по ней было нельзя. Ровно та ложь, ради которой в проекте заведено правило
+  // «записи нет» и «прочитать не удалось» — разные вещи (`lib/entry-read.ts`).
+  //
+  // ⚠️ И потолок выборки — у самой выборки, а не у чтения. Пока он не задан, очередь
+  // показывается вся: сколько её наберётся — дело персонала, а не числа в коде.
+  const entries = await readByIds<Entry>(payload, "entries", rows.map((r) => r.entry_id), {
+    depth: 0, overrideAccess: true,
   });
-  const users = await payload.find({
-    collection: "users",
-    where: { id: { in: rows.map((r) => r.user_id) } },
-    limit: 200, depth: 0, overrideAccess: true,
-  });
-  const e = new Map(entries.docs.map((d) => [d.id, d]));
-  const u = new Map(users.docs.map((d) => [d.id, d]));
+  const users = await readByIds<{ id: number; name?: string | null; username?: string | null }>(
+    payload,
+    "users",
+    rows.map((r) => r.user_id),
+    { depth: 0, overrideAccess: true },
+  );
+  const e = new Map(entries.map((d) => [d.id, d]));
+  const u = new Map(users.map((d) => [d.id, d]));
   return rows.map((r) => ({
     id: r.id,
     entryId: r.entry_id,
@@ -315,12 +326,21 @@ export async function rejectClaim(claimId: number): Promise<boolean> {
 // --- карточка владельца ---------------------------------------------------------------
 
 export async function ownedEntries(payload: Payload, userId: number): Promise<Entry[]> {
-  const r = await payload.find({
-    collection: "entries",
-    where: { owner: { equals: userId } },
-    limit: 50, depth: 0, sort: "name", overrideAccess: true,
+  // ⚠️ Чтение — ЦЕЛИКОМ (`readAll`, `lib/payload-read.ts`), а не «первые 50».
+  //
+  // Раньше здесь стояло `limit: 50`, и это означало, что владелец с пятьюдесятью одной
+  // карточкой терял её во ВСЕХ списках сразу: вызовы по ней не приходили, комментарии о
+  // ней не показывались, рейтинг не считался, а права на неё («это ваша карточка?») отвечали
+  // отказом. При этом ПРАВКУ самой карточки он мог — потому «моя ли карточка»
+  // (`lib/entry-owner.ts`) отвечает по одной карточке, а не по списку. Один вопрос — два
+  // ответа, и владелец терял свою карточку молча.
+  //
+  // Границы здесь нет намеренно: сколько у человека карточек — свойство данных, а не
+  // число в коде. Потолок на такой список означал бы, что часть СВОИХ карточек владельцу
+  // не принадлежит, и чем он больше — тем больше карточек пропадает.
+  return readAll<Entry>(payload, "entries", { owner: { equals: userId } }, {
+    depth: 0, sort: "name", overrideAccess: true,
   });
-  return r.docs;
 }
 
 export type CardPatch = {
