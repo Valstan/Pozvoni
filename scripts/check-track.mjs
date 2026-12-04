@@ -2495,6 +2495,70 @@ try {
         await pool.query(`DELETE FROM market.claim WHERE user_id = $1`, [n]);
       }
 
+      // --- один битый аккаунт не должен останавливать очередь
+      //
+      // ⚠️ Это главное утверждение темы. Правило «один битый не должен останавливать
+      // очередь» было выполнено для половины шагов: удаление ошибку перехватывало, считало
+      // её и шло дальше, а перепроверка «аккаунт всё ещё просрочен» (`stillExpired`) бросала
+      // наружу — и прогон падал ЦЕЛИКОМ. Кандидаты отбираются по `ORDER BY id`, то есть
+      // битый аккаунт остаётся первым навсегда, и ВСЕ остальные просроченные аккаунты не
+      // удалялись НИКОГДА — при внешне работающем регламенте и при обещании владельцу
+      // «аккаунт, в который не входили 12 месяцев, удаляется».
+      //
+      // Битый аккаунт устраиваем настоящей ошибкой базы НА ПЕРЕПРОВЕРКЕ — той самой
+      // строке, где раньше исключение выходило наружу. Подмена — на уровне соединения:
+      // всё остальное (выборка кандидатов, удаление, уборка ссылок) идёт в теневую схему
+      // как обычно.
+      {
+        await shadow.query(
+          `INSERT INTO users (id, role, oidc_sub, last_login_at, created_at)
+           VALUES (40,'user','sub-40',$1,$1), (41,'user','sub-41',$1,$1)`, [long]);
+        const broken = 40;
+        const flaky = {
+          query: (sql, params) => shadow.query(sql, params),
+          async connect() {
+            const c = await shadow.connect();
+            return {
+              async query(sql, params) {
+                if (String(sql).includes("FOR UPDATE SKIP LOCKED") && params?.[0] === broken) {
+                  throw new Error("перепроверка не прошла: база отказала");
+                }
+                return c.query(sql, params);
+              },
+              release() { c.release(); },
+            };
+          },
+        };
+        const removed = [];
+        const logged = [];
+        let threw = false;
+        let r = null;
+        try {
+          r = await retention.pruneVisitorAccounts(
+            {
+              async delete({ id }) {
+                removed.push(id);
+                await shadow.query(`DELETE FROM users WHERE id = $1`, [id]);
+              },
+            },
+            flaky,
+            retention.ACCOUNT_RETENTION_MONTHS,
+            (m) => logged.push(m),
+          );
+        } catch { threw = true; }
+        eq(threw, false, "битый аккаунт не оборвал прогон — очередь дошла до конца");
+        if (r) {
+          eq(r.failed, 1, "битый аккаунт посчитан отказом");
+          eq(r.deleted, 1, "остальные просроченные аккаунты удалены");
+          eq(removed.join(","), "41", "удалён второй, а битый — нет");
+          const { rows: [alive] } = await shadow.query(`SELECT count(*)::int n FROM users WHERE id = 40`);
+          eq(alive.n, 1, "битый аккаунт остался в базе — его не удаляли");
+          eq(logged.some((m) => m.includes("40")), true,
+            "об отказе сказано громко, с номером аккаунта");
+        }
+        await shadow.query(`DELETE FROM users WHERE id IN (40,41)`);
+      }
+
       // --- срок заявки на владение: 30 дней (решение владельца 2026-09-03)
       //
       // Исключение из ретеншна не может быть бессрочным, иначе оно отменяет сам срок.

@@ -43,6 +43,7 @@ import type { Pool, PoolClient } from "pg";
 import { trackPool } from "./track-db.ts";
 import { relationsExist } from "./schema-ready.ts";
 import { CLAIM_GRACE_DAYS } from "./market.ts";
+import { isolateQueue } from "./queue-isolation.ts";
 
 /** Решение владельца 2026-09-03. Одно место, где живёт число. */
 export const ACCOUNT_RETENTION_MONTHS = 12;
@@ -51,7 +52,13 @@ export interface AccountPruneResult {
   deleted: number;
   /** Пропущено как «используемые»: владельцы карточек, заявители, успевшие войти. */
   keptInUse: number;
-  /** Удаление не прошло — аккаунт остался, регламент пошёл дальше. */
+  /**
+   * Не прошло: аккаунт остался в базе со своими данными, регламент пошёл дальше.
+   *
+   * ⚠️ Считаются ОБЕ половины работы с аккаунтом — и перепроверка, и удаление. Раньше
+   * отказ перепроверки выносился наружу и обрывал прогон целиком (см. `pruneVisitorAccounts`),
+   * то есть в этом счётчике такой отказ просто не попадал.
+   */
   failed: number;
   /** Снято висячих ссылок на несуществующих пользователей. */
   orphans: number;
@@ -375,6 +382,10 @@ export async function eraseUser(
  * оставляет ЖИВОГО человека без его заявок и со строкой в журнале, утверждающей, что его
  * стёрли. Цена выбранного порядка — окно между удалением и уборкой; его закрывает
  * `sweepOrphanUserRefs`, которая всё равно нужна из-за других путей удаления.
+ *
+ * ⚠️ Очередь аккаунтов ИЗОЛИРОВАНА (общее правило, `isolateQueue`,
+ * `lib/queue-isolation.ts`): один битый аккаунт не отменяет удаление остальных. Правило
+ * одно на все уровни регламента (процедура, поездка, аккаунт), и оно живёт у владельца.
  */
 export async function pruneVisitorAccounts(
   payload: PayloadLike,
@@ -397,38 +408,60 @@ export async function pruneVisitorAccounts(
   let racedBack = 0;
   let failed = 0;
 
-  for (const id of due) {
-    const c = await pool.connect();
-    let proceed = false;
-    try {
-      await c.query("BEGIN");
-      proceed = await stillExpired(c, id, months);
-      // Блокировку снимаем сразу: `payload.delete` идёт своим соединением и на удерживаемой
-      // строке заблокировал бы сам себя.
-      await c.query("COMMIT");
-    } catch (e) {
-      await c.query("ROLLBACK").catch(() => {});
-      throw e;
-    } finally {
-      c.release();
-    }
-    if (!proceed) {
-      racedBack++;
-      continue;
-    }
-
-    try {
-      await eraseUser(payload, pool, id, `retention_${months}m`, log);
-    } catch (e) {
-      // Один битый аккаунт не должен останавливать очередь: иначе он навсегда первый по
-      // `ORDER BY id`, и все остальные не удаляются никогда — при внешне работающем
-      // регламенте. Ссылки при этом не тронуты, человек цел.
+  // ⚠️ Очередь аккаунтов — ИЗОЛИРОВАННАЯ (общее правило, `isolateQueue`,
+  // `lib/queue-isolation.ts`): один битый аккаунт не отменяет удаление остальных.
+  //
+  // Раньше изолирована была только половина шагов: удаление (`eraseUser`) перехватывало
+  // ошибку, считала её и шло дальше, а перепроверка «аккаунт всё ещё просрочен»
+  // (`stillExpired`) бросала наружу — и прогон падал ЦЕЛИКОМ.
+  //
+  // Чем это обернулось. Кандидаты отбираются по `ORDER BY id`, то есть битый аккаунт
+  // остаётся первым НАВСЕГДА. Значит одна сломанная перепроверка выносила отказ наружу,
+  // прогон падал, и ВСЕ остальные просроченные аккаунты не удалялись НИКОГДА — при внешне
+  // работающем регламенте и при обещании владельцу «аккаунт, в который не входили 12
+  // месяцев, удаляется». Тихий отказ обещания срока, а не громкая поломка.
+  //
+  // Теперь оба шага аккаунта — под одним зонтиком изоляции: отказ перепроверки считается
+  // отказом, пишется в журнал громко, а очередь доходит до конца.
+  await isolateQueue(
+    due.map((id) => ({
+      name: String(id),
+      run: async () => {
+        const c = await pool.connect();
+        let proceed = false;
+        try {
+          await c.query("BEGIN");
+          proceed = await stillExpired(c, id, months);
+          // Блокировку снимаем сразу: `payload.delete` идёт своим соединением и на удерживаемой
+          // строке заблокировал бы сам себя.
+          await c.query("COMMIT");
+        } catch (e) {
+          await c.query("ROLLBACK").catch(() => {});
+          // Причина называется СВОИМИ словами: «перепроверка не прошла», а не «удаление
+          // не прошло» — до удаления дело даже не дошло.
+          throw new Error(`перепроверка не прошла: ${e instanceof Error ? e.message : String(e)}`);
+        } finally {
+          c.release();
+        }
+        if (!proceed) {
+          // Человек успел войти, стать владельцем карточки или подать заявку — срок ещё не
+          // вышел, и мы его не трогаем.
+          racedBack++;
+          return;
+        }
+        try {
+          await eraseUser(payload, pool, id, `retention_${months}m`, log);
+        } catch (e) {
+          throw new Error(`удаление не прошло: ${e instanceof Error ? e.message : String(e)}`);
+        }
+        deleted++;
+      },
+    })),
+    (name, error) => {
       failed++;
-      log(`ретеншн аккаунтов: не удалось удалить ${id}: ${e instanceof Error ? e.message : String(e)}`);
-      continue;
-    }
-    deleted++;
-  }
+      log(`ретеншн аккаунтов: аккаунт ${name} НЕ удалён: ${error}`);
+    },
+  );
 
   const orphans = await sweepOrphanUserRefs(pool);
 
