@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ShareTripPanel from "@/components/ShareTripPanel";
 import { installId } from "@/lib/install-id";
 import {
@@ -24,6 +24,7 @@ import {
 import {
   browserStore,
   clearSession,
+  createCloseLock,
   createQueueRunner,
   deliverThenClose,
   isPermanentFailure,
@@ -32,6 +33,7 @@ import {
   saveQueue,
   saveSession,
   ServerRefusal,
+  type CloseLock,
   type Delivery,
   type Failure,
   type QueuedPoint,
@@ -214,6 +216,12 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
    * серверным автозакрытием только через шесть часов, всё это время числясь активной.
    */
   const [starting, setStarting] = useState(false);
+  /**
+   * Поездка закрывается — кнопка заблокирована. Тот же довод, что у `starting` выше, и тот же
+   * класс: пока идёт первое закрытие, второе НЕ начинается — ни от второго нажатия человека,
+   * ни от автозавершения по лестнице напоминаний.
+   */
+  const [closing, setClosing] = useState(false);
   const [recorded, setRecorded] = useState(0);
   const [queued, setQueued] = useState(() => loadQueue(browserStore()).length);
   /** Сколько напоминаний «вы ещё пишете?» уже показано без ответа. */
@@ -263,6 +271,16 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
    * Здесь живёт только привязка отправителя к поездке.
    */
   const runner = useRef<{ tripId: number; run: QueueRunner } | null>(null);
+  /**
+   * Замок на закрытие поездки — общее правило (`createCloseLock`, `lib/track-client.ts`):
+   * пока поездка закрывается, второе закрытие НЕ начинается.
+   *
+   * ⚠️ Отдельный объект, а не флаг состояния: флаг в `useState` читается в замыкании
+   * `useCallback`, и к моменту второго нажатия замыкание уже могло устареть — то есть проверка
+   * «а не идёт ли уже закрытие» читала бы ПУСТОЕ значение. Объект-ссылка живёт всегда, и
+   * проверка всегда видит его актуальное состояние.
+   */
+  const closeLock = useMemo<CloseLock>(() => createCloseLock(), []);
   /**
    * Часы неподвижности — общее правило (`lib/track-idle.ts`).
    *
@@ -609,71 +627,93 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
    * Теперь очередь уходит целиком, несколькими пачками, и только потом поездка закрывается.
    */
   const finish = useCallback(async (reason: "user" | "idle" = "user") => {
-    stopWatch();
-    closeSegment(sampler.current);
-    // Лестница напоминаний и удержание экрана — снимаем СРАЗУ: запись остановлена, и
-    // независимо от того, дошло ли закрытие до сервера, человек больше не записывает.
-    idleClear(idle.current);
-    setNagCount(0);
-    try { await wakeLock.current?.release(); } catch { /* уже отпущен */ }
-    wakeLock.current = null;
-    const s = session.current;
-    // Сессию снимаем СРАЗУ: фикс, пришедший между отправкой и закрытием, записался бы в
-    // очередь уже закрытой поездки — и потерялся бы вместе с ней.
-    session.current = null;
-    if (s) {
-      // ⚠️ `closed` — это «ДОШЛО ли закрытие до сервера», а не «закрылась ли поездка». Поле
-      // возвращалось всегда, а читался только `delivery`: разборка была `{ delivery }`, и
-      // поле `closed` молча выбрасывалось.
-      //
-      // Чем это обернулось. Обрыв связи в момент закрытия — запрос не доходит, поездка
-      // остаётся ОТКРОКОЙ на сервере, а человек видел «Поездка завершена»: точки ушли,
-      // ошибки нет, `delivery.complete` — истина, и никакого текста. Дальше регламент через
-      // шесть часов закрывает поездку как `abandoned` — а это РАСКРЫТИЕ маршрута контакту
-      // (`docs/SHARING.md`, «раскрытие: поездка закрыта как idle / abandoned»). То есть
-      // человек нажал «завершить» и получил ровно обратное обещанному.
-      const { delivery, closed, closeFailure } = await deliverThenClose(
-        queue.current,
-        runnerFor(s),
-        async () => {
-          await api({ action: "finish", tripId: s.tripId, writeToken: s.writeToken, reason });
-        },
-      );
-      saveQueue(browserStore(), queue.current);
-      setQueued(queue.current.length);
-      // Доставка закончилась — её строка больше не нужна: ниже говорится о точках и о
-      // закрытии вместе, одним сообщением.
-      setDeliveryNote(null);
+    // ⚠️ Пока поездка закрывается, второе закрытие НЕ начинается — правило одно и у владельца
+    // (`createCloseLock`, `lib/track-client.ts`).
+    //
+    // Что было. Замка не было, и второй вызов видел `session.current` УЖЕ СНЯТЫМ первым
+    // вызовом: он пропускал всю работу — очередь точек не уходила, поездка на сервере не
+    // закрывалась, — а экран уже показывал «Поездка завершена». И хуже того: второй вызов
+    // успевал снять сессию поездки из ХРАНИЛИЩА (`clearSession`), пока первое закрытие ещё
+    // шло. То есть если закрытие не дошло (обрыв связи), поездку было уже нечем закрыть: после
+    // перезагрузки страницы её не вернуть, а регламент закрывает её через шесть часов как
+    // `abandoned` — а такая поездка РАСКРЫВАЕТ маршрут доверенному контакту (`docs/SHARING.md`).
+    //
+    // Кто может позвать закрытие вторым: и человек (двойное нажатие на медленной сети), и
+    // лестница напоминаний (автозавершение), и то и другое может совпасть.
+    if (!closeLock.take()) return;
+    setClosing(true);
+    try {
+      stopWatch();
+      closeSegment(sampler.current);
+      // Лестница напоминаний и удержание экрана — снимаем СРАЗУ: запись остановлена, и
+      // независимо от того, дошло ли закрытие до сервера, человек больше не записывает.
+      idleClear(idle.current);
+      setNagCount(0);
+      try { await wakeLock.current?.release(); } catch { /* уже отпущен */ }
+      wakeLock.current = null;
+      const s = session.current;
+      // Сессию снимаем СРАЗУ: фикс, пришедший между отправкой и закрытием, записался бы в
+      // очередь уже закрытой поездки — и потерялся бы вместе с ней.
+      session.current = null;
+      if (s) {
+        // ⚠️ `closed` — это «ДОШЛО ли закрытие до сервера», а не «закрылась ли поездка». Поле
+        // возвращалось всегда, а читался только `delivery`: разборка была `{ delivery }`, и
+        // поле `closed` молча выбрасывалось.
+        //
+        // Чем это обернулось. Обрыв связи в момент закрытия — запрос не доходит, поездка
+        // остаётся ОТКРОКОЙ на сервере, а человек видел «Поездка завершена»: точки ушли,
+        // ошибки нет, `delivery.complete` — истина, и никакого текста. Дальше регламент через
+        // шесть часов закрывает поездку как `abandoned` — а это РАСКРЫТИЕ маршрута контакту
+        // (`docs/SHARING.md`, «раскрытие: поездка закрыта как idle / abandoned»). То есть
+        // человек нажал «завершить» и получил ровно обратное обещанному.
+        const { delivery, closed, closeFailure } = await deliverThenClose(
+          queue.current,
+          runnerFor(s),
+          async () => {
+            await api({ action: "finish", tripId: s.tripId, writeToken: s.writeToken, reason });
+          },
+        );
+        saveQueue(browserStore(), queue.current);
+        setQueued(queue.current.length);
+        // Доставка закончилась — её строка больше не нужна: ниже говорится о точках и о
+        // закрытии вместе, одним сообщением.
+        setDeliveryNote(null);
 
-      // ⚠️ Закрытие НЕ дошло. Молчать об этом нельзя, и поездку нельзя считать закрытой:
-      // сессию НЕ снимаем — в ней токен записи, а он единственный способ закрыть поездку.
-      // Поездка остаётся в списке незакрытой, и её можно закрыть ещё раз (кнопка «Завершить
-      // поездку»), вместо того чтобы висеть открытой до автозакрытия.
-      if (!closed) {
-        session.current = s;
-        setActiveTrip(s);
-        setPhase("paused");
-        // ⚠️ Итог доставки — в сообщение: без него строка утверждала «точки ушли» даже там,
-        // где они остались в очереди (обрыв связи), и человек верил, что маршрут записан.
-        setError(closeProblem(closeFailure, delivery));
-        return;
+        // ⚠️ Закрытие НЕ дошло. Молчать об этом нельзя, и поездку нельзя считать закрытой:
+        // сессию НЕ снимаем — в ней токен записи, а он единственный способ закрыть поездку.
+        // Поездка остаётся в списке незакрытой, и её можно закрыть ещё раз (кнопка «Завершить
+        // поездку»), вместо того чтобы висеть открытой до автозакрытия.
+        if (!closed) {
+          session.current = s;
+          setActiveTrip(s);
+          setPhase("paused");
+          // ⚠️ Итог доставки — в сообщение: без него строка утверждала «точки ушли» даже там,
+          // где они остались в очереди (обрыв связи), и человек верил, что маршрут записан.
+          setError(closeProblem(closeFailure, delivery));
+          return;
+        }
+
+        // Честно: поездка закрыта, и уйти точкам больше некуда. Обещать «уйдут сами» здесь
+        // нельзя — обещание было бы ложью ровно тогда, когда человек уже закрыл поездку и
+        // думает, что всё записано. А ушли все — сообщения о связи быть не должно.
+        setError(delivery.complete ? null : lostPointsProblem(delivery.failure));
       }
-
-      // Честно: поездка закрыта, и уйти точкам больше некуда. Обещать «уйдут сами» здесь
-      // нельзя — обещание было бы ложью ровно тогда, когда человек уже закрыл поездку и
-      // думает, что всё записано. А ушли все — сообщения о связи быть не должно.
-      setError(delivery.complete ? null : lostPointsProblem(delivery.failure));
+      // Хранилище — через правило (`clearSession`): доступ к нему бросает в приватном
+      // режиме, а бросок здесь прерывал завершение на полпути — поездка на сервере уже
+      // закрыта, а экран продолжал показывать «идёт запись».
+      clearSession(browserStore());
+      runner.current = null;
+      setLastTrip(s);
+      setActiveTrip(null);
+      setPhase("finished");
+      setAutoFinished(reason === "idle");
+    } finally {
+      // Замок отпускается в ЛЮБОМ случае: и когда поездка закрылась, и когда закрыть не
+      // вышло (тогда человек закрывает её ещё раз — и кнопка должна снова работать).
+      closeLock.release();
+      setClosing(false);
     }
-    // Хранилище — через правило (`clearSession`): доступ к нему бросает в приватном
-    // режиме, а бросок здесь прерывал завершение на полпути — поездка на сервере уже
-    // закрыта, а экран продолжал показывать «идёт запись».
-    clearSession(browserStore());
-    runner.current = null;
-    setLastTrip(s);
-    setActiveTrip(null);
-    setPhase("finished");
-    setAutoFinished(reason === "idle");
-  }, [api, runnerFor, stopWatch]);
+  }, [api, runnerFor, stopWatch, closeLock]);
 
   /** Напоминание должно быть заметно с закрытыми глазами: вибрация плюс короткий сигнал. */
   const nudge = useCallback(() => {
@@ -809,7 +849,7 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
               {stillHereNote && <p className="rec-error">{stillHereNote}</p>}
               <div className="rec-row">
                 <button className="rec-btn" onClick={() => void stillHere()}>Я здесь, продолжаем</button>
-                <button className="rec-btn rec-stop" onClick={() => void finish("user")}>
+                <button className="rec-btn rec-stop" onClick={() => void finish("user")} disabled={closing}>
                   Завершить
                 </button>
               </div>
@@ -835,7 +875,9 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
           )}
           <div className="rec-row">
             {phase === "paused" && <button className="rec-btn" onClick={() => void resume()}>Продолжить</button>}
-            <button className="rec-btn rec-stop" onClick={() => void finish("user")}>Завершить поездку</button>
+            <button className="rec-btn rec-stop" onClick={() => void finish("user")} disabled={closing}>
+              Завершить поездку
+            </button>
           </div>
 
           {activeTrip && (

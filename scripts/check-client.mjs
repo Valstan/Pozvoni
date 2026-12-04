@@ -16,6 +16,7 @@
 import {
   browserStore,
   clearSession,
+  createCloseLock,
   createQueueRunner,
   deliverThenClose,
   isPermanentFailure,
@@ -478,6 +479,68 @@ const brokenStore = {
   const res = await deliverThenClose(queue, runner, async () => { throw new Error("нет связи"); });
   eq(res.closed, false, "закрытие не дошло — об этом сказано честно");
   eq(res.delivery.complete, true, "точки при этом ушли");
+}
+
+// ── ЗАВЕРШЕНИЕ ПОЕЗДКИ: ВТОРОЕ ЗАКРЫТИЕ НЕ НАЧИНАЕТСЯ (регрессия) ──────────────────────────
+//
+// ⚠️ Что здесь проверяется. Кнопка «Завершить поездку» и автозавершение по лестнице
+// напоминаний могут сработать одновременно, и человек может нажать её дважды на медленной сети.
+// Замка не было, и второй вызов видел `session.current` УЖЕ СНЯТЫМ первым вызовом — то есть
+// пропускал всю работу: очередь точек не уходила, поездка на сервере не закрывалась, а экран уже
+// показывал «Поездка завершена». И хуже того: второй вызов успевал снять сессию поездки из
+// ХРАНИЛИЩА, пока первое закрытие ещё шло, — то есть если закрытие не дошло, поездку было уже
+// нечем закрыть (регламент закроет её через шесть часов как `abandoned`, а такая поездка
+// раскрывает маршрут доверенному контакту).
+//
+// Правило — у владельца (`createCloseLock`, `lib/track-client.ts`), и здесь оно проверяется
+// НАСТЯЩИМ замком: два закрытия, второе — пока первое ещё идёт.
+{
+  const store = memStore();
+  saveSession(store, { tripId: 42, writeToken: "tok", startedAtMs: 1000, nextSeq: 7 });
+  const lock = createCloseLock();
+  let closeCalls = 0;
+  let release;
+  const held = new Promise((res) => { release = res; });
+
+  // Первое закрытие — идёт (сеть медленная).
+  const first = (async () => {
+    if (!lock.take()) return "skipped";
+    try {
+      await deliverThenClose([], createQueueRunner(async () => {}), async () => {
+        closeCalls += 1;
+        await held;
+      });
+      clearSession(store);
+      return "closed";
+    } finally {
+      lock.release();
+    }
+  })();
+
+  await new Promise((res) => setTimeout(res, 10));
+
+  // Второе закрытие — «человек нажал ещё раз», пока первое не дошло.
+  const second = (async () => {
+    if (!lock.take()) return "skipped";
+    try {
+      await deliverThenClose([], createQueueRunner(async () => {}), async () => { closeCalls += 1; });
+      clearSession(store);
+      return "closed";
+    } finally {
+      lock.release();
+    }
+  })();
+
+  eq(await second, "skipped", "второе закрытие не начинается, пока идёт первое");
+  eq(closeCalls, 1, "серверу ушёл ровно один запрос закрытия");
+  eq(
+    storeGet(store, LS_SESSION) !== null,
+    true,
+    "сессия поездки на месте: второе закрытие её не сняло, пока первое идёт",
+  );
+  release();
+  eq(await first, "closed", "первое закрытие дошло");
+  eq(storeGet(store, LS_SESSION), null, "после закрытия сессия снята");
 }
 
 // ── лестница напоминаний: часы неподвижности ─────────────────────────────────────────────
