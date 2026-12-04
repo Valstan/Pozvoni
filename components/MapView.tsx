@@ -18,6 +18,9 @@ import { Protocol } from "pmtiles";
 import { version as maplibreVersion } from "maplibre-gl/package.json";
 import { layers, namedFlavor } from "@protomaps/basemaps";
 import "maplibre-gl/dist/maplibre-gl.css";
+// Границы карты — у владельца (`lib/region.ts`): те же числа, по которым вырезана
+// сама карта (`data/region.json`), иначе по краю видно пустоту.
+import { MAP_BOUNDS, MIN_ZOOM } from "@/lib/region";
 
 export type Hit = {
   kind: "street" | "address";
@@ -27,9 +30,9 @@ export type Hit = {
 };
 
 // Границы вырезки: за ними тайлов нет, и карта не должна уезжать в пустоту.
-// Значения совпадают с bbox из scripts/build_map_extract.py.
-const BOUNDS: [number, number, number, number] = [50.6011, 56.4657, 50.8022, 56.5591];
-const MIN_ZOOM = 10;
+// Значения — у владельца (`lib/region.ts` → `data/region.json`), те же, по которым
+// вырезана карта: раньше здесь стояла своя копия, округлённая до четырёх знаков, и она
+// расходилась с вырезкой на 5,3 м — по краю карты могла быть узкая полоса пустоты.
 const MAX_ZOOM = 17; // источник даёт z15, выше MapLibre растягивает векторы сам
 
 export type TrackPointView = { lat: number; lng: number };
@@ -84,8 +87,8 @@ export default function MapView({
           },
           layers: layers("protomaps", namedFlavor("light"), { lang: "ru" }),
         },
-        bounds: BOUNDS,
-        maxBounds: BOUNDS,
+        bounds: MAP_BOUNDS,
+        maxBounds: MAP_BOUNDS,
         minZoom: MIN_ZOOM,
         maxZoom: MAX_ZOOM,
         attributionControl: { compact: false },

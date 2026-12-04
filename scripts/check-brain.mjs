@@ -4351,6 +4351,189 @@ for (const g of LIMIT_GROUPS) {
   }
 }
 
+// ── 5.43 Граница района — один владелец ──────────────────────────────────────────────────
+//
+// ⚠️ Что было. Граница Малмыжа была написана в ТРЁХ местах и в трёх видах:
+//
+//   • `components/MapView.tsx` — `BOUNDS` (углы видимой карты) и `MIN_ZOOM`;
+//   • `scripts/build_map_extract.py` — `CITY` + `MARGIN_KM` (та же граница, из которой
+//     считается вырезка тайлов) и `--min-zoom`;
+//   • `app/(app)/api/order/route.ts` — границы широты и долготы, которые принимает вызов
+//     с адресом.
+//
+// Поведение у них было ОДНО, а правка одной копии ничего не сказала бы остальным. Расхождение
+// между картой и вырезкой выглядит так: тайлов за границей вырезки просто нет, и по краю
+// карты остаётся полоса пустоты. Расхождение между границей вызова и городом — точка из
+// подсказок адреса, которую вызов с адресом не принимает.
+//
+// ⚠️ Почему числа лежат в ФАЙЛЕ ДАННЫХ, а не в модуле. Их читают ДВА языка: Python (вырезка
+// карты) и TypeScript (карта и приём координат), а общего импорта между ними нет. Владелец
+// чисел — `data/region.json`; владелец ПРАВИЛА в TypeScript — `lib/region.ts`, и он
+// единственный, кто этот файл читает.
+//
+// ⚠️ Проверка — по четырём независимым признакам, и каждый ловит свой класс расхождения:
+//
+//   1. числа района есть только у владельца: и точные числа владельца, и любая ПАРА
+//      координатных литералов в коде (так ловится и новая копия, и старая округлённая);
+//   2. потребители берут числа у владельца — по форме импорта и по отсутствию своих
+//      границ рядом;
+//   3. смысловая граница: окно приёма координат содержит весь город;
+//   4. данные подтверждают правило: весь корпус адресов (точки, из которых человек
+//      реально выбирает адрес) лежит внутри окна приёма.
+{
+  const OWNER_FILE = "data/region.json";
+  const OWNER_MODULE = "lib/region.ts";
+  const MAP_VIEW = "components/MapView.tsx";
+  const ORDER_ROUTE = "app/(app)/api/order/route.ts";
+  const EXTRACT = "scripts/build_map_extract.py";
+  const problems = [];
+
+  let region = null;
+  try {
+    region = JSON.parse(read(OWNER_FILE));
+  } catch (e) {
+    problems.push(`${OWNER_FILE}: не читается или не JSON — ${e.message}`);
+  }
+
+  if (region) {
+    const isBox = (b) =>
+      b && ["west", "south", "east", "north"].every((k) => typeof b[k] === "number" && Number.isFinite(b[k]));
+    if (!isBox(region.city)) problems.push(`${OWNER_FILE}: «city» — не прямоугольник из четырёх чисел`);
+    if (!isBox(region.served)) problems.push(`${OWNER_FILE}: «served» — не прямоугольник из четырёх чисел`);
+    if (typeof region.minZoom !== "number") problems.push(`${OWNER_FILE}: нет числа «minZoom»`);
+    if (isBox(region.city)) {
+      if (region.city.west >= region.city.east) problems.push(`${OWNER_FILE}: запад не меньше востока`);
+      if (region.city.south >= region.city.north) problems.push(`${OWNER_FILE}: юг не меньше севера`);
+    }
+
+    // ⚠️ Окно приёма координат обязано содержать весь город. Иначе точка из подсказок
+    // адреса (а она внутри города) не примет вызов с адресом — и человек получит
+    // отказ на правильном адресе.
+    const call = region.call;
+    const callOk =
+      call && ["latMin", "latMax", "lngMin", "lngMax"].every((k) => typeof call[k] === "number");
+    if (!callOk) {
+      problems.push(`${OWNER_FILE}: «call» — не четыре числа (latMin/latMax/lngMin/lngMax)`);
+    } else if (isBox(region.city)) {
+      if (call.latMin > region.city.south || call.latMax < region.city.north) {
+        problems.push(
+          `${OWNER_FILE}: окно приёма по широте (${call.latMin}…${call.latMax}) не содержит ` +
+            `город (${region.city.south}…${region.city.north})`,
+        );
+      }
+      if (call.lngMin > region.city.west || call.lngMax < region.city.east) {
+        problems.push(
+          `${OWNER_FILE}: окно приёма по долготе (${call.lngMin}…${call.lngMax}) не содержит ` +
+            `город (${region.city.west}…${region.city.east})`,
+        );
+      }
+    }
+
+    // ⚠️ Данные подтверждают правило: корпус адресов — это точки, из которых человек
+    // выбирает адрес в форме вызова. Вне окна приёма они быть не должны.
+    try {
+      const index = JSON.parse(read("data/addresses.json"));
+      let west = 180, east = -180, south = 90, north = -90;
+      for (const [, , lat, lon] of index.addresses) {
+        if (lat < south) south = lat;
+        if (lat > north) north = lat;
+        if (lon < west) west = lon;
+        if (lon > east) east = lon;
+      }
+      if (callOk) {
+        if (south < call.latMin || north > call.latMax || west < call.lngMin || east > call.lngMax) {
+          problems.push(
+            `корпус адресов (шир. ${south}…${north}, долг. ${west}…${east}) выходит за окно ` +
+              `приёма (шир. ${call.latMin}…${call.latMax}, долг. ${call.lngMin}…${call.lngMax}) — ` +
+              "вызов с адресом откажет человеку на его же адресе",
+          );
+        }
+      }
+    } catch (e) {
+      problems.push(`корпус адресов не читается — сверка окна приёма не выполнена: ${e.message}`);
+    }
+  }
+
+  // ⚠️ Числа района — только у владельца. Ищутся и точные числа владельца, и ЛЮБАЯ пара
+  // координатных литералов: так ловится и новая копия границы, и старая округлённая
+  // (она отличается от точной на 5,5 м, но форма у неё та же — пара чисел подряд).
+  //
+  // Совпадение — ПО ГРАНИЦЕ СЛОВА: `56.4` не должно ловиться в `56.45`, иначе в коде
+  // нельзя было бы написать никакую соседнюю долготу.
+  const owned = [];
+  if (region) {
+    for (const box of [region.city, region.served]) {
+      if (!box) continue;
+      for (const k of ["west", "south", "east", "north"]) {
+        if (typeof box[k] === "number") {
+          owned.push(String(box[k]));
+          owned.push(box[k].toFixed(4));
+        }
+      }
+    }
+    if (region.call) {
+      for (const k of ["latMin", "latMax", "lngMin", "lngMax"]) {
+        if (typeof region.call[k] === "number") owned.push(String(region.call[k]));
+      }
+    }
+  }
+  const litRe = (lit) =>
+    new RegExp(`(?<![0-9A-Za-z_.])${lit.replace(/\./g, "\\.")}(?![0-9A-Za-z_])`);
+  const PAIR = /\b5[06]\.\d+\b[^0-9A-Za-z_]*,\s*5[06]\.\d+\b/;
+  for (const [f, code] of codeByFile) {
+    for (const lit of owned) {
+      if (litRe(lit).test(code)) problems.push(`${f}: число границы района (${lit}) — числа у владельца (${OWNER_FILE})`);
+    }
+    if (PAIR.test(code)) {
+      problems.push(`${f}: пара координатных литералов — граница района пишется у владельца (${OWNER_FILE})`);
+    }
+  }
+  // Python-вырезка — не в `codeByFile` (там только ts/tsx/mjs), поэтому проверяется отдельно.
+  const extractCode = read(EXTRACT);
+  for (const lit of owned) {
+    if (litRe(lit).test(extractCode)) problems.push(`${EXTRACT}: число границы района (${lit}) — числа у владельца (${OWNER_FILE})`);
+  }
+
+  // ⚠️ Потребители берут числа у владельца — по форме импорта и по отсутствию своих копий.
+  const mapCode = codeByFile.get(MAP_VIEW) ?? "";
+  if (!/from "@\/lib\/region"/.test(mapCode)) problems.push(`${MAP_VIEW}: не берёт границу у владельца (@/lib/region)`);
+  if (!/MAP_BOUNDS/.test(mapCode)) problems.push(`${MAP_VIEW}: не использует MAP_BOUNDS владельца`);
+  if (!/MIN_ZOOM/.test(mapCode)) problems.push(`${MAP_VIEW}: не использует MIN_ZOOM владельца`);
+  if (/\bBOUNDS\b\s*[:=]/.test(mapCode)) problems.push(`${MAP_VIEW}: своя граница карты — она должна быть у владельца`);
+
+  const orderCode = codeByFile.get(ORDER_ROUTE) ?? "";
+  if (!/from "@\/lib\/region"/.test(orderCode)) problems.push(`${ORDER_ROUTE}: не берёт границы координат у владельца (@/lib/region)`);
+  if (!/callLat\(/.test(orderCode) || !/callLng\(/.test(orderCode)) {
+    problems.push(`${ORDER_ROUTE}: не использует callLat/callLng владельца`);
+  }
+  if (/\bnum\s*\(/.test(orderCode)) problems.push(`${ORDER_ROUTE}: своя проверка границ координат — она должна быть у владельца`);
+
+  if (!/region\.json/.test(extractCode)) problems.push(`${EXTRACT}: не читает границу из ${OWNER_FILE}`);
+  if (/CITY\s*=\s*\(/.test(extractCode)) problems.push(`${EXTRACT}: своя копия границы города — она должна быть у владельца`);
+
+  // Владелец правила в TypeScript — единственный, кто читает файл чисел. Гейты читать
+  // могут (они проверяют, а не пользуются), но продуктовый код — не может: второй путь
+  // импорта к границе означал бы, что её правка разойдётся по двум местам молча.
+  const importers = [...codeByFile.entries()]
+    .filter(([f, code]) => !f.startsWith("scripts/") && /data\/region\.json/.test(code))
+    .map(([f]) => f);
+  if (importers.length !== 1 || importers[0] !== OWNER_MODULE) {
+    problems.push(
+      `файл границы читает не только владелец правила: ${importers.join(", ") || "никто"} ` +
+        `(ожидался только ${OWNER_MODULE})`,
+    );
+  }
+
+  if (problems.length === 0) {
+    ok(
+      `правило: граница района — один владелец (${OWNER_FILE} → ${OWNER_MODULE}); ` +
+        `потребителей 3, копий чисел нет`,
+    );
+  } else {
+    fail("правило: граница района — один владелец — " + problems.join("; "));
+  }
+}
+
 // ── 6. Ссылки в линзе и реестре ведут в живые файлы ────────────────────────────────────
 for (const file of ["docs/PROJECT_MAP.md", "docs/EXPERTS.md", "docs/EXPERT_RUN_TEMPLATE.md"]) {
   const text = texts.get(file) ?? read(file);
