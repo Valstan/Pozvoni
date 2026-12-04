@@ -3998,6 +3998,102 @@ if (skills.length === 0) {
   }
 }
 
+// ── 9. Память проекта: стикер и его дома (мандат brain D-265 от 30.11) ─────────────────
+//
+// ⚠️ Зачем. 04.12 handoff весил 656 КБ — это не «не хватает места», а файл стал журналом.
+// Решение владельца от 30.11 (D-265): потолки служебных файлов памяти ×2, handoff — стикер
+// ≤16 КБ, хроника — в своём доме (ADR-0013: индекс + куски). Проверка живёт здесь, а не в
+// обещании: без гейта «стикер» — слово, которое через месяц снова будет означать 656 КБ.
+//
+// ⚠️ Размер меряется в канонической форме (без CR): в git файл лежит с LF, а рабочая копия
+// на Windows может приехать с CRLF — иначе одна и та же правка давала бы разные числа.
+
+const MEMORY_FILES = [
+  // [путь, потолок в байтах, что это, обязательный заголовок внутри]
+  ["docs/SESSION_HANDOFF.md", 16_000, "стикер нити", null],
+  ["docs/COMPLETED.md", 600_000, "журнал выполненного", "## Хроника сессий"],
+  ["docs/PENDING_FOLLOWUPS.md", 200_000, "что заделано и что отложено", "## PENDING — будильник"],
+  ["docs/GOTCHAS.md", 200_000, "индекс граблей", "## Уроки сессий"],
+];
+for (const [file, limit, what, marker] of MEMORY_FILES) {
+  if (!existsSync(path.join(ROOT, file))) {
+    fail(`память: ${file} (${what}) нет — потолок держать нечем`);
+    continue;
+  }
+  const text = read(file);
+  const size = Buffer.byteLength(text.replace(/\r/g, ""), "utf8");
+  if (size > limit) {
+    fail(`память: ${file} (${what}) — ${size} Б при потолке ${limit} Б: хроника снова попала в стикер`);
+    continue;
+  }
+  if (marker && !text.includes(marker)) {
+    fail(`память: ${file} (${what}) — нет раздела «${marker}»: дом пуст, а хроника ждёт своего места`);
+    continue;
+  }
+  ok(`память: ${file} (${what}) — ${size} / ${limit} Б`);
+}
+
+// Стикер без обязательных блоков — не стикер, а пустой файл: гейт не должен пропустить
+// handoff, который «под потолком», но не отвечает на вопрос «что делать дальше».
+const handoffText = read("docs/SESSION_HANDOFF.md");
+const REQUIRED_BLOCKS = [
+  "## Что ждёт владельца",
+  "## Следующие шаги разработки",
+  "## Текущая нитка",
+  "## Контекст",
+  "## Не забыть (low-priority)",
+  "## Решения владельца",
+  "## Открытые вопросы владельцу",
+  "## Правило продолжения",
+];
+const missingBlocks = REQUIRED_BLOCKS.filter((h) => !handoffText.includes(h));
+if (missingBlocks.length > 0) {
+  fail(`стикер: нет обязательных блоков: ${missingBlocks.join(", ")}`);
+} else {
+  ok(`стикер: все ${REQUIRED_BLOCKS.length} обязательных блоков на месте`);
+}
+
+// Шапка: Status, Updated, Branch и строка «что делаем сейчас» — то, что читает хук при старте
+// и что правило #152 требует видеть без чтения хроники.
+const missingFields = ["**Status:**", "**Updated:**", "**Branch:**", "Одной строкой"].filter(
+  (f) => !handoffText.includes(f),
+);
+if (missingFields.length > 0) {
+  fail(`стикер: в шапке нет: ${missingFields.join(", ")}`);
+} else {
+  ok("стикер: шапка и строка «что делаем сейчас» на месте");
+}
+
+// Дома должны быть названы в стикере: пункт живёт в своём доме, а в стикере — ссылка
+// (правило совета 29.11: «каждый пункт живёт в своём доме, а в handoff лежит ссылка»).
+const missingHomes = ["COMPLETED.md", "PENDING_FOLLOWUPS.md", "GOTCHAS.md"].filter(
+  (h) => !handoffText.includes(h),
+);
+if (missingHomes.length > 0) {
+  fail(`стикер: нет ссылки на дом: ${missingHomes.join(", ")}`);
+} else {
+  ok("стикер: дома хроники названы ссылками");
+}
+
+// Карта памяти — индекс кусков (ADR-0013): одна строка на файл, описание — в самом файле.
+// Проверка на полноту: индекс, который отстаёт от папки, хуже отсутствия — новая сессия ищет
+// разбор, которого в карте нет, и решает, что разбора не было.
+const sessionsDir = path.join(ROOT, "docs", "sessions");
+const sessionFiles = existsSync(sessionsDir)
+  ? readdirSync(sessionsDir).filter((n) => n.endsWith(".md")).map((n) => n.replace(/\.md$/, ""))
+  : [];
+if (sessionFiles.length === 0) {
+  fail("карта памяти: в docs/sessions/ нет ни одного разбора");
+} else {
+  const mapText = read("docs/PENDING_FOLLOWUPS.md");
+  const notIndexed = sessionFiles.filter((n) => !mapText.includes(`\`${n}.md\``));
+  if (notIndexed.length > 0) {
+    fail(`карта памяти: не проиндексированы разборы: ${notIndexed.join(", ")}`);
+  } else {
+    ok(`карта памяти: все ${sessionFiles.length} разборов проиндексированы`);
+  }
+}
+
 // ── итог ────────────────────────────────────────────────────────────────────────────────
 
 if (failed > 0) {

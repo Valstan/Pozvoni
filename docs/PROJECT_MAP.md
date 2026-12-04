@@ -25,7 +25,7 @@
 | Где живёт | Одно приложение, лицо выбирается по заголовку `Host` (матрёшка доменов) | `lib/sites.ts`, `docs/DOMAINS.md` |
 | Какая платформа | PWA; геолокация только при открытом приложении (foreground) | `docs/PROJECT_STATE.md` §3 |
 | Что построено | Спринты 1–6, 8, 9 + этап A; ждёт спринт 7 (правовой контур) | `docs/SPRINT_PLAN.md`, `docs/SESSION_HANDOFF.md` |
-| Что ждёт владельца | Будильник: §«Что ждёт владельца» и §«PENDING» | `docs/SESSION_HANDOFF.md` |
+| Что ждёт владельца | Живое — стикер §«Что ждёт владельца»; будильник и детали — `docs/PENDING_FOLLOWUPS.md` | `docs/SESSION_HANDOFF.md`, `docs/PENDING_FOLLOWUPS.md` |
 
 ## 2. Стек
 
