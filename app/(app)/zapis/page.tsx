@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import TripRecorderMount from "@/components/TripRecorderMount";
 import { currentUser } from "@/lib/session";
+import { recordingEnabled } from "@/lib/track-gate";
 import { ROOT_SITE, resolveSite, siteHref } from "@/lib/sites";
 
 // Страница записи поездки — этап A, только для собственных замеров владельца.
@@ -30,8 +31,14 @@ export const metadata: Metadata = {
 
 export default async function ZapisPage() {
   // Выключенная запись невидима целиком — 404, а не «нельзя»: «такого адреса нет» не
-  // сообщает постороннему, что здесь что-то есть и оно чем-то закрыто (lib/track-gate.ts).
-  if (process.env.TRACK_RECORDING !== "on") notFound();
+  // сообщает постороннему, что здесь что-то есть и оно чем-то закрыто.
+  //
+  // ⚠️ Выключатель берётся у ВЛАДЕЛЬЦА (`recordingEnabled`, `lib/track-gate.ts`), а не
+  // читается здесь своей строкой: правило «открыт ли этап записи» было написано в четырёх
+  // местах (гейт, приём точек, эта страница и пункт меню), и правка одной копии ничего не
+  // сказала бы остальным. Своя копия здесь особенно опасна: страница обещает человеку запись,
+  // а гейт на той же двери может уже закрывать её.
+  if (!recordingEnabled()) notFound();
 
   const site = resolveSite((await headers()).get("host"));
   const user = await currentUser();

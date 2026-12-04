@@ -397,12 +397,28 @@ export async function resolveShare(
 
   // Привязка к вошедшему знакомому — один раз, по первому открытию с verifier'ом.
   const bind = byVerifier && viewerUserId !== null && r.viewer_user_id === null;
+  // ⚠️ ОПРОС НЕ ПРИВЯЗЫВАЕТ. Метка `poll` означает «страница перечитывает тот же открытый
+  // документ», и она обязана значить одно и то же для ВСЕХ четырёх столбцов этого UPDATE:
+  // счётчика открытий, времён просмотра и привязки к вошедшему.
+  //
+  // Что было. Привязка к вошедшему знакомому в списке «поездки знакомых» была единственным
+  // столбцом, который метку `poll` игнорировал: три соседа её честно слушались, а привязка
+  // — нет. То есть правило «привязка идёт по первому ОТКРЫТИЮ с ключом»
+  // (`lib/track-access.ts`) могло сработать на опросе.
+  //
+  // Чем это обернулось. Клиент шлёт verifier в каждом запросе (`components/TripView.tsx`),
+  // и опросом он становится после первого успешного ответа. Войти в «ПОЗВОНИ» можно и
+  // ПОСЛЕ открытия ссылки (например, в другой вкладке), и тогда первый же ОПРОС привязывал
+  // ссылку к вошедшему — то есть привязка случалась не при открытии, а при перечитывании,
+  // и привязывался не тот, кто ссылку открыл, а тот, чья сессия оказалась на месте к этому
+  // моменту. Привязка «первому открывшему» (COALESCE не переписывает) тем самым отдавалась
+  // не тому, кто её первым открыл, — а тому, кто первым оказался вошедшим.
   const { rows: updated } = await pool.query<{ viewer_user_id: number | null }>(
     `UPDATE track.share
         SET view_count = view_count + CASE WHEN $4::boolean THEN 0 ELSE 1 END,
             first_viewed_at = CASE WHEN $4::boolean THEN first_viewed_at ELSE COALESCE(first_viewed_at, $2) END,
             last_viewed_at = CASE WHEN $4::boolean THEN last_viewed_at ELSE $2 END,
-            viewer_user_id = COALESCE(viewer_user_id, $3)
+            viewer_user_id = CASE WHEN $4::boolean THEN viewer_user_id ELSE COALESCE(viewer_user_id, $3) END
       WHERE id = $1
       RETURNING viewer_user_id`,
     [r.share_id, now, bind ? viewerUserId : null, poll],

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { checkRecordingGate } from "@/lib/track-gate";
+import { checkRecordingGate, recordingEnabled } from "@/lib/track-gate";
 import { finishTrip, ingestPoints, startTrip } from "@/lib/track-trips";
 import { allOk, createShare, listShares, revokeShare, setLive } from "@/lib/track-share";
 import { passengerMessages, passengerSend, setContactPhone } from "@/lib/track-chat";
@@ -74,8 +74,12 @@ export async function POST(request: Request) {
         ? new NextResponse("Not Found", { status: 404 })
         : NextResponse.json({ error: "Нужно войти в приложение." }, { status: 401 });
     }
-  } else if (process.env.TRACK_RECORDING !== "on") {
+  } else if (!recordingEnabled()) {
     // Выключенная запись невидима целиком, а не только для старта.
+    //
+    // ⚠️ Выключатель берётся у ВЛАДЕЛЬЦА (`recordingEnabled`, `lib/track-gate.ts`), а не
+    // читается здесь своей строкой: правило «открыт ли этап записи» было написано в
+    // четырёх местах, и правка одной копии ничего не сказала бы остальным.
     return new NextResponse("Not Found", { status: 404 });
   }
 
