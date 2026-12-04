@@ -795,6 +795,117 @@ try {
           "идентификатор вне int4 — отказ, а не падение базы");
       }
 
+      // ⚠️ Чтение из Payload — ЦЕЛИКОМ: потолок чтения не решает, какие данные увидит человек.
+      //
+      // Что было. У `payload.find` есть `limit`, и он молча отдаёт ПЕРВЫЕ N записей. Три
+      // места ставили этот потолок рядом с потолком СВОЕЙ выборки — и числа совпадали лишь
+      // случайно:
+      //
+      //   • `pendingClaims` — выборка заявок шла БЕЗ предела, а чтение записей и
+      //     пользователей шло с `limit: 200`. Живая запись за пределом показывалась
+      //     персоналу как «#<id> (запись удалена)» и БЕЗ телефона: запись объявлялась
+      //     удалённой, и позвонить по ней было нельзя.
+      //   • `pendingEntryEdits` — `limit: 200` рядом с пределом выборки 200.
+      //   • `namesOf` (`lib/comments.ts`) — `limit: 300` рядом с тем же пределом 200.
+      //
+      // И отдельно — «мои карточки» владельца (`ownedEntries`): `limit: 50`. Владелец с
+      // пятьюдесятью одной карточкой терял её во всех списках (вызовы, комментарии,
+      // рейтинг) и получал отказ на права к ней, хотя правку самой карточки мог.
+      //
+      // Теперь правило одно и у владельца (`lib/payload-read.ts`): читать надо ЦЕЛИКОМ.
+      // Проверка зовёт настоящие функции модуля с заглушкой Payload, которая читает
+      // «как настоящий адаптер» — с потолком `limit` и постранично, — и потому ловит
+      // именно тот дефект: раньше ответ обрывался на потолке.
+      {
+        const entryDocs = [];
+        for (let i = 1; i <= 205; i += 1) {
+          entryDocs.push({
+            id: 9000 + i,
+            name: `Карточка ${9000 + i}`,
+            owner: 7,
+            phones: [{ number: `+7912000${String(i).padStart(4, "0")}` }],
+          });
+        }
+        const userDocs = [];
+        for (let i = 1; i <= 205; i += 1) {
+          userDocs.push({ id: 8000 + i, name: `Заявитель ${8000 + i}` });
+        }
+        // Заглушка уважает `limit` и `page` — как настоящий адаптер: предел страницы
+        // режет ответ, и правило «прочитать целиком» обязано его обойти.
+        const stub = {
+          async find({ collection, where, limit, page, sort }) {
+            let rows = (collection === "entries" ? entryDocs : userDocs).filter((d) => {
+              if (!where) return true;
+              return Object.entries(where).every(([field, cond]) => {
+                if (field === "id" && cond && Array.isArray(cond.in)) return cond.in.includes(d.id);
+                if (field === "owner" && cond && "equals" in cond) return d.owner === cond.equals;
+                return true;
+              });
+            });
+            if (sort === "name") {
+              rows = [...rows].sort((a, b) => String(a.name).localeCompare(String(b.name), "ru"));
+            }
+            const size = limit ?? 10;
+            const start = ((page ?? 1) - 1) * size;
+            const slice = rows.slice(start, start + size);
+            return {
+              docs: slice,
+              totalDocs: rows.length,
+              totalPages: Math.max(1, Math.ceil(rows.length / size)),
+              page: page ?? 1,
+            };
+          },
+        };
+
+        await pool.query(
+          `INSERT INTO market.claim (entry_id, user_id, status)
+           SELECT 9000 + g, 8000 + g, 0 FROM generate_series(1, 205) g`,
+        );
+        const claims = await market.pendingClaims(stub);
+        const mine = claims.filter((c) => c.entryId >= 9001);
+        eq(mine.length, 205, "очередь персонала: прочитаны все заявки, а не первые 200");
+        const last = mine.find((c) => c.entryId === 9205);
+        eq(last?.entryName, "Карточка 9205",
+          "заявка за пределом прежнего потолка: имя ЖИВОЙ карточки, а не «запись удалена»");
+        eq(last?.entryPhones.length, 1,
+          "и телефон у неё есть — персоналу есть что назвать при звонке");
+        eq(last?.userLabel, "Заявитель 8205",
+          "и заявитель назван: молчаливое «#<id>» вместо имени — та же ложь");
+        await pool.query(`DELETE FROM market.claim WHERE entry_id >= 9001`);
+
+        // «Мои карточки» владельца: потолка нет, иначе часть СВОИХ карточек пропадает.
+        const many = [];
+        for (let i = 1; i <= 60; i += 1) many.push({ id: 700 + i, name: `Моя ${700 + i}`, owner: 7 });
+        const ownerStub = {
+          async find({ where, limit, page, sort }) {
+            let rows = many.filter((d) => {
+              if (!where) return true;
+              return Object.entries(where).every(([field, cond]) => {
+                if (field === "owner" && cond && "equals" in cond) return d.owner === cond.equals;
+                return true;
+              });
+            });
+            if (sort === "name") {
+              rows = [...rows].sort((a, b) => String(a.name).localeCompare(String(b.name), "ru"));
+            }
+            const size = limit ?? 10;
+            const start = ((page ?? 1) - 1) * size;
+            const slice = rows.slice(start, start + size);
+            return {
+              docs: slice,
+              totalDocs: rows.length,
+              totalPages: Math.max(1, Math.ceil(rows.length / size)),
+              page: page ?? 1,
+            };
+          },
+        };
+        const owned = await market.ownedEntries(ownerStub, 7);
+        eq(owned.length, 60, "владелец видит все свои карточки, а не первые 50");
+        eq(owned.some((e) => e.id === 760), true,
+          "и последняя карточка не пропала из его кабинета");
+        ok("чтение из Payload целиком проверено");
+      }
+
       // --- спринт 9: звёзды — один голос на устройство в день, формула владельца
       const { RATINGS_DDL_UP } = await import("../lib/market-ddl.ts");
       await pool.query(RATINGS_DDL_UP);

@@ -30,6 +30,7 @@ import { relationsExist, relationsReady } from "./schema-ready.ts";
 import { deviceRef } from "./crowd-signals.ts";
 import { isRealPhone, ORG_KEY, phoneKey } from "./phone-key.ts";
 import { checkText, cleanText, type BadText } from "./comment-text.ts";
+import { readByIds } from "./payload-read.ts";
 import { utcDayStart } from "./day.ts";
 
 // ⚠️ Правило текста комментария — нормализация, границы длины и сама проверка — живёт в
@@ -285,7 +286,9 @@ type RawRow = {
   state: CommentState; reports: number; demanded: boolean;
 };
 
-const toRow = (r: RawRow, names: Map<number, string>): ModerationRow => ({
+// ⚠️ Имя записи может быть и вовсе отсутствовать (черновик без названия) — тогда подпись
+// «#<id> (запись удалена)» выводится по `??`, и пустая строка её бы отменила.
+const toRow = (r: RawRow, names: Map<number, string | undefined>): ModerationRow => ({
   id: r.id,
   entryId: r.entry_id,
   entryName: names.get(r.entry_id) ?? `#${r.entry_id} (запись удалена)`,
@@ -313,16 +316,22 @@ export async function reviewQueue(pool: Pool = trackPool()): Promise<ModerationR
   return rows.map((r) => toRow(r, new Map()));
 }
 
-async function namesOf(payload: Payload, ids: number[]): Promise<Map<number, string>> {
+async function namesOf(payload: Payload, ids: number[]): Promise<Map<number, string | undefined>> {
   if (ids.length === 0) return new Map();
-  const { docs } = await payload.find({
-    collection: "entries",
-    where: { id: { in: [...new Set(ids)] } },
-    limit: 300,
-    depth: 0,
-    overrideAccess: true,
+  // ⚠️ Чтение записей — ЦЕЛИКОМ (`readByIds`, `lib/payload-read.ts`).
+  //
+  // Раньше здесь стояло `limit: 300` рядом с пределом выборки 200 — и числа совпадали
+  // лишь случайно: подними любое из них, и чтение начнёт ронять записи молча (персонал
+  // увидел бы «#<id> (запись удалена)» у живой карточки). Потолок выборки и потолок
+  // чтения — разные числа и разные места.
+  //
+  // ⚠️ Имя без имени остаётся `undefined`, а не пустой строкой: подпись «#<id> (запись
+  // удалена)» у вызывающего выводится именно по `??`, и пустая строка её бы отменила —
+  // персонал увидел бы вместо подписи ничего.
+  const docs = await readByIds<{ id: number; name?: string | null }>(payload, "entries", ids, {
+    depth: 0, overrideAccess: true,
   });
-  return new Map(docs.map((d) => [d.id, d.name]));
+  return new Map(docs.map((d) => [d.id, d.name ?? undefined]));
 }
 
 /** Очередь персонала с названиями карточек — для /kabinet. */

@@ -15,6 +15,7 @@
 // `collections/Entries.ts` связал бы конфиг Payload с кэшем подсказок ради тридцати секунд.
 
 import type { OrgRow } from "./org-search.ts";
+import { readAll } from "./payload-read.ts";
 
 const TTL_MS = 30_000;
 let cache: { at: number; rows: OrgRow[] } | null = null;
@@ -25,14 +26,23 @@ export async function publishedOrgs(now: number = Date.now()): Promise<OrgRow[]>
   const { getPayload } = await import("payload");
   const { default: config } = await import("@payload-config");
   const payload = await getPayload({ config });
-  const { docs } = await payload.find({
-    collection: "entries",
-    overrideAccess: false, // без req — анонимная ветка access-правила: только опубликованное
-    depth: 0,
-    limit: 1000,
-    pagination: false,
-    sort: "name",
-  });
+  // ⚠️ Чтение — ЦЕЛИКОМ (`readAll`, `lib/payload-read.ts`).
+  //
+  // Раньше здесь стояло `limit: 1000, pagination: false`. `pagination: false` в Payload
+  // означает «все записи», но явный `limit` рядом с ним перебивает это: адаптер строит
+  // `LIMIT` по числу, а не по флажку. То есть «все» на самом деле было «первые 1000», и
+  // корпус подсказок молча терял организации, которые стояли дальше. Для справочника
+  // маленького города это пока латентно, но правило «читать целиком» одно на продукт.
+  //
+  // `overrideAccess: false` — без `req`, анонимная ветка access-правила: только
+  // опубликованное. Это свойство САМОГО чтения, и правило его не меняет.
+  const docs = await readAll<{
+    id: number;
+    name: string;
+    category: OrgRow["category"];
+    phones?: { number: string }[] | null;
+    address?: string | null;
+  }>(payload, "entries", undefined, { depth: 0, sort: "name", overrideAccess: false });
 
   const rows: OrgRow[] = docs.map((d) => ({
     id: d.id,
