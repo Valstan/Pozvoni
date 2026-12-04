@@ -1,7 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import type { Hit } from "./MapView";
+// Форма подсказки — у владельца (`lib/addresses.ts`), а не своя копия здесь: контракт
+// «сервер ↔ браузер» должен иметь один текст. ⚠️ Импорт ТОЛЬКО типовой — модуль читает
+// справочник с диска (`node:fs`), а в браузер ему нельзя.
+import type { Hit } from "@/lib/addresses";
 import { MAX_ADDRESS_QUERY } from "@/lib/form-limits";
 import { createSuggestRunner, type SuggestState } from "@/lib/suggest-client";
 

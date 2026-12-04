@@ -2,9 +2,12 @@
 
 import { useCallback, useEffect, useId, useState } from "react";
 import { CATEGORY_LABELS } from "@/lib/category-labels";
-import type { EntryCategory } from "@/lib/sites";
 import { MAX_ORG_NAME } from "@/lib/form-limits";
 import { createSuggestRunner, type SuggestState } from "@/lib/suggest-client";
+// Форма подсказки — у владельца (`lib/org-search.ts`), а не своя копия здесь: контракт
+// «сервер ↔ браузер» должен иметь один текст, иначе разъезд виден только глазами.
+// Оценка ранжирования (`score`) — служебная и в браузер не уходит, поэтому её тут нет.
+import type { OrgSuggestion } from "@/lib/org-search";
 
 // Поле «Организация» с подсказками — решение владельца 2026-09-10: «начинаешь набивать, и
 // если есть похожие — в выпадашке подсказки, если такое такси уже есть».
@@ -23,14 +26,6 @@ import { createSuggestRunner, type SuggestState } from "@/lib/suggest-client";
 // Слова, когда подсказки не пришли: и при отказе сервера, и при обрыве связи.
 const TROUBLE = "Подсказки сейчас недоступны — впишите название полностью, мы сверим сами.";
 
-export type OrgHit = {
-  id: number;
-  name: string;
-  category: EntryCategory;
-  phones: string[];
-  address?: string | null;
-};
-
 export default function OrgPicker({
   value,
   onChange,
@@ -40,11 +35,11 @@ export default function OrgPicker({
   value: string;
   onChange: (text: string) => void;
   /** Выбрана существующая организация — или `null`: «это новая». */
-  onPick: (org: OrgHit | null) => void;
+  onPick: (org: OrgSuggestion | null) => void;
   /** Категория из формы: не фильтр, а бонус к порядку подсказок. */
   category?: string;
 }) {
-  const [state, setState] = useState<SuggestState<OrgHit>>({ query: "", hits: [], trouble: null });
+  const [state, setState] = useState<SuggestState<OrgSuggestion>>({ query: "", hits: [], trouble: null });
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const [dismissedFor, setDismissedFor] = useState<string | null>(null);
@@ -68,19 +63,19 @@ export default function OrgPicker({
       if (category) qs.set("category", category);
       const r = await fetch(`/api/orgs?${qs.toString()}`, { signal });
       const data = (await r.json()) as {
-        hits?: OrgHit[];
+        hits?: OrgSuggestion[];
         throttled?: boolean;
         unavailable?: boolean;
       };
       if (!r.ok || data.throttled || data.unavailable) {
-        return { hits: [] as OrgHit[], trouble: TROUBLE };
+        return { hits: [] as OrgSuggestion[], trouble: TROUBLE };
       }
       return { hits: data.hits ?? [], trouble: null };
     },
     [category],
   );
 
-  const onState = useCallback((s: SuggestState<OrgHit>) => {
+  const onState = useCallback((s: SuggestState<OrgSuggestion>) => {
     setState(s);
     setActive(-1);
     setOpen(s.trouble === null);
@@ -90,7 +85,7 @@ export default function OrgPicker({
     if (tooShort) return;
     // Свой отправитель на каждый текст: смена текста (или категории) отменяет прежний
     // запрос СРАЗУ, и ответ по старому тексту не применится.
-    const runner = createSuggestRunner<OrgHit>(send, onState, { trouble: TROUBLE });
+    const runner = createSuggestRunner<OrgSuggestion>(send, onState, { trouble: TROUBLE });
     runner.ask(value);
     return () => runner.cancel();
   }, [value, tooShort, send, onState]);

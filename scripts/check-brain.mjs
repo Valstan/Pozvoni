@@ -4647,13 +4647,192 @@ for (const g of LIMIT_GROUPS) {
 
   if (problems.length === 0) {
     ok(
-      "правило: ответ на вопрос — один (владелец карточки, целое для базы, отзыв ссылки) — " +
+      "правило: ответ на вопрос — один (владелец карточки, целое для база, отзыв ссылки) — " +
         "потребители спрашивают владельца, копий нет (искано по ВСЕМ файлам)",
     );
   } else {
     fail(
       "правило: ответ на вопрос — один — " + problems.join("; ") +
         " — свой ответ в потребителе разойдётся с правилом молча, и по diff'у это не видно",
+    );
+  }
+}
+
+// ── 5.45 Контракт «сервер ↔ браузер» — один: форма ответа живёт у владельца ───────────────
+//
+// ⚠️ Что здесь проверяется. ФОРМА ответа сервера — то, что кладётся в JSON и читается
+// браузером, — была написана в компоненте, а не у того, кто ответ строит. Это последний
+// класс копий, который линза ещё не называла: все прочие проверяли ПРАВИЛА (число,
+// предикат, приёмку), а здесь проверяется ФОРМА.
+//
+// Что было. Два контракта из двух:
+//
+//   • «подсказка адреса» (`GET /api/search`) — форма `Hit` была объявлена ДВАЖДЫ: у
+//     модуля, который подсказки производит (`lib/addresses.ts`), и у компонента, который
+//     их рисует (`components/MapView.tsx`). Браузер брал форму у виджета, а ответ сервера
+//     проверялся по форме ВИДЖЕТА, а не по той, которую сервер на самом деле шлёт;
+//   • «подсказка организации» (`GET /api/orgs`) — форма была написана в ТРЁХ местах: у
+//     модуля (`lib/org-search.ts`), списком полей при сборке ответа в роуте и у компонента
+//     (`components/OrgPicker.tsx`). Формы разошлись УЖЕ: у владельца адрес —
+//     `string | null` (всегда есть), у компонента — `address?: string | null` (может не
+//     быть вовсе).
+//
+// Чем это грозит. TypeScript проверяет ответ сервера по той форме, которую объявил
+// потребитель, — то есть по копии. Сервер добавляет поле, или перестаёт его слать, или
+// меняет его тип: копия в компоненте об этом не знает, и ошибка видна только глазами —
+// то есть на живом человеке. Это ровно тот класс, что линза называла «правка в одном
+// месте ничего не скажет остальным», только формой: вместо двух правил — две ФОРМЫ.
+//
+// ⚠️ Ищем по ВСЕМ файлам (тот же урок, что в §5.36, §5.38, §5.39 и §5.44): список
+// закрытых адресов давал бы ложную гарантию — копия в любом другом месте прошла бы
+// молча.
+//
+// ⚠️ И контракт не берут из компонента. Форма ответа — это договор СЕРВЕРА и браузера,
+// и живёт она у того, кто ответ строит. «Виджет объявил, как выглядит ответ» — это
+// вторая копия договора, просто написанная в другом файле.
+{
+  const problems = [];
+
+  // [имя контракта, файл-владелец, путь импорта владельца, потребители в браузере,
+  //  роут, который этот контракт кладёт в ответ]
+  const CONTRACTS = [
+    [
+      "Hit",
+      "lib/addresses.ts",
+      "@/lib/addresses",
+      ["components/AddressSearch.tsx", "components/MapView.tsx", "components/HomeMap.tsx"],
+      "app/(app)/api/search/route.ts",
+    ],
+    [
+      "OrgSuggestion",
+      "lib/org-search.ts",
+      "@/lib/org-search",
+      ["components/OrgPicker.tsx", "components/SuggestForm.tsx"],
+      "app/(app)/api/orgs/route.ts",
+    ],
+  ];
+
+  /** Объявление типа — экспортируемое или локальное, `type` или `interface`. */
+  const declOf = (name) =>
+    new RegExp(`^(?:export\\s+)?(?:type|interface)\\s+${name}\\b`, "m");
+
+  /**
+   * Имена, которые в проекте означают ОДНУ вещь, — и потому объявлены ровно один раз.
+   *
+   * ⚠️ `OrgHit` — служебная, ранжированная подсказка: она живёт у владельца
+   * (`lib/org-search.ts`) и в браузер не уходит. Но именно под этим именем в браузере
+   * была ВТОРАЯ форма — без оценки, то есть другая вещь под тем же именем. Имя,
+   * которое в проекте значит две разные формы, — это не опечатка, а заготовка для
+   * разъезда: правка одной формы молча разъедется с другой. Поэтому «объявлено один
+   * раз» проверяется и для служебного имени тоже.
+   */
+  const UNIQUE = [
+    ["Hit", "lib/addresses.ts"],
+    ["OrgSuggestion", "lib/org-search.ts"],
+    ["OrgHit", "lib/org-search.ts"],
+  ];
+  for (const [name, owner] of UNIQUE) {
+    const declared = [...codeByFile.entries()]
+      .filter(([, code]) => declOf(name).test(code))
+      .map(([f]) => f);
+    if (declared.length === 0) {
+      problems.push(`${owner}: контракт «${name}» не объявлен нигде — список гниёт`);
+      continue;
+    }
+    if (declared.length > 1) {
+      problems.push(`имя «${name}» объявлено в ${declared.length} местах: ${declared.join(", ")} — одно имя значит одну форму`);
+    }
+    if (!declared.includes(owner)) {
+      problems.push(`имя «${name}» объявлено не у владельца (${owner}), а здесь: ${declared.join(", ")}`);
+    }
+  }
+
+  /**
+   * Импортирует ли файл ИМЕННО ТИП по контракту у владельца.
+   *
+   * ⚠️ Две формы: `import type { X } from "..."` и `import { y, type X } from "..."`.
+   * Обе годны, и обе означают одно и то же — контракт взят у владельца.
+   */
+  const importsContract = (code, name, from) => {
+    const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`import\\s+(?:type\\s+)?\\{[^}]*\\}\\s*from\\s*["']${escaped}["']`, "g");
+    for (const m of code.matchAll(re)) {
+      const stmt = m[0];
+      const braces = stmt.match(/\{([^}]*)\}/)?.[1] ?? "";
+      const parts = braces.split(",").map((s) => s.trim()).filter(Boolean);
+      if (parts.includes(`type ${name}`)) return true;
+      if (/^import\s+type\b/.test(stmt) && parts.includes(name)) return true;
+    }
+    return false;
+  };
+
+  for (const [name, owner, ownerPath, consumers, route] of CONTRACTS) {
+    const ownerCode = codeByFile.get(owner);
+    if (ownerCode === undefined) {
+      problems.push(`${owner}: владелец контракта «${name}» исчез — список гниёт`);
+      continue;
+    }
+    // 1. Владелец контракт объявляет.
+    if (!declOf(name).test(ownerCode)) {
+      problems.push(`${owner}: владелец контракта «${name}» его не объявляет`);
+    }
+    // 2. Копии — по ВСЕМ файлам.
+    for (const [f, code] of codeByFile) {
+      if (f === owner) continue;
+      if (declOf(name).test(code)) {
+        problems.push(`${f}: своя копия контракта «${name}» — владелец ${owner}`);
+      }
+    }
+    // 3. Браузер берёт контракт у владельца.
+    for (const f of consumers) {
+      const code = codeByFile.get(f);
+      if (code === undefined) {
+        problems.push(`${f}: потребитель контракта «${name}» исчез — список гниёт`);
+        continue;
+      }
+      if (!importsContract(code, name, ownerPath)) {
+        problems.push(`${f}: контракт «${name}» не берётся у владельца (${ownerPath})`);
+      }
+    }
+    // 4. Контракт не берут из компонента: форма ответа живёт у модуля, а не у виджета.
+    for (const [f, code] of codeByFile) {
+      if (f === owner) continue;
+      const fromComponent = new RegExp(
+        `import\\s+(?:type\\s+)?\\{[^}]*\\b${name}\\b[^}]*\\}\\s*from\\s*["'][^"']*components/`,
+      );
+      if (fromComponent.test(code)) {
+        problems.push(`${f}: контракт «${name}» берётся из компонента — владелец ${owner}`);
+      }
+    }
+    // 5. Роут, который кладёт контракт в ответ, НАЗЫВАЕТ его: иначе ответ и форма могут
+    //    разойтись, а TypeScript проверит ответ по форме потребителя, а не по форме владельца.
+    const routeCode = codeByFile.get(route);
+    if (routeCode === undefined) {
+      problems.push(`${route}: роут контракта «${name}» исчез — список гниёт`);
+      continue;
+    }
+    if (!importsContract(routeCode, name, ownerPath)) {
+      problems.push(`${route}: контракт «${name}» не назван у владельца (${ownerPath}) — ответ и форма разойдутся`);
+    }
+    // 6. Служебное — служебным: оценка ранжирования не уходит ни в роут, ни в браузер.
+    //    Она нужна сортировке внутри модуля, и в контракте ей не место.
+    for (const f of [route, ...consumers]) {
+      const code = codeByFile.get(f) ?? "";
+      if (/\bscore\b/.test(code)) {
+        problems.push(`${f}: служебная оценка ранжирования (score) — внутреннее дело модуля, в ответе ей не место`);
+      }
+    }
+  }
+
+  if (problems.length === 0) {
+    ok(
+      `правило: контракт «сервер ↔ браузер» — один (${CONTRACTS.length} контракта, ` +
+        `копий нет — искано по ВСЕМ файлам)`,
+    );
+  } else {
+    fail(
+      "правило: контракт «сервер ↔ браузер» — один — " + problems.join("; ") +
+        " — форма ответа разойдётся с формой владельца молча, и по diff'у это не видно",
     );
   }
 }

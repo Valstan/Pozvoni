@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
-import { search } from "@/lib/addresses";
 import { limited } from "@/lib/rate-limit";
 import { MAX_ADDRESS_QUERY } from "@/lib/form-limits";
+// Форма ответа — у владельца (`lib/addresses.ts`). Роут НАЗЫВАЕТ её, чтобы ответ и форма
+// не разошлись: иначе форма проверяется по копии у потребителя, а не по той, которую
+// сервер на самом деле шлёт.
+// ⚠️ Импорт ТИПОВОЙ: сам модуль читает справочник с диска (`node:fs`), а в браузер ему
+// нельзя — типовая часть импорта стирается сборщиком целиком.
+import { search, type Hit } from "@/lib/addresses";
 
 // Поиск адреса — серверный, как и задумано в M0.B §6: наружу не уходит ни один
 // запрос, справочник наш. Логировать эти запросы нельзя (M0.A §2.3 запрещает
@@ -40,7 +45,7 @@ export async function GET(request: Request) {
     );
   }
 
-  const hits = await search(q);
+  const hits: Hit[] = await search(q);
 
   return NextResponse.json(
     { hits },

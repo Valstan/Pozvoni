@@ -1,11 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import OrgPicker, { type OrgHit } from "@/components/OrgPicker";
+import OrgPicker from "@/components/OrgPicker";
 import { CATEGORY_LABELS } from "@/lib/category-labels";
 import { phoneKey } from "@/lib/phone-key";
 import { CATEGORIES } from "@/lib/sites";
 import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE, MAX_SUGGEST_PHONES } from "@/lib/form-limits";
+// Форма выбранной подсказки — у владельца (`lib/org-search.ts`). Раньше её брали из
+// компонента подсказок: контракт «сервер ↔ браузер» жил в двух местах, и правка одного
+// не говорила бы другому.
+import type { OrgSuggestion } from "@/lib/org-search";
 
 // Форма «предложить номер». Предложение уходит на проверку и публикуется только после
 // решения персонала — форма честно говорит об этом человеку.
@@ -40,7 +44,7 @@ export default function SuggestForm({
   const [state, setState] = useState<"idle" | "busy" | "done" | "error">("idle");
   const [message, setMessage] = useState("");
   const [name, setName] = useState("");
-  const [picked, setPicked] = useState<OrgHit | null>(null);
+  const [picked, setPicked] = useState<OrgSuggestion | null>(null);
   const [category, setCategory] = useState(defaultCategory);
   const [phones, setPhones] = useState<string[]>([""]);
   const [address, setAddress] = useState("");

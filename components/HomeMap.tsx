@@ -3,7 +3,9 @@
 import { useState } from "react";
 import dynamic from "next/dynamic";
 import AddressSearch from "@/components/AddressSearch";
-import type { Hit } from "@/components/MapView";
+// Форма подсказки — у владельца (`lib/addresses.ts`). Раньше её брали из компонента карты:
+// контракт «сервер ↔ браузер» жил в двух местах, и правка одного не говорила бы другому.
+import type { Hit } from "@/lib/addresses";
 
 // MapLibre работает только в браузере: на сервере нет ни canvas, ни WebGL.
 const MapView = dynamic(() => import("@/components/MapView"), {
