@@ -14,13 +14,13 @@
 // полминуты её подскажут. Для справочника маленького города этого достаточно, а хук в
 // `collections/Entries.ts` связал бы конфиг Payload с кэшем подсказок ради тридцати секунд.
 
-import type { OrgRow } from "./org-search.ts";
+import type { OrgSuggestion } from "./org-search.ts";
 import { readAll } from "./payload-read.ts";
 
 const TTL_MS = 30_000;
-let cache: { at: number; rows: OrgRow[] } | null = null;
+let cache: { at: number; rows: OrgSuggestion[] } | null = null;
 
-export async function publishedOrgs(now: number = Date.now()): Promise<OrgRow[]> {
+export async function publishedOrgs(now: number = Date.now()): Promise<OrgSuggestion[]> {
   if (cache && now - cache.at < TTL_MS) return cache.rows;
 
   const { getPayload } = await import("payload");
@@ -39,12 +39,12 @@ export async function publishedOrgs(now: number = Date.now()): Promise<OrgRow[]>
   const docs = await readAll<{
     id: number;
     name: string;
-    category: OrgRow["category"];
+    category: OrgSuggestion["category"];
     phones?: { number: string }[] | null;
     address?: string | null;
   }>(payload, "entries", undefined, { depth: 0, sort: "name", overrideAccess: false });
 
-  const rows: OrgRow[] = docs.map((d) => ({
+  const rows: OrgSuggestion[] = docs.map((d) => ({
     id: d.id,
     name: d.name,
     category: d.category,

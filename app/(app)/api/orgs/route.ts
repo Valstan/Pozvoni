@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { publishedOrgs } from "@/lib/org-cache";
-import { searchOrgs } from "@/lib/org-search";
+import { searchOrgs, type OrgSuggestion } from "@/lib/org-search";
 import { limited } from "@/lib/rate-limit";
 import { CATEGORIES } from "@/lib/sites";
 import { MAX_ORG_QUERY } from "@/lib/form-limits";
@@ -43,13 +43,14 @@ export async function GET(request: Request) {
   }
 
   try {
-    const hits = searchOrgs(await publishedOrgs(), q, category).map((h) => ({
-      id: h.id,
-      name: h.name,
-      category: h.category,
-      phones: h.phones,
-      address: h.address,
-    }));
+    // ⚠️ Ответ — РОВНО то, что вернул модуль (`OrgSuggestion`, `lib/org-search.ts`), и
+    // список полей при сборке ответа отсутствует намеренно.
+    //
+    // Список полей был ВТОРОЙ копией контракта «сервер ↔ браузер»: поле, забытое в нём,
+    // уезжало бы к человеку молча, а TypeScript проверял бы список, а не форму, которую
+    // человек видит. Оценка ранжирования (`score`) — служебная и в браузер не уходит:
+    // её нет в возвращаемом типе, и вытащить её отсюда нечем.
+    const hits: OrgSuggestion[] = searchOrgs(await publishedOrgs(), q, category);
     return NextResponse.json({ hits }, { headers: noStore });
   } catch {
     return NextResponse.json({ hits: [], unavailable: true }, { status: 503, headers: noStore });
