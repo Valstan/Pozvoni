@@ -408,6 +408,61 @@ try {
       await pool.query(`UPDATE track.trip SET rolled_at = NULL, write_token_hash = NULL WHERE id = $1`, [trip.id]);
     }
 
+    // --- причина отказа переписки названа по ОДНОМУ правилу ─────────────────────────────
+    //
+    // ⚠️ Что здесь. Переписка двусторонняя, и правило «почему сообщение не отправилось» одно,
+    // а выражалось двумя способами: у пассажира — словами прямо в роуте («Переписка закрыта.»,
+    // «Слишком много сообщений.»), у контакта — МАШИННЫМИ кодами (`{ error: "closed" }`).
+    // И оба раза человек получал одно и то же «не отправилось — попробуйте ещё раз»: сервер
+    // причину называл, а браузер её терял.
+    //
+    // Проверка — на живой базе и на настоящих отказах модуля: причина, которую модуль
+    // возвращает, переводится владельцем в слова и код ответа, — и оба пути (пассажир и
+    // контакт) говорят ОДНО И ТО ЖЕ. Раньше это было не так, и проверить было нечем: слов
+    // отказа не существовало в одном месте, их нельзя было предъявить.
+    {
+      const chat = await import("../lib/track-chat.ts");
+      const { chatRefusal } = await import("../lib/chat-answer.ts");
+      const { MAX_TEXT } = await import("../lib/track-limits.ts");
+      await pool.query(`UPDATE track.trip SET write_token_hash = $2 WHERE id = $1`,
+        [trip.id, createHash("sha256").update("write-проверка", "utf8").digest()]);
+
+      // Контакт с чужим ключом.
+      const forbidden = await chat.contactSend(lookup, "wrong-verifier-xxxxxxxxxxxx", null, "x");
+      eq(forbidden.ok, false, "переписка: контакт с чужим ключом — отказ");
+      eq(forbidden.ok === false ? chatRefusal(forbidden.reason).status : 0, 404,
+        "переписка: чужой ключ — 404, а не «вы слишком много написали»");
+      // Пассажир с чужим токеном — то же самое словами: поездки для него нет.
+      const wrongToken = await chat.passengerSend(trip.id, "wrong-token", "x");
+      eq(wrongToken.ok === false ? chatRefusal(wrongToken.reason).text : "",
+        forbidden.ok === false ? chatRefusal(forbidden.reason).text : "",
+        "переписка: пассажир и контакт говорят об отсутствии поездки ОДНО И ТО ЖЕ");
+
+      // Текст не влезает в предел.
+      const long = await chat.contactSend(lookup, verifier, null, "x".repeat(600));
+      eq(long.ok === false ? chatRefusal(long.reason).status : 0, 400, "переписка: длинный текст — 400");
+      eq(long.ok === false ? chatRefusal(long.reason).text : "",
+        `Текст от 1 до ${MAX_TEXT} символов.`, "переписка: длинный текст назван словами");
+
+      // Свёрнутая поездка — переписка закрыта.
+      await pool.query(`UPDATE track.trip SET rolled_at = now() WHERE id = $1`, [trip.id]);
+      const closed = await chat.contactSend(lookup, verifier, null, "ещё");
+      eq(closed.ok === false ? chatRefusal(closed.reason).status : 0, 409, "переписка: свёрнутая поездка — 409");
+      eq(closed.ok === false ? chatRefusal(closed.reason).text : "", "Переписка закрыта.",
+        "переписка: закрытая переписка названа словами");
+      await pool.query(`UPDATE track.trip SET rolled_at = NULL WHERE id = $1`, [trip.id]);
+
+      // Отозванная ссылка.
+      await pool.query(`UPDATE track.share SET revoked_at = now() WHERE trip_id = $1`, [trip.id]);
+      const revoked = await chat.contactSend(lookup, verifier, null, "ещё");
+      eq(revoked.ok === false ? chatRefusal(revoked.reason).status : 0, 410, "переписка: отозванная ссылка — 410");
+      eq(revoked.ok === false ? chatRefusal(revoked.reason).text : "", "Доступ к этой поездке отозван.",
+        "переписка: отозванная ссылка названа словами");
+      await pool.query(`UPDATE track.share SET revoked_at = NULL WHERE trip_id = $1`, [trip.id]);
+
+      await pool.query(`UPDATE track.trip SET write_token_hash = NULL WHERE id = $1`, [trip.id]);
+    }
+
     // --- потолок переписки и окно её чтения — одно число
     //
     // ⚠️ Что здесь. «Сколько сообщений можно написать в поездку» и «сколько сообщений видно» —
@@ -463,6 +518,10 @@ try {
       const over = await chat.passengerSend(trip.id, "write-проверка", "лишнее");
       eq(over.ok, false, "переписка: сверх потолка не пишут");
       eq(over.ok === false ? over.reason : "", "too_many", "переписка: причина отказа — «слишком много»");
+      const { chatRefusal } = await import("../lib/chat-answer.ts");
+      eq(over.ok === false ? chatRefusal(over.reason).status : 0, 429, "переписка: потолок — 429");
+      eq(over.ok === false ? chatRefusal(over.reason).text : "", "Слишком много сообщений.",
+        "переписка: потолок назван словами");
       await pool.query(`UPDATE track.trip SET write_token_hash = NULL WHERE id = $1`, [trip.id]);
     }
 

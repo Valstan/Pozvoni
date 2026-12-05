@@ -3,7 +3,8 @@ import { checkRecordingGate, recordingEnabled } from "@/lib/track-gate";
 import { finishTrip, ingestPoints, startTrip } from "@/lib/track-trips";
 import { allOk, createShare, listShares, revokeShare, setLive } from "@/lib/track-share";
 import { passengerMessages, passengerSend, setContactPhone } from "@/lib/track-chat";
-import { chatTextProblem, MAX_BATCH, MAX_TEXT, pointAccepted } from "@/lib/track-limits";
+import { chatTextProblem, MAX_BATCH, pointAccepted } from "@/lib/track-limits";
+import { chatRefusal } from "@/lib/chat-answer";
 import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
 import type { TrackPoint } from "@/lib/track-crypto";
 import type { TrackAnswer } from "@/lib/track-answer";
@@ -190,15 +191,19 @@ export async function POST(request: Request) {
     // Приёмка текста — общим правилом (`lib/track-limits.ts`), тем же, что спрашивает и
     // модуль переписки: правило было написано здесь и там отдельно, а правка предела
     // разъезжалась бы молча.
-    if (chatTextProblem(text)) return bad(`Текст от 1 до ${MAX_TEXT} символов.`);
+    const problem = chatTextProblem(text);
+    if (problem) {
+      const refusal = chatRefusal(problem === "empty" ? "too_short" : "too_long");
+      return bad(refusal.text, refusal.status);
+    }
     const r = await passengerSend(tripId, writeToken, text);
     if (!r.ok) {
-      if (r.reason === "closed") return bad("Переписка закрыта.", 409);
-      if (r.reason === "too_many") return bad("Слишком много сообщений.", 429);
-      if (r.reason === "too_long" || r.reason === "too_short") {
-        return bad(`Текст от 1 до ${MAX_TEXT} символов.`);
-      }
-      return bad("Поездка не найдена.", 404);
+      // ⚠️ Причина — по общему правилу (`chatRefusal`, `lib/chat-answer.ts`): слова и код
+      // ответа. Прежде здесь стоял свой разбор причин по четырём строкам, а у контакта (роут
+      // `/api/t/<lookup]/chat`) — другой, с машинными кодами. Одно правило с одними словами
+      // на оба пути переписки — иначе правка в одном месте разъезжалась бы с другим молча.
+      const refusal = chatRefusal(r.reason);
+      return bad(refusal.text, refusal.status);
     }
     return answer({ ok: true, seq: r.seq });
   }

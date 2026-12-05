@@ -5,6 +5,10 @@ import type { ShareInfo } from "@/lib/track-share";
 import type { ChatMessage } from "@/lib/track-chat";
 import { MAX_CONTACT_PHONE, MAX_LABEL } from "@/lib/track-limits";
 import { createPoller, type Poller } from "@/lib/client-poll";
+import { CHAT_NO_REASON, CHAT_OFFLINE } from "@/lib/chat-answer";
+// Отказ сервера — по ТИПУ, а не по разбору текста: сервер ответил и объяснил, чем это
+// отличается от обрыва связи.
+import { ServerRefusal } from "@/lib/track-client";
 // Форма ответа `/api/track` и правила её чтения — у владельца (`lib/track-answer.ts`):
 // браузер берёт форму ОТТУДА и читает поля ЕГО правилами, а не приводит их своими руками.
 import { readMessages, readShare, readShares, type TrackAnswer } from "@/lib/track-answer";
@@ -298,8 +302,22 @@ export default function ShareTripPanel({
                 // запрос наложился бы на опрос, и поздний ответ опроса стёр бы только что
                 // отправленное сообщение (опрос сам повторится после текущего запроса).
                 poller.current?.reload();
-                return true;
-              } catch { return false; }
+                return null;
+              } catch (e) {
+                // ⚠️ Причина отказа — та, что назвал сервер.
+                //
+                // Раньше здесь стоял `catch { return false; }`, и слово отказа («Переписка
+                // закрыта.», «Слишком много сообщений.») ВЫБРАСЫВАЛОСЬ: компонент писал
+                // своими словами «не отправилось — попробуйте ещё раз» — и человек повторял
+                // отправку, которая не могла удаться никогда.
+                //
+                // `ServerRefusal` — это сервер, который ОТВЕТИЛ и объяснил (слова из тела
+                // уже вытащил `errorText`, `lib/answer.ts`). Всё остальное — обрыв связи:
+                // ответа не было вовсе, и это другой совет.
+                return e instanceof ServerRefusal
+                  ? e.reason || CHAT_NO_REASON
+                  : CHAT_OFFLINE;
+              }
             }}
           />
         </>
