@@ -1,10 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-// Форма подсказки — у владельца (`lib/addresses.ts`), а не своя копия здесь: контракт
+// Форма ответа — у владельца (`lib/addresses.ts`), а не своя копия здесь: контракт
 // «сервер ↔ браузер» должен иметь один текст. ⚠️ Импорт ТОЛЬКО типовой — модуль читает
 // справочник с диска (`node:fs`), а в браузер ему нельзя.
-import type { Hit } from "@/lib/addresses";
+import type { Hit, SearchAnswer } from "@/lib/addresses";
+// Чтение тела ответа — у владельца (`lib/answer.ts`): правило одно на продукт, и своя
+// копия `r.json()` в компоненте была второй половиной разъезда (см. `readAnswerBody`).
+import { readAnswerBody } from "@/lib/answer";
 import { MAX_ADDRESS_QUERY } from "@/lib/form-limits";
 import { createSuggestRunner, type SuggestState } from "@/lib/suggest-client";
 
@@ -41,12 +44,18 @@ export default function AddressSearch({ onPick }: { onPick: (hit: Hit) => void }
 
   const send = useCallback(async (q: string, signal: AbortSignal) => {
     const r = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal });
-    const data = (await r.json()) as { hits?: Hit[]; throttled?: boolean };
+    // ⚠️ Тело ответа читается общим правилом (`readAnswerBody`, `lib/answer.ts`), а формой
+    // ответа — формой владельца (`SearchAnswer`, `lib/addresses.ts`). Своя копия того и
+    // другого стояла здесь: `await r.json()` разбирает тело-`null` без ошибки и возвращает
+    // `null`, и следующая строка бросала `TypeError` — а ловил её ВНЕШНИЙ `catch`, тот,
+    // что честно различает «связь оборвалась». То есть сервер ОТВЕТИЛ, а человек читал
+    // «Поиск сейчас недоступен».
+    const data = await readAnswerBody<SearchAnswer>(r);
     // ⚠️ Отказ по потолку — это ответ, а не пустота. Раньше тело ответа читалось как
     // «hits» и 429 превращался в пустой список, а пустой список в этом поле читается
     // как «в Малмыже такого адреса нет». То есть при перегрузе человек получал ложь
     // вместо «попробуйте ещё раз». Теперь причина названа.
-    if (!r.ok || data.throttled) return { hits: [] as Hit[], trouble: TROUBLE };
+    if (!r.ok || data === null || data.throttled) return { hits: [] as Hit[], trouble: TROUBLE };
     return { hits: data.hits ?? [], trouble: null };
   }, []);
 

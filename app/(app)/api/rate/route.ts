@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { rate, ratingsReady } from "@/lib/ratings";
+import { rate, ratingsReady, type RateAnswer } from "@/lib/ratings";
 import { publishedEntry } from "@/lib/published-entry";
 import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
@@ -68,5 +68,9 @@ export async function POST(request: Request) {
   // модуле (`MIN_STARS`/`MAX_STARS`, `lib/form-limits.ts`), а не написаны здесь словами.
   if (r === "bad_stars") return bad(`Звёзды — от ${MIN_STARS} до ${MAX_STARS}.`);
   if (r === "no_worker") return bad("Такого работника нет.", 404);
-  return NextResponse.json({ ok: true });
+  // ⚠️ Форма ответа — у владельца (`RateAnswer`, `lib/ratings.ts`), и роут НАЗЫВАЕТ её:
+  // иначе ответ и форма разошлись бы, а TypeScript проверил бы ответ по копии у
+  // потребителя, а не по той, которую сервер шлёт на самом деле.
+  const answer: RateAnswer = { ok: true };
+  return NextResponse.json(answer);
 }

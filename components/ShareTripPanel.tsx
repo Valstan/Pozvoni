@@ -5,6 +5,9 @@ import type { ShareInfo } from "@/lib/track-share";
 import type { ChatMessage } from "@/lib/track-chat";
 import { MAX_CONTACT_PHONE, MAX_LABEL } from "@/lib/track-limits";
 import { createPoller, type Poller } from "@/lib/client-poll";
+// Тело ответа — у владельца (`lib/answer.ts`): форма ответа может отсутствовать, и это
+// знает теперь ТИП, а не приведение `as`.
+import type { AnswerBody } from "@/lib/answer";
 import TripChat from "@/components/TripChat";
 
 // Панель «поделиться поездкой» внутри записи (M0.A §5.2, §8.7: сильный дефолт, но не гейт).
@@ -13,7 +16,15 @@ import TripChat from "@/components/TripChat";
 // кому её отправили. Список ниже — подпись, число просмотров, «отозвать»; самих ссылок в
 // нём нет (M0.A §5.5: журнал просмотров постфактум, без данных о получателе).
 
-type Api = (body: Record<string, unknown>) => Promise<Record<string, unknown>>;
+/**
+ * Запрос к своему API — тело ответа может ОТСУТСТВОВАТЬ.
+ *
+ * ⚠️ Раньше тип обещал тело всегда (`Promise<Record<string, unknown>>`), а на деле его могло
+ * не быть: `await res.json()` возвращает `null` для JSON-литерала `null` и бросает на
+ * не-JSON. То есть тип был ложью, и ложь всплывала в потребителе — обращением к полю
+ * отсутствующего тела.
+ */
+type Api = (body: Record<string, unknown>) => Promise<AnswerBody | null>;
 
 /**
  * Как часто перечитывается переписка, мс.
@@ -46,6 +57,10 @@ export default function ShareTripPanel({
   const loadMessages = useCallback(async () => {
     try {
       const r = await api({ action: "messages", tripId, writeToken });
+      // ⚠️ Ответ без тела — показываем, что есть (как при обрыве связи): ленту не трогаем.
+      // Раньше здесь было обращение к полю отсутствующего тела, и оно падало в `catch` выше
+      // — исход тот же, но назван прямо.
+      if (!r) return;
       setMessages((r.messages as ChatMessage[]) ?? []);
     } catch { /* нет связи — покажем, что есть */ }
   }, [api, tripId, writeToken]);
@@ -81,6 +96,8 @@ export default function ShareTripPanel({
   const refresh = useCallback(async (): Promise<ShareInfo[]> => {
     try {
       const r = await api({ action: "shares", tripId, writeToken });
+      // ⚠️ Ответ без тела — список не трогаем (как при обрыве связи): показываем, что есть.
+      if (!r) return [];
       const list = (r.shares as ShareInfo[]) ?? [];
       setShares(list);
       // Значение «показ маршрута» обновляет только тот, кто его знает: сервер — при ПЕРВОМ
@@ -108,6 +125,8 @@ export default function ShareTripPanel({
     setBusy(true); setNote(null);
     try {
       const r = await api({ action: "share", tripId, writeToken, label });
+      // ⚠️ Ответ без тела — ссылку не создать: показываем отказ, как при обрыве связи.
+      if (!r) throw new Error("ответ сервера без тела");
       const s = r.share as ShareInfo;
       setFresh({ path: s.path ?? "", label: s.label });
       setLabel("");

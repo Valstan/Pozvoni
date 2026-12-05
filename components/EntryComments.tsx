@@ -6,6 +6,17 @@ import { HoneypotField, honeypotValue } from "@/components/Honeypot";
 import { installId } from "@/lib/install-id";
 import { isRealPhone, ORG_KEY, phoneKey } from "@/lib/phone-key";
 import { HONEYPOT_FIELD } from "@/lib/request-input";
+// Формы ответов — у владельца (`lib/comments.ts`), а не свои копии здесь: контракт
+// «сервер ↔ браузер» должен иметь один текст. ⚠️ Импорт ТОЛЬКО типовой — модуль ходит
+// в базу и в Payload, а в браузер ему нельзя.
+//
+// ⚠️ Своя копия формы комментария стояла здесь: `type Item = { id: number; phoneKey: string;
+// text: string | null; at: string }` — ровно та же, что у владельца (`CommentItem`).
+// Формы совпали — сегодня, — но совпали случайно: это два независимых текста, и
+// TypeScript проверял ответ по КОПИИ, а не по той форме, которую сервер шлёт.
+import type { CommentActionAnswer, CommentFeedAnswer, CommentItem } from "@/lib/comments";
+// Чтение тела ответа и причина отказа — у владельца (`lib/answer.ts`): правило одно.
+import { errorText, readAnswerBody } from "@/lib/answer";
 import {
   checkText,
   cleanText,
@@ -23,8 +34,6 @@ import {
 //
 // «Мои» комментарии браузер помнит у себя, чтобы показать «удалить мой» только на них. Это
 // подсказка интерфейсу, а не право: сервер удаляет, только если совпал псевдоним устройства.
-
-type Item = { id: number; phoneKey: string; text: string | null; at: string };
 
 const LS_MINE = "taksi.myComments";
 const MAX_MINE = 200;
@@ -61,7 +70,7 @@ export default function EntryComments({
   count: number;
 }) {
   const [open, setOpen] = useState(false);
-  const [items, setItems] = useState<Item[]>([]);
+  const [items, setItems] = useState<CommentItem[]>([]);
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -90,9 +99,20 @@ export default function EntryComments({
       const qs = new URLSearchParams({ entryId: String(entryId) });
       if (before !== null) qs.set("before", String(before));
       const r = await fetch(`/api/comment?${qs.toString()}`);
-      const j = (await r.json()) as { items?: Item[]; more?: boolean; error?: string };
+      // ⚠️ Тело ответа читается общим правилом (`readAnswerBody`, `lib/answer.ts`), а формой
+      // ответа — формой владельца (`CommentFeedAnswer`, `lib/comments.ts`).
+      const j = await readAnswerBody<CommentFeedAnswer>(r);
       if (!r.ok) {
-        setLoadError(j.error ?? "Не загрузилось.");
+        // Причина отказа — общим правилом (`errorText`): сервер ответил, и его слова
+        // доходят до человека. Раньше тело читалось своей копией правила, а при ответе
+        // без тела (`null`) следующая строка бросала `TypeError` — и ловил его ВНЕШНИЙ
+        // `catch`, тот, что честно различает «связь оборвалась». То есть сервер ОТВЕТИЛ,
+        // а человек читал «Нет связи».
+        setLoadError(errorText(j) ?? "Не загрузилось.");
+        return;
+      }
+      if (j === null) {
+        setLoadError("Не загрузилось.");
         return;
       }
       setItems((prev) => (before === null ? (j.items ?? []) : [...prev, ...(j.items ?? [])]));
@@ -112,9 +132,13 @@ export default function EntryComments({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ action, commentId: id, installId: installId() }),
       });
-      const j = (await r.json()) as { hidden?: boolean; error?: string };
+      const j = await readAnswerBody<CommentActionAnswer>(r);
       if (!r.ok) {
-        setSaid((d) => ({ ...d, [id]: j.error ?? "не получилось" }));
+        setSaid((d) => ({ ...d, [id]: errorText(j) ?? "не получилось" }));
+        return;
+      }
+      if (j === null) {
+        setSaid((d) => ({ ...d, [id]: "не получилось" }));
         return;
       }
       if (action === "remove") {
@@ -161,9 +185,13 @@ export default function EntryComments({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ entryId, phone: about, text, installId: installId(), [HONEYPOT_FIELD]: trap }),
       });
-      const j = (await r.json()) as { id?: number; error?: string };
+      const j = await readAnswerBody<CommentActionAnswer>(r);
       if (!r.ok) {
-        setMsg(j.error ?? "Не получилось.");
+        setMsg(errorText(j) ?? "Не получилось.");
+        return;
+      }
+      if (j === null) {
+        setMsg("Не получилось.");
         return;
       }
       if (typeof j.id === "number") {

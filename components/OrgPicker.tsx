@@ -4,10 +4,12 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { CATEGORY_LABELS } from "@/lib/category-labels";
 import { MAX_ORG_NAME } from "@/lib/form-limits";
 import { createSuggestRunner, type SuggestState } from "@/lib/suggest-client";
-// Форма подсказки — у владельца (`lib/org-search.ts`), а не своя копия здесь: контракт
+// Форма ответа — у владельца (`lib/org-search.ts`), а не своя копия здесь: контракт
 // «сервер ↔ браузер» должен иметь один текст, иначе разъезд виден только глазами.
 // Оценка ранжирования (`score`) — служебная и в браузер не уходит, поэтому её тут нет.
-import type { OrgSuggestion } from "@/lib/org-search";
+import type { OrgAnswer, OrgSuggestion } from "@/lib/org-search";
+// Чтение тела ответа — у владельца (`lib/answer.ts`): правило одно на продукт.
+import { readAnswerBody } from "@/lib/answer";
 
 // Поле «Организация» с подсказками — решение владельца 2026-09-10: «начинаешь набивать, и
 // если есть похожие — в выпадашке подсказки, если такое такси уже есть».
@@ -62,12 +64,10 @@ export default function OrgPicker({
       const qs = new URLSearchParams({ q });
       if (category) qs.set("category", category);
       const r = await fetch(`/api/orgs?${qs.toString()}`, { signal });
-      const data = (await r.json()) as {
-        hits?: OrgSuggestion[];
-        throttled?: boolean;
-        unavailable?: boolean;
-      };
-      if (!r.ok || data.throttled || data.unavailable) {
+      // ⚠️ Тело ответа читается общим правилом (`readAnswerBody`, `lib/answer.ts`), а формой
+      // ответа — формой владельца (`OrgAnswer`, `lib/org-search.ts`).
+      const data = await readAnswerBody<OrgAnswer>(r);
+      if (!r.ok || data === null || data.throttled || data.unavailable) {
         return { hits: [] as OrgSuggestion[], trouble: TROUBLE };
       }
       return { hits: data.hits ?? [], trouble: null };

@@ -3,6 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import type { ShareView } from "@/lib/track-share";
+// Чтение тела ответа — у владельца (`lib/answer.ts`): правило одно на продукт, и своя
+// копия `r.json()` стояла здесь.
+import { readAnswerBody } from "@/lib/answer";
 import { timeRu } from "@/lib/format";
 import { createPoller, type Poller } from "@/lib/client-poll";
 import TripChat from "@/components/TripChat";
@@ -66,7 +69,19 @@ export default function TripView({ lookup }: { lookup: string }) {
       }
       // Открытие засчитано: отныне все запросы — опросы того же открытого документа.
       opened.current = true;
-      setView((await res.json()) as ShareView);
+      // ⚠️ Тело ответа читается общим правилом (`readAnswerBody`, `lib/answer.ts`), а формой
+      // ответа — формой владельца (`ShareView`, `lib/track-share.ts`).
+      //
+      // Раньше тело читалось своей копией правила (`await res.json() as ShareView`), и при
+      // ответе без тела (JSON-`null` разбирается без ошибки!) `setView(null)` оставлял
+      // экран в состоянии «Загружается…» НАВСЕГДА: ни ошибки, ни повтора — то есть тишина
+      // вместо ответа.
+      const body = await readAnswerBody<ShareView>(res);
+      if (body === null) {
+        setError("Ответ сервера без данных — повторяем.");
+        return;
+      }
+      setView(body);
       setError(null);
     } catch {
       setError("Нет связи. Повторим через минуту.");

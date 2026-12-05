@@ -40,6 +40,9 @@ import {
   type QueueRunner,
   type TripSession,
 } from "@/lib/track-client";
+// Чтение тела ответа и причина отказа — у владельца (`lib/answer.ts`): правило одно на
+// продукт, и своя копия `r.json()` стояла здесь.
+import { errorText, readAnswerBody, type AnswerBody } from "@/lib/answer";
 
 // Клиент записи поездки — M0.A §2.1 (политика записи) и §2.5 (батарея).
 //
@@ -327,18 +330,23 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
   // Раньше тело не читалось вовсе, и различения не было: отказ сервера и обрыв связи
   // выглядели одинаково, а человек получал «нет связи — точки уйдут сами» на отказ
   // сервера, который эти точки не примет никогда.
-  const api = useCallback(async (body: Record<string, unknown>) => {
+  const api = useCallback(async (body: Record<string, unknown>): Promise<AnswerBody | null> => {
     const res = await fetch("/api/track", {
       method: "POST",
       headers: { "content-type": "application/json" },
       credentials: "same-origin",
       body: JSON.stringify(body),
     });
+    // ⚠️ Тело ответа читается общим правилом (`readAnswerBody`, `lib/answer.ts`), а прежде
+    // читалось здесь своей копией — с приведением `as { error?: unknown }`, которое было
+    // ложью: тело-`null` разбирается без ошибки и возвращает `null`, и `raw.error` бросал
+    // `TypeError`. А причина отказа — общим правилом (`errorText`), а не разбором поля
+    // своими руками.
     if (!res.ok) {
-      const raw = (await res.json().catch(() => ({}))) as { error?: unknown };
-      throw new ServerRefusal(res.status, typeof raw.error === "string" ? raw.error : "");
+      const answer = await readAnswerBody(res);
+      throw new ServerRefusal(res.status, errorText(answer) ?? "");
     }
-    return (await res.json()) as Record<string, unknown>;
+    return await readAnswerBody(res);
   }, []);
 
   /**
@@ -544,6 +552,10 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     setStarting(true);
     try {
       const r = await api({ action: "start", installId: installId() });
+      // ⚠️ Ответ без тела — поездку начать нечем: сервер не сказал, какую поездку мы
+      // начали. Раньше здесь был `TypeError` из обращения к полю отсутствующего тела, и
+      // он ловился тем же `catch` ниже, — теперь отказ называется прямо.
+      if (!r) throw new Error("ответ сервера без тела");
       const s: Session = {
         tripId: Number(r.tripId),
         writeToken: String(r.writeToken),

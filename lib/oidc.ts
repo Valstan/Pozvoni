@@ -17,6 +17,9 @@
 
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { DEFAULT_ISSUER } from "./esa-issuer.mjs";
+// Тело ответа — общим правилом (`readAnswerBody`, `lib/answer.ts`): правило одно на
+// продукт, и своя копия `res.json()` стояла здесь (дважды).
+import { readAnswerBody } from "./answer.ts";
 // С расширением: модуль тянет `lib/oidc-flow.ts`, а тот — проверяется гейтом обычным node,
 // и без расширения цепочка не поднимается вне сборщика (то же, что в `lib/request-origin.ts`).
 import { ROOT_SITE } from "./sites.ts";
@@ -105,7 +108,12 @@ async function discover(cfg: OidcConfig): Promise<Discovery> {
     signal: AbortSignal.timeout(10_000),
   });
   if (!res.ok) throw new Error(`discovery ${res.status}`);
-  const doc = (await res.json()) as Discovery;
+  // ⚠️ Тело ответа читается общим правилом (`readAnswerBody`, `lib/answer.ts`): правило
+  // одно на продукт. Здесь была своя копия с приведением `as Discovery`, а оно — ложь:
+  // `res.json()` возвращает `null` для JSON-литерала `null`, и `doc.issuer` бросал
+  // `TypeError` — то есть «документ не от того issuer» и «тела нет» выглядели одинаково.
+  const doc = await readAnswerBody<Discovery>(res);
+  if (!doc) throw new Error("discovery: тело не разобрано");
   if (doc.issuer !== cfg.issuer) {
     // Документ от другого issuer — либо подмена, либо ошибка конфигурации.
     throw new Error("discovery: issuer не совпадает");
@@ -212,8 +220,9 @@ export async function exchangeCode(
     signal: AbortSignal.timeout(10_000),
   });
   if (!res.ok) throw new Error(`token ${res.status}`);
-  const tokens = (await res.json()) as { id_token?: string };
-  if (!tokens.id_token) throw new Error("token: нет id_token");
+  // ⚠️ Тело ответа — общим правилом (`readAnswerBody`, `lib/answer.ts`), как и discovery.
+  const tokens = await readAnswerBody<{ id_token?: string }>(res);
+  if (!tokens || !tokens.id_token) throw new Error("token: нет id_token");
 
   const { payload } = await jwtVerify(tokens.id_token, remoteJwks(doc.jwks_uri), {
     issuer: cfg.issuer,

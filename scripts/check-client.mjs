@@ -40,6 +40,7 @@ import { pointAccepted } from "../lib/track-limits.ts";
 import { digitsOnly, phoneDigitCount, phoneDigits, telHref } from "../lib/phone-key.ts";
 import { addressToSend } from "../lib/address-pick.ts";
 import { readJsonBody } from "../lib/request-input.ts";
+import { errorText, readAnswerBody } from "../lib/answer.ts";
 
 let failed = 0;
 const ok = (m) => console.log(`✓ ${m}`);
@@ -862,6 +863,68 @@ const brokenStore = {
   {
     const body = await readJsonBody(withBody("5"));
     eq(body?.entryId, undefined, "тело-примитив: именованное поле не читается, но и не падает");
+  }
+}
+
+// ── ТЕЛО ОТВЕТА: ОДИН ВЛАДЕЛЕЦ ЧТЕНИЯ (регрессия) ───────────────────────────────────────
+//
+// ⚠️ Что здесь проверяется. «Прочитать тело ОТВЕТА» — правило одно на продукт, и владелец у
+// него теперь один (`readAnswerBody`, `lib/answer.ts`). Пока правила не было, тело ответа
+// читали ДЕСЯТЬ раз в ВОСЬМИ компонентах, и каждое место писало своё:
+//
+//   const j = (await r.json()) as { error?: string };
+//
+// ⚠️ Почему это регрессия, а не описание. `response.json()` разбирает тело БЕЗ ОШИБКИ, если
+// тело — JSON-литерал `null` (ведь `null` — валидный JSON), и возвращает `null`, а не объект.
+// Приведение `as {…}` — ложь времени компиляции: в рантайме тело — `null`, и следующая
+// строка (`j.error`) бросала `TypeError`. А этот бросок ловил ВНЕШНИЙ `catch` — тот, что
+// честно различает «связь оборвалась». То есть сервер ОТВЕТИЛ, а человек читал «нет связи».
+//
+// Здесь правило проверяется настоящим вызовом: подставляется `Response` с телом `null` — и
+// видно, что владелец отвечает «тела нет», а не падением.
+{
+  /** Ответ с указанным телом — как его пришлёт наш сервер или промежуточный узел. */
+  const withBody = (raw) =>
+    new Response(raw, { headers: { "content-type": "application/json" } });
+
+  // 1. Тело `null` — валидный JSON, но объектом не является: тела нет.
+  {
+    const body = await readAnswerBody(withBody("null"));
+    eq(body, null, "ответ null: тела нет — а не падение");
+  }
+
+  // 2. Тело не JSON (страница ошибки промежуточного узла) — тела нет.
+  {
+    const body = await readAnswerBody(withBody("<html>502</html>"));
+    eq(body, null, "ответ не JSON: тела нет — а не падение");
+  }
+
+  // 3. Пустое тело — тела нет.
+  {
+    const body = await readAnswerBody(withBody(""));
+    eq(body, null, "пустой ответ: тела нет — а не падение");
+  }
+
+  // 4. Объект — поля на месте.
+  {
+    const body = await readAnswerBody(withBody(JSON.stringify({ count: 1, throttled: true })));
+    eq(body?.count, 1, "ответ-объект: поле читается");
+    eq(body?.throttled, true, "ответ-объект: второе поле читается");
+  }
+
+  // 5. Массив — тело БЕЗ ПОЛЕЙ: именованные чтения дают `undefined`, как у пустого объекта.
+  //    Раньше здесь был массив, и `body.hits` у него давал `undefined` — то же самое.
+  {
+    const body = await readAnswerBody(withBody(JSON.stringify([1, 2, 3])));
+    eq(body?.hits, undefined, "ответ-массив: именованное поле не читается, но и не падает");
+  }
+
+  // 6. Причина отказа — строка в поле `error`, и только строка.
+  {
+    eq(errorText({ error: "Слишком часто" }), "Слишком часто", "причина отказа: читается");
+    eq(errorText({}), null, "причина отказа: её нет — null, а не «undefined»");
+    eq(errorText(null), null, "причина отказа: тела нет — null");
+    eq(errorText({ error: 42 }), null, "причина отказа: не строка — null, а не число");
   }
 }
 

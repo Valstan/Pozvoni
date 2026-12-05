@@ -2,7 +2,10 @@
 
 import { useState } from "react";
 import { installId } from "@/lib/install-id";
-import type { WorkerStats } from "@/lib/ratings";
+import type { RateAnswer, WorkerStats } from "@/lib/ratings";
+// Чтение тела ответа и причина отказа — у владельца (`lib/answer.ts`): правило одно на
+// продукт, и своя копия `r.json()` стояла здесь.
+import { errorText, readAnswerBody } from "@/lib/answer";
 import { MAX_STARS, MIN_STARS } from "@/lib/form-limits";
 
 // Звёзды на карточке (спринт 9): фирме или, если бизнес завёл работников, конкретному
@@ -20,8 +23,18 @@ export default function RateWidget({ entryId, workers }: { entryId: number; work
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ entryId, workerId: who, stars, installId: installId() }),
       });
-      if (!r.ok) { const j = (await r.json()) as { error?: string }; setNote(j.error ?? "не принято"); setGiven(null); }
-      else setNote(null);
+      // ⚠️ Тело ответа читается общим правилом (`readAnswerBody`, `lib/answer.ts`), а формой
+      // ответа — формой владельца (`RateAnswer`, `lib/ratings.ts`).
+      //
+      // Раньше тело читалось своей копией правила, и при ответе без тела (`null`) строка
+      // `j.error` бросала `TypeError` — а ловил его ВНЕШНИЙ `catch`, тот, что различает
+      // «связь оборвалась». То есть сервер ОТВЕТИЛ отказом («Слишком часто — попробуйте
+      // позже»), а человек читал «нет связи».
+      if (!r.ok) {
+        const body = await readAnswerBody<RateAnswer>(r);
+        setNote(errorText(body) ?? "не принято");
+        setGiven(null);
+      } else setNote(null);
     } catch { setNote("нет связи"); setGiven(null); }
   }
 
