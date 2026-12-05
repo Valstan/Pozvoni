@@ -41,6 +41,7 @@ import { digitsOnly, phoneDigitCount, phoneDigits, telHref } from "../lib/phone-
 import { addressToSend } from "../lib/address-pick.ts";
 import { readJsonBody } from "../lib/request-input.ts";
 import { errorText, readAnswerBody } from "../lib/answer.ts";
+import { readMessages, readShare, readShares, readTripHandle } from "../lib/track-answer.ts";
 
 let failed = 0;
 const ok = (m) => console.log(`✓ ${m}`);
@@ -1446,6 +1447,93 @@ const brokenStore = {
     const to = addressToSend(PICK, "Ленина, 12");
     eq(to.address, "Ленина, 12", "тот же адрес после правки и нового выбора");
     eq(to.lat, 56.512, "тот же адрес — те же координаты");
+  }
+}
+
+// ── ОТВЕТ СЕРВЕРА: ФОРМА ОДНА, И ЧИТАЕТСЯ ПРАВИЛОМ ВЛАДЕЛЬЦА ─────────────────────────────
+//
+// ⚠️ Что здесь проверяется. Форма ответа `/api/track` — одна (`TrackAnswer`,
+// `lib/track-answer.ts`), и она у того, кто ответ строит. Правила её чтения — там же.
+//
+// ⚠️ Чем это грозило (промт КАРМАНА #1288). Формы не было нигде: роут собирал тела по
+// памяти (`NextResponse.json({…})` — а `json()` принимает `any`, то есть TypeScript эти
+// тела НЕ проверял), а браузер читал поля по ИМЕНАМ и без формы:
+//
+//   tripId: Number(r.tripId),
+//   writeToken: String(r.writeToken),
+//   shares: r.shares as ShareInfo[],
+//   messages: r.messages as ChatMessage[],
+//
+// `Number(undefined)` — это `NaN`, а `String(undefined)` — строка «undefined». То есть
+// ответ сервера без `tripId` давал поездку с номером `NaN` и токеном «undefined»:
+//
+//   • точки уходили с негодным номером — сервер отвергал пачку целиком, а клиент считает
+//     отказ 4xx ПОСТОЯННЫМ (`isPermanentFailure`), то есть точки не уйдут никогда;
+//   • закрыть поездку было нечем — закрытие уходило с тем же номером и тем же отказом;
+//   • а через шесть часов регламент закрывал поездку как `abandoned` — то есть РАСКРЫВАЛ
+//     маршрут доверенному контакту (`docs/SHARING.md`).
+//
+// Человек нажал «начать поездку» — и получил поездку, которую нельзя ни наполнить, ни
+// закрыть, а через полдня её маршрут раскрыли постороннему.
+//
+// Проверяется ровно то свойство, ради которого всё и затевалось: поездка начинается ТОЛЬКО
+// тогда, когда сервер назвал и номер, и токен, — и ни при каком негодном ответе.
+{
+  // 1. Ручка поездки: сервер назвал — ручка есть.
+  {
+    const h = readTripHandle({ tripId: 42, writeToken: "t" });
+    eq(h !== null, true, "ответ назвал поездку — ручка есть");
+    eq(h && h.tripId, 42, "номер поездки взят из ответа");
+    eq(h && h.writeToken, "t", "токен записи взят из ответа");
+  }
+
+  // 2. Ответа нет — поездки нет. И тела без тела, и тела без полей — одно и то же.
+  {
+    eq(readTripHandle(null), null, "ответа нет — поездки нет");
+    eq(readTripHandle({}), null, "ответ без полей — поездки нет");
+  }
+
+  // 3. Негодное значение — поездки нет. Именно это и ломало поездку.
+  {
+    eq(readTripHandle({ writeToken: "t" }), null, "ответ без номера поездки — поездки нет");
+    eq(readTripHandle({ tripId: 42 }), null, "ответ без токена записи — поездки нет");
+    eq(readTripHandle({ tripId: 42, writeToken: "" }), null, "пустой токен записи — поездки нет");
+    eq(readTripHandle({ tripId: 42, writeToken: null }), null, "токен не строка — поездки нет");
+    eq(readTripHandle({ tripId: 42, writeToken: 7 }), null, "токен не строка — поездки нет");
+    eq(readTripHandle({ tripId: NaN, writeToken: "t" }), null, "номер NaN — поездки нет");
+    eq(readTripHandle({ tripId: 0, writeToken: "t" }), null, "нулевой номер — поездки нет");
+    eq(readTripHandle({ tripId: "42", writeToken: "t" }), null, "номер строкой — поездки нет");
+    // Старое чтение давало `NaN` и «undefined» — и поездка с ними не работала.
+    eq(Number.isNaN(Number({}.tripId)), true, "старое чтение давало NaN — и такая поездка не работала");
+  }
+
+  // 4. Список ссылок: мусор не роняет экран и не съедает хорошие строки.
+  {
+    eq(readShares(null).length, 0, "ответа нет — ссылок нет");
+    eq(readShares({}).length, 0, "ответ без полей — ссылок нет");
+    eq(readShares({ shares: "не массив" }).length, 0, "ответ без списка — ссылок нет");
+    eq(readShares({ shares: [{ id: 1 }, null, { label: "без номера" }] }).length, 1,
+      "одна негодная строка списка отброшена, хорошие остались");
+    eq(readShares({ shares: [{ id: 1 }, { id: 2 }] }).length, 2, "годный список ссылок прочитан целиком");
+  }
+
+  // 5. Переписка: тот же довод — мусор не роняет экран записи.
+  {
+    eq(readMessages(null).length, 0, "ответа нет — переписки нет");
+    eq(readMessages({ messages: "не массив" }).length, 0, "ответ без переписки — переписки нет");
+    eq(readMessages({ messages: [{ seq: 1, text: "я еду", at: "2026-12-05T00:00:00Z" }, null] }).length, 1,
+      "одна негодная строка переписки отброшена, хорошие остались");
+  }
+
+  // 6. Выданная ссылка: путь обязателен — ссылка без пути не открывается.
+  {
+    eq(readShare(null), null, "ответа нет — ссылки нет");
+    eq(readShare({}), null, "ответ без ссылки — ссылки нет");
+    eq(readShare({ share: { id: 1, path: null, label: null } }), null, "ссылка без пути — ссылки нет");
+    eq(readShare({ share: { id: 1, path: "", label: null } }), null, "ссылка с пустым путём — ссылки нет");
+    const s = readShare({ share: { id: 1, path: "/t/abc#def", label: "маме" } });
+    eq(s !== null, true, "выданная ссылка прочитана");
+    eq(s && s.path, "/t/abc#def", "путь ссылки взят из ответа");
   }
 }
 
