@@ -280,6 +280,21 @@ function codeOnly(text) {
     .join("\n");
 }
 
+/**
+ * Код без ХВОСТОВЫХ комментариев: `код // пояснение`.
+ *
+ * ⚠️ Зачем. Пояснение на хвосте строки осталось бы в тексте, и упоминание `limited(` в нём
+ * сочлось бы за потолок (то же, что для `toLocaleString` — §5.13). Снятие — тем же приёмом,
+ * что и у строк-комментариев (`codeOnly`), но по месту: хвостовой комментарий у кода есть,
+ * а следующая строка кода начинается заново.
+ */
+function withoutTailComments(code) {
+  return code
+    .split("\n")
+    .map((line) => line.replace(/(^|[^:])\/\/.*$/, "$1"))
+    .join("\n");
+}
+
 const SCAN_DIRS = ["lib", "collections", "components", "app", "scripts", "migrations"];
 
 const scanFiles = [];
@@ -2877,11 +2892,7 @@ for (const g of LIMIT_GROUPS) {
 
   // Хвостовые комментарии снимаем: строка кода с `// …` в конце осталась бы в тексте, и
   // упоминание `limited(` в пояснении сочлось бы за потолок.
-  const withoutTailComments = (code) =>
-    code
-      .split("\n")
-      .map((line) => line.replace(/(^|[^:])\/\/.*$/, "$1"))
-      .join("\n");
+  const stripTail = withoutTailComments;
 
   const offenders = [];
   let checked = 0;
@@ -2899,7 +2910,7 @@ for (const g of LIMIT_GROUPS) {
       exemptFiles += 1;
       continue;
     }
-    const code = withoutTailComments(codeByFile.get(file) ?? read(path.join(ROOT, file)));
+    const code = stripTail(codeByFile.get(file) ?? read(path.join(ROOT, file)));
     // Обработчики — по порядку в файле: тело каждого заканчивается там, где начинается
     // следующее объявление. Так потолок одной ветки не засчитывается другой.
     const marks = [...code.matchAll(/export\s+async\s+function\s+(GET|POST|PUT|PATCH|DELETE)\b/g)];
@@ -6444,6 +6455,27 @@ for (const g of LIMIT_GROUPS) {
     }
   }
 
+  /**
+   * Первый аргумент вызова потолка — разбором, а не регуляркой.
+   *
+   * ⚠️ Возвращает `null`, если первого аргумента-строки нет (переменная, вызов функции,
+   * склейка из нескольких выражений), иначе — `{ value, fixed }`, где `fixed` значит «аргумент
+   * ЦЕЛИКОМ строковый литерал БЕЗ подстановки», то есть ключ задаёт код, а не клиент.
+   *
+   * ⚠️ Почему разбор, а не регулярка. Кавычки бывают любые (в том числе обратные), а склейка
+   * (`"cmt:" + id`) фиксированным ключом НЕ является. Регулярка вида `limited("…")` пропускала
+   * обратные кавычки — и поломка проходила молча.
+   */
+  const firstKeyArg = (code, parenIndex) => {
+    const after = code.slice(parenIndex + 1);
+    const m = /^(\s*)(`|'|")([\s\S]*?)\2/.exec(after);
+    if (!m) return null;
+    // После литерала — запятая или скобка. Иначе это склейка («"cmt:" + id»), а у склейки
+    // клиентская часть есть, и такая полка поресурсная.
+    if (!/^\s*[,)]/.test(after.slice(m[0].length))) return null;
+    return { value: m[3], fixed: !m[3].includes("${") };
+  };
+
   // 2. Фиксированный ключ — это общая полка, и место ей у `limitedSite`.
   //
   // ⚠️ Почему по форме, а не по списку: список полок завтра изменится, а правило — нет. Ключ
@@ -6456,8 +6488,10 @@ for (const g of LIMIT_GROUPS) {
   for (const [f, code] of codeByFile) {
     if (f === OWNER) continue;
     if (f.startsWith("scripts/")) continue;
-    if (/limited\(\s*(?:"[^"${]*"|'[^'${]*')/.test(code)) {
-      fixed.push(`${f}: фиксированный ключ у поресурсного потолка`);
+    const clean = withoutTailComments(code);
+    for (const call of clean.matchAll(/(?<![A-Za-z0-9_$])limited\(/g)) {
+      const key = firstKeyArg(clean, call.index + call[0].length - 1);
+      if (key !== null && key.fixed) fixed.push(`${f}: фиксированный ключ у поресурсного потолка`);
     }
   }
   if (fixed.length === 0) {
@@ -6470,14 +6504,23 @@ for (const g of LIMIT_GROUPS) {
   }
 
   // 3. Общая полка — ключ фиксированный: клиентской части у неё быть не может.
+  //
+  // ⚠️ И форма ключа: «<правило>:<полка>» («cmt:all», «cmt-feed:all», «orgs:query»). Опечатка
+  // в имени полки разъединила бы сайт на ДВЕ полки с половинным потолком — и заметить это
+  // можно только глазами, а правило проверяется гейтом.
   const notFixed = [];
   for (const [f, code] of codeByFile) {
     if (f === OWNER) continue;
     if (f.startsWith("scripts/")) continue;
-    for (const call of code.matchAll(/limitedSite\(/g)) {
-      const arg = code.slice(call.index, call.index + 160);
-      if (!/^limitedSite\(\s*(?:"[^"${]*"|'[^'${]*'|`[^`${]*`)/.test(arg)) {
+    const clean = withoutTailComments(code);
+    for (const call of clean.matchAll(/(?<![A-Za-z0-9_$])limitedSite\(/g)) {
+      const key = firstKeyArg(clean, call.index + call[0].length - 1);
+      if (key === null || !key.fixed) {
         notFixed.push(`${f}: у общей полки ключ не фиксированный`);
+        continue;
+      }
+      if (!/^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$/.test(key.value)) {
+        notFixed.push(`${f}: ключ общей полки «${key.value}» не вида «<правило>:<полка>»`);
       }
     }
   }

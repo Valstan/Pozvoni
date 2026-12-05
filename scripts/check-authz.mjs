@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { esaLinkAllowed } from "../lib/esa-link-rule.ts";
 import { Users } from "../collections/Users.ts";
 import { Entries } from "../collections/Entries.ts";
-import { limited, limitedSite, rateLimitSize, siteLimitSize } from "../lib/rate-limit.ts";
+import { limited, limitedSite, rateLimitSize, siteLimitSize, MAX_SITE_KEYS } from "../lib/rate-limit.ts";
 import { chargeCardBudget } from "../lib/card-limit.ts";
 import { isOwnCard, ownerIdOf } from "../lib/entry-owner.ts";
 import { judgeOrigin } from "../lib/request-origin.ts";
@@ -320,12 +320,14 @@ eq(own.has("/api/[...slug]"), true, "сборка: catch-all Payload на мес
   eq(limitedSite(SHELF, MAXH, HOUR, t), true, "общая полка: потолок сработал");
 
   // Флуд по тысячам чужих ключей — то, чем лимиты обнуляли раньше. Общую полку он не трогает.
+  const siteBefore = siteLimitSize();
   for (let i = 0; i < 6000; i++) limited(`гейт-мусор:${i}`, 1, 60_000, t + i);
 
   eq(limitedSite(SHELF, MAXH, HOUR, t + 7000), true,
     "общая полка: флуд по чужим ключам не обнулил счётчик сайта");
   eq(rateLimitSize() <= 5000 + 1, true, `общая полка: память ограничена (${rateLimitSize()} ключей)`);
-  eq(siteLimitSize() >= 1, true, `общая полка: полки живут в своей карте (${siteLimitSize()})`);
+  eq(siteLimitSize(), siteBefore, "общая полка: флуд по чужим ключам не завёл новых полок");
+  eq(siteLimitSize() <= MAX_SITE_KEYS, true, `общая полка: карта полок ограничена (${siteLimitSize()})`);
 }
 
 // ── 7. Владелец не оценивает свою карточку ──────────────────────────────────────────────
