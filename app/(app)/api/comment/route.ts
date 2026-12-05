@@ -10,6 +10,9 @@ import {
   phoneKeysOf,
   removeOwnComment,
   reportComment,
+  type CommentActionAnswer,
+  type CommentFeedAnswer,
+  type CommentItem,
 } from "@/lib/comments";
 // ⚠️ Слова отказа и тип причины — у ВЛАДЕЛЬЦА (`lib/comment-text.ts`). Раньше `BadText`
 // брался из `@/lib/comments`, а тот модуль переэкспортировал его из владельца: у правила
@@ -93,8 +96,12 @@ export async function GET(request: Request) {
   const entry = charged.card;
 
   const limit = before === null ? PAGE_FIRST : PAGE_MORE;
-  const rows = await listComments(entryId, phoneKeysOf(entry.phones), before, limit + 1);
-  return json({ items: rows.slice(0, limit), more: rows.length > limit });
+  const rows: CommentItem[] = await listComments(entryId, phoneKeysOf(entry.phones), before, limit + 1);
+  // ⚠️ Форма ответа — у владельца (`CommentFeedAnswer`, `lib/comments.ts`), и роут НАЗЫВАЕТ
+  // её: иначе ответ и форма разошлись бы, а TypeScript проверил бы ответ по копии у
+  // потребителя, а не по той, которую сервер шлёт на самом деле.
+  const answer: CommentFeedAnswer = { items: rows.slice(0, limit), more: rows.length > limit };
+  return json(answer);
 }
 
 export async function POST(request: Request) {
@@ -126,16 +133,19 @@ export async function POST(request: Request) {
         return bad("Слишком много жалоб подряд — попробуйте позже.", 429);
       }
       const r = await reportComment(commentId, installId);
-      return r === "not_found"
-        ? bad("Комментарий не найден.", 404)
-        : json({ ok: true, hidden: r === "hidden" });
+      if (r === "not_found") {
+        return bad("Комментарий не найден.", 404);
+      }
+      const answer: CommentActionAnswer = { ok: true, hidden: r === "hidden" };
+      return json(answer);
     }
     const r = await removeOwnComment(commentId, installId);
     if (r === "not_found") return bad("Комментарий не найден.", 404);
     if (r === "not_yours") {
       return bad("Удалить можно только свой комментарий — с того же устройства, где писали.", 403);
     }
-    return json({ ok: true });
+    const answer: CommentActionAnswer = { ok: true };
+    return json(answer);
   }
 
   if (action !== "add") return bad("Неизвестное действие.");
@@ -144,7 +154,10 @@ export async function POST(request: Request) {
   // (`lib/request-input.ts`); здесь оно было второй копией, написанной иначе. Имя поля —
   // тоже у владельца (`HONEYPOT_FIELD`), как и разметка поля в форме
   // (`components/Honeypot.tsx`).
-  if (honeypotFilled(body[HONEYPOT_FIELD])) return json({ ok: true });
+  if (honeypotFilled(body[HONEYPOT_FIELD])) {
+    const answer: CommentActionAnswer = { ok: true };
+    return json(answer);
+  }
 
   const entryId = idOf(body.entryId);
   if (entryId === null) return bad("Нужен entryId.");
@@ -185,5 +198,6 @@ export async function POST(request: Request) {
   const text = textOf(body.text, 2000);
   const r = await addComment(entryId, key, text, installId);
   if (!r.ok) return bad(SAID[r.reason], r.reason === "too_many" ? 429 : 400);
-  return json({ ok: true, id: r.id });
+  const answer: CommentActionAnswer = { ok: true, id: r.id };
+  return json(answer);
 }

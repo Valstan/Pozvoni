@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { publishedOrgs } from "@/lib/org-cache";
-import { searchOrgs, type OrgSuggestion } from "@/lib/org-search";
+import { searchOrgs, type OrgAnswer, type OrgSuggestion } from "@/lib/org-search";
 import { limited } from "@/lib/rate-limit";
 import { CATEGORIES } from "@/lib/sites";
 import { MAX_ORG_QUERY } from "@/lib/form-limits";
@@ -31,7 +31,10 @@ export async function GET(request: Request) {
   const cat = url.searchParams.get("category");
   const category = CATEGORIES.find((c) => c === cat);
 
-  if (q.trim().length < 2) return NextResponse.json({ hits: [] }, { headers: noStore });
+  if (q.trim().length < 2) {
+    const answer: OrgAnswer = { hits: [] };
+    return NextResponse.json(answer, { headers: noStore });
+  }
 
   // ⚠️ Отказ по лимиту — 429 с пометкой, а НЕ пустой список со статусом 200. Тихая пустота
   // ровно та ситуация, ради предотвращения которой подсказки и делаются: человек не увидел
@@ -39,7 +42,8 @@ export async function GET(request: Request) {
   // Ключ — ресурс, не клиент: адресов посетителей у приложения нет. 600 в минуту при
   // дебаунсе 180 мс держат десятки одновременно печатающих.
   if (limited("orgs:query", 600)) {
-    return NextResponse.json({ hits: [], throttled: true }, { status: 429, headers: noStore });
+    const answer: OrgAnswer = { hits: [], throttled: true };
+    return NextResponse.json(answer, { status: 429, headers: noStore });
   }
 
   try {
@@ -51,8 +55,10 @@ export async function GET(request: Request) {
     // человек видит. Оценка ранжирования (`score`) — служебная и в браузер не уходит:
     // её нет в возвращаемом типе, и вытащить её отсюда нечем.
     const hits: OrgSuggestion[] = searchOrgs(await publishedOrgs(), q, category);
-    return NextResponse.json({ hits }, { headers: noStore });
+    const answer: OrgAnswer = { hits };
+    return NextResponse.json(answer, { headers: noStore });
   } catch {
-    return NextResponse.json({ hits: [], unavailable: true }, { status: 503, headers: noStore });
+    const answer: OrgAnswer = { hits: [], unavailable: true };
+    return NextResponse.json(answer, { status: 503, headers: noStore });
   }
 }

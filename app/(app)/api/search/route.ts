@@ -6,7 +6,7 @@ import { MAX_ADDRESS_QUERY } from "@/lib/form-limits";
 // сервер на самом деле шлёт.
 // ⚠️ Импорт ТИПОВОЙ: сам модуль читает справочник с диска (`node:fs`), а в браузер ему
 // нельзя — типовая часть импорта стирается сборщиком целиком.
-import { search, type Hit } from "@/lib/addresses";
+import { search, type Hit, type SearchAnswer } from "@/lib/addresses";
 
 // Поиск адреса — серверный, как и задумано в M0.B §6: наружу не уходит ни один
 // запрос, справочник наш. Логировать эти запросы нельзя (M0.A §2.3 запрещает
@@ -23,7 +23,8 @@ export async function GET(request: Request) {
 
   // Слишком короткий запрос — пустой ответ, и это дешёво: ничего не ищем.
   if (q.trim().length < 2) {
-    return NextResponse.json({ hits: [] }, { headers: { "Cache-Control": "no-store" } });
+    const answer: SearchAnswer = { hits: [] };
+    return NextResponse.json(answer, { headers: { "Cache-Control": "no-store" } });
   }
 
   // ⚠️ Потолка не было вовсе — единственный публичный эндпоинт приложения без него
@@ -39,20 +40,19 @@ export async function GET(request: Request) {
   // как «в Малмыже такого адреса нет», и человек сказал бы «ну не бывает» вместо «попробуйте
   // ещё раз». Клиент на 429 честно пишет, что поиск сейчас недоступен.
   if (limited("search:all", 600)) {
-    return NextResponse.json(
-      { hits: [], throttled: true },
-      { status: 429, headers: { "Cache-Control": "no-store" } },
-    );
+    const answer: SearchAnswer = { hits: [], throttled: true };
+    return NextResponse.json(answer, {
+      status: 429,
+      headers: { "Cache-Control": "no-store" },
+    });
   }
 
   const hits: Hit[] = await search(q);
+  const answer: SearchAnswer = { hits };
 
-  return NextResponse.json(
-    { hits },
-    {
-      headers: {
-        "Cache-Control": "no-store",
-      },
+  return NextResponse.json(answer, {
+    headers: {
+      "Cache-Control": "no-store",
     },
-  );
+  });
 }

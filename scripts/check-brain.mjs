@@ -4765,6 +4765,73 @@ for (const g of LIMIT_GROUPS) {
       ["components/OrgPicker.tsx", "components/SuggestForm.tsx"],
       "app/(app)/api/orgs/route.ts",
     ],
+    // ⚠️ ФОРМА ОТВЕТА (а не только её содержимое). Пока в списке были только два контракта —
+    // подсказка адреса и подсказка организации, — а остальные ответы (лента комментариев,
+    // голос, оценка, вид поездки) писались формой ВДВАЖДЫ: в роуте, как сервер кладёт, и в
+    // компоненте, как браузер читает. Про формы, которые УЖЕ расходились, линза писала
+    // отдельно (см. §5.45 в тексте), но гейт молчал — потому что контракта в списке не было.
+    //
+    // Копия формы в компоненте — это ровно тот класс, что линза называет «правка в одном
+    // месте ничего не скажет остальным», только формой: вместо двух правил — две ФОРМЫ.
+    [
+      "SearchAnswer",
+      "lib/addresses.ts",
+      "@/lib/addresses",
+      ["components/AddressSearch.tsx"],
+      "app/(app)/api/search/route.ts",
+    ],
+    [
+      "OrgAnswer",
+      "lib/org-search.ts",
+      "@/lib/org-search",
+      ["components/OrgPicker.tsx"],
+      "app/(app)/api/orgs/route.ts",
+    ],
+    [
+      "KarmaAnswer",
+      "lib/karma.ts",
+      "@/lib/karma",
+      ["components/KarmaVote.tsx"],
+      "app/(app)/api/karma/route.ts",
+    ],
+    [
+      "RateAnswer",
+      "lib/ratings.ts",
+      "@/lib/ratings",
+      ["components/RateWidget.tsx"],
+      "app/(app)/api/rate/route.ts",
+    ],
+    [
+      "CommentFeedAnswer",
+      "lib/comments.ts",
+      "@/lib/comments",
+      ["components/EntryComments.tsx"],
+      "app/(app)/api/comment/route.ts",
+    ],
+    [
+      "CommentActionAnswer",
+      "lib/comments.ts",
+      "@/lib/comments",
+      ["components/EntryComments.tsx"],
+      "app/(app)/api/comment/route.ts",
+    ],
+    [
+      "CommentItem",
+      "lib/comments.ts",
+      "@/lib/comments",
+      ["components/EntryComments.tsx"],
+      "app/(app)/api/comment/route.ts",
+    ],
+    // ⚠️ Вид поездки — владелец у него был (`ShareView`, `lib/track-share.ts`), а в списке
+    // контрактов его не было: гейт проверял «объявлено один раз» только для двух форм, и
+    // копия `ShareView` в компоненте прошла бы молча.
+    [
+      "ShareView",
+      "lib/track-share.ts",
+      "@/lib/track-share",
+      ["components/TripView.tsx"],
+      "app/(app)/api/t/[lookup]/route.ts",
+    ],
   ];
 
   /** Объявление типа — экспортируемое или локальное, `type` или `interface`. */
@@ -5115,6 +5182,101 @@ for (const g of LIMIT_GROUPS) {
       "правило: тело запроса — одно — " + problems.join("; ") +
         " — тело, которое не объект, снова окажется под чтением поля, и публичный эндпоинт " +
         "ответит пятисоткой вместо отказа",
+    );
+  }
+}
+
+// ── 5.48 Тело ответа: одно чтение ──────────────────────────────────────────────────────
+//
+// ⚠️ Что здесь. «Прочитать тело ОТВЕТА» — правило одно на продукт, и владелец у него один:
+// `readAnswerBody` (`lib/answer.ts`). Пока правила не было, тело ответа читали ДЕСЯТЬ раз в
+// ВОСЬМИ компонентах, и каждое место писало своё:
+//
+//   const j = (await r.json()) as { error?: string };
+//
+// Это зеркало §5.47 (тело ЗАПРОСА): там одиннадцать роутов читали тело запроса, здесь —
+// десять мест читают тело ответа. И разъезд был ТЕМ ЖЕ, с той же общей причиной:
+//
+// ⚠️ Чем это грозило.
+//
+//   • ТЕЛО-`null`. `response.json()` разбирает тело БЕЗ ОШИБКИ, если тело — JSON-литерал
+//     `null` (`null` ведь тоже валидный JSON), и возвращает `null`, а не объект. Приведение
+//     `as {…}` — ложь времени компиляции: в рантайме тело — `null`, и следующая строка
+//     (`j.error`) бросала `TypeError`. Исключение ловил ВНЕШНИЙ `catch` — тот, что честно
+//     различает «связь оборвалась». То есть сервер ОТВЕТИЛ, а человек читал «нет связи».
+//   • ТЕЛО-НЕ-JSON. Ответ промежуточного узла (HTML-страница ошибки) не разбирается вовсе,
+//     и `r.json()` бросает — в том числе в ветке отказа, где причина отказа («Слишком часто
+//     — попробуйте позже») терялась, а человек получал «нет связи».
+//   • ФОРМА ОТВЕТА — вторым текстом. Писалась и в роуте (как сервер кладёт), и в компоненте
+//     (как браузер читает); см. §5.45, где теперь перечислены и формы ответов.
+//
+// ⚠️ Проверка идёт по ВСЕМ файлам (тот же урок, что в §5.36, §5.38, §5.39, §5.44, §5.45,
+// §5.46 и §5.47). Список потребителей закрытый, но он говорит лишь о том, что владельца
+// ЗАБЫТЬ НЕЛЬЗЯ: забытый потребитель — это тело, прочитанное мимо правила.
+//
+// Проверяет три вещи:
+//
+//   1. в `components/` и `app/` нет ни одного прямого разбора тела (`.json()`);
+//   2. в `lib/` прямой разбор тела ОТВЕТА — только у владельца (тело ЗАПРОСА — другое
+//      правило и другой владелец: `lib/request-input.ts`);
+//   3. каждый потребитель берёт правило у владельца и вызывает его.
+{
+  const ANSWER_OWNER = "lib/answer.ts";
+  const REQUEST_OWNER = "lib/request-input.ts";
+
+  const ANSWER_READERS = [
+    "components/AddressSearch.tsx",
+    "components/EntryComments.tsx",
+    "components/KarmaVote.tsx",
+    "components/OrgPicker.tsx",
+    "components/RateWidget.tsx",
+    "components/SuggestForm.tsx",
+    "components/TripRecorder.tsx",
+    "components/TripView.tsx",
+    "lib/client-post.ts",
+    "lib/oidc.ts",
+  ];
+
+  // 1 и 2. Прямой разбор тела — только у владельцев.
+  //
+  // ⚠️ Игла — `\.json\(\)`, а не `res\.json\(\)`: имя переменной может быть любым (`r`,
+  // `res`, `response`), и закрытая игла пропустила бы копию. `NextResponse.json({…})` под
+  // иглу не попадает: там скобки не пустые.
+  const directReads = [];
+  for (const [f, code] of codeByFile) {
+    if (f === ANSWER_OWNER || f === REQUEST_OWNER) continue;
+    if (!f.startsWith("lib/") && !f.startsWith("components/") && !f.startsWith("app/")) continue;
+    if (/\.json\(\)/.test(code)) directReads.push(`${f}: свой разбор тела ответа`);
+  }
+
+  // 3. Потребители берут правило у владельца и вызывают его.
+  const notFromOwner = [];
+  for (const f of ANSWER_READERS) {
+    const code = codeByFile.get(f);
+    if (code === undefined) {
+      notFromOwner.push(`${f}: файла нет`);
+      continue;
+    }
+    if (!/from\s+["'](?:@\/lib\/answer|\.\/answer\.ts)["']/.test(code)) {
+      notFromOwner.push(`${f}: правило не берётся у владельца`);
+    } else if (!/\breadAnswerBody\s*(?:<[^>]*>)?\s*\(/.test(code)) {
+      // ⚠️ Игла с обобщением: `readAnswerBody<SearchAnswer>(r)` — форма с именем контракта
+      // впереди скобок. Игла без него пропустила бы потребителя, который взял правило у
+      // владельца, но НИ РАЗУ его не вызвал.
+      notFromOwner.push(`${f}: владелец не вызван`);
+    }
+  }
+
+  const problems = [...directReads, ...notFromOwner];
+  if (problems.length === 0) {
+    ok(
+      "правило: тело ответа — одно (владелец читает, потребители берут у него — копий нет, " +
+        "искано по ВСЕМ файлам)",
+    );
+  } else {
+    fail(
+      "правило: тело ответа — одно — " + problems.join("; ") +
+        " — сервер ответит, а человек прочитает «нет связи», и причина отказа потеряется",
     );
   }
 }

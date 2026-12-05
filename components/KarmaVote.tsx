@@ -3,7 +3,10 @@
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { installId } from "@/lib/install-id";
 import { ORG_KEY, phoneKey } from "@/lib/phone-key";
-import type { KarmaCount } from "@/lib/karma";
+import type { KarmaAnswer, KarmaCount } from "@/lib/karma";
+// Чтение тела ответа и причина отказа — у владельца (`lib/answer.ts`): правило одно на
+// продукт, и своя копия `r.json()` стояла здесь.
+import { errorText, readAnswerBody } from "@/lib/answer";
 import { pressVote, readKarmaAnswer, type KarmaTally, type KarmaView } from "@/lib/karma-client";
 
 // Плюс-минус у организации и у каждого номера (решение владельца 2026-09-10). Без входа:
@@ -116,11 +119,17 @@ export default function KarmaVote({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ entryId, phone, value, installId: installId() }),
       });
-      const j = (await r.json()) as { error?: string };
+      // ⚠️ Тело ответа читается общим правилом (`readAnswerBody`, `lib/answer.ts`), а формой
+      // ответа — формой владельца (`KarmaAnswer`, `lib/karma.ts`). Своя копия того и
+      // другого стояла здесь: `await r.json()` разбирает тело-`null` без ошибки, и следующая
+      // строка (`j.error`) бросала `TypeError` — а ловил её ВНЕШНИЙ `catch`, тот, что
+      // различает «связь оборвалась». То есть сервер ОТВЕТИЛ отказом, а человек читал
+      // «нет связи» — и причина отказа («Слишком часто — попробуйте позже») терялась.
+      const body = await readAnswerBody<KarmaAnswer>(r);
       if (!r.ok) {
         setTally(before.tally);
         writeMine(key, before.mine);
-        setNote(j.error ?? "не принято");
+        setNote(errorText(body) ?? "не принято");
         return;
       }
       // ⚠️ Сервер — источник правды: и про ИТОГ, и про голос человека.
@@ -129,7 +138,7 @@ export default function KarmaVote({
       // `crowd.karma`, и только он знает, что было с голосом до нажатия. Прежде виджет
       // считал итог сам, по памяти о своём голосе, — и после расхождения этой памяти с
       // базой на карточке оставался «+1», которого в базе нет.
-      const answer = readKarmaAnswer(j);
+      const answer = readKarmaAnswer(body);
       if (!answer) {
         // Ответа о карме нет — доверять нечему: отклик оставляем, но говорим честно.
         setNote("ответ сервера без итога — число на карточке может быть неточным");

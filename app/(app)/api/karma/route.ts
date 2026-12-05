@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { karmaReady, karmaTally, vote, type Vote } from "@/lib/karma";
+import { karmaReady, karmaTally, vote, type KarmaAnswer, type Vote } from "@/lib/karma";
 import { publishedEntry } from "@/lib/published-entry";
 import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
@@ -85,10 +85,14 @@ export async function POST(request: Request) {
   // (обрыв связи в момент голосования, недоступное хранилище), как на карточке оставался
   // «+1», которого в базе нет. Разбор — `lib/karma-client.ts`.
   const tally = await karmaTally(entryId, phoneKey(phone));
-  return NextResponse.json({
+  // ⚠️ Форма ответа — у владельца (`KarmaAnswer`, `lib/karma.ts`), и роут НАЗЫВАЕТ её:
+  // иначе ответ и форма разошлись бы, а TypeScript проверил бы ответ по копии у
+  // потребителя, а не по той, которую сервер шлёт на самом деле.
+  const answer: KarmaAnswer = {
     ok: true,
     state: r === "cleared" ? 0 : value,
     up: tally.up,
     down: tally.down,
-  });
+  };
+  return NextResponse.json(answer);
 }

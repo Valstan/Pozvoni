@@ -12,6 +12,9 @@ import { HONEYPOT_FIELD } from "@/lib/request-input";
 // компонента подсказок: контракт «сервер ↔ браузер» жил в двух местах, и правка одного
 // не говорила бы другому.
 import type { OrgSuggestion } from "@/lib/org-search";
+// Чтение тела ответа и причина отказа — у владельца (`lib/answer.ts`): правило одно на
+// продукт, и своя копия `r.json()` стояла здесь.
+import { errorText, readAnswerBody } from "@/lib/answer";
 
 // Форма «предложить номер». Предложение уходит на проверку и публикуется только после
 // решения персонала — форма честно говорит об этом человеку.
@@ -100,9 +103,14 @@ export default function SuggestForm({
           [HONEYPOT_FIELD]: trap,
         }),
       });
-      const json = (await r.json()) as { error?: string };
+      const body = await readAnswerBody(r);
       if (!r.ok) {
-        setMessage(json.error ?? "Не получилось отправить.");
+        // ⚠️ Причина отказа — общим правилом (`errorText`, `lib/answer.ts`): сервер
+        // ответил, и его слова доходят до человека. Раньше тело читалось своей копией
+        // правила, а при ответе без тела (`null`) строка `json.error` бросала `TypeError` —
+        // и ловил её ВНЕШНИЙ `catch`, тот, что различает «связь оборвалась». То есть сервер
+        // ОТВЕТИЛ отказом, а человек читал «проверьте связь».
+        setMessage(errorText(body) ?? "Не получилось отправить.");
         setState("error");
         return;
       }

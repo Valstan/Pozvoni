@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { parseLookup, parseVerifier, resolveShare, shareLimitKey } from "@/lib/track-share";
+import { parseLookup, parseVerifier, resolveShare, shareLimitKey, type ShareView } from "@/lib/track-share";
 import { readJsonBody } from "@/lib/request-input";
 import { sessionUserId } from "@/lib/session";
 import { limited } from "@/lib/rate-limit";
@@ -59,5 +59,9 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
     const status = r.reason === "revoked" ? 410 : 404;
     return NextResponse.json({ error: r.reason === "revoked" ? "revoked" : "not_found" }, { status, headers });
   }
-  return NextResponse.json(r.view, { headers });
+  // ⚠️ Форма ответа — у владельца (`ShareView`, `lib/track-share.ts`), и роут НАЗЫВАЕТ её:
+  // иначе ответ и форма разошлись бы, а TypeScript проверил бы ответ по копии у
+  // потребителя, а не по той, которую сервер шлёт на самом деле.
+  const answer: ShareView = r.view;
+  return NextResponse.json(answer, { headers });
 }
