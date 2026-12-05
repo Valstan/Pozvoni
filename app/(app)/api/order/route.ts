@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createRequest, marketReady } from "@/lib/market";
+import { createRequest, marketReady, type OrderAnswer } from "@/lib/market";
 import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
 import { publishedEntry } from "@/lib/published-entry";
@@ -18,6 +18,20 @@ import { refusal } from "@/lib/refusal";
 
 export const dynamic = "force-dynamic";
 
+/**
+ * Ответ — ФОРМОЙ владельца (`OrderAnswer`, `lib/market.ts`).
+ *
+ * ⚠️ Формы ответа не было нигде: роут отдавал `{ ok: true, id }` по памяти, а
+ * `NextResponse.json()` принимает `any` — то есть TypeScript тело НЕ проверял вовсе.
+ *
+ * ⚠️ И в теле был МЁРТВЫЙ ПОЛЕ: `id` номера вызова. Читателей у него не было ни одного
+ * (проверено поиском по всем файлам: `/api/order` зовёт только `components/EntryActions.tsx`,
+ * а тот читает лишь `ok`/`error`), — а держать поле, которое никто не читает, значит читать
+ * его как часть контракта. Тот же довод, что и у поля `state` в ответе `/api/claim`: поле
+ * убрано, тело ответа — `{ ok: true }`.
+ */
+const answer = (a: OrderAnswer): NextResponse => NextResponse.json(a);
+
 export async function POST(request: Request) {
   // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): тела нет — отказ
   // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
@@ -28,7 +42,7 @@ export async function POST(request: Request) {
   // (`lib/request-input.ts`); здесь оно было второй копией. Имя поля — тоже у владельца
   // (`HONEYPOT_FIELD`): форма рисует поле под тем же именем, и разойтись они могут только
   // молча — ловушка отвечает «как будто всё хорошо», чтобы бот не узнал, что его поймали.
-  if (honeypotFilled(body[HONEYPOT_FIELD])) return NextResponse.json({ ok: true });
+  if (honeypotFilled(body[HONEYPOT_FIELD])) return answer({ ok: true });
 
   const entryId = idOf(body.entryId);
   // ⚠️ Границы полей — общими правилами (`lib/form-limits.ts`): те же числа стоят в форме
@@ -83,6 +97,10 @@ export async function POST(request: Request) {
     if (user) customerUserId = Number(user.id);
   } catch { /* гость */ }
 
-  const id = await createRequest({ entryId, customerUserId, address, lat, lng, phone, note });
-  return NextResponse.json({ ok: true, id });
+  // ⚠️ Номер вызова (`id`) в ответ НЕ выносится: читателей у него не было ни одного (см.
+  // форму владельца выше), а держать поле, которое никто не читает, значит читать его как
+  // часть контракта. Поведение прежнее: человек по-прежнему видит «Вызов отправлен — вам
+  // перезвонят.».
+  await createRequest({ entryId, customerUserId, address, lat, lng, phone, note });
+  return answer({ ok: true });
 }

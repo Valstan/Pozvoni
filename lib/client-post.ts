@@ -55,10 +55,16 @@ export type PostTexts = {
  * отказа нет вовсе — и потребитель обязан это видеть без проверки на `null`. Иначе
  * «причина отказа» была бы строкой, которой может не быть, — и её пришлось бы подставлять
  * запасным текстом в ДВУХ местах (в ветке отказа и в ветке успеха).
+ *
+ * ⚠️ `body` — ТИПА формы ответа, а не `Record<string, unknown>`. Потребитель называет форму
+ * (`postJson<CabinetAnswer>(…)`), и тело приходит к нему уже той формой, которую сервер шлёт,
+ * — то есть TypeScript проверяет ответ по форме ВЛАДЕЛЬЦА, а не по копии в компоненте
+ * (`r.body as { result?: string }` — ровно та копия, ради которой существует §5.45).
  */
-export type PostOutcome =
-  | { ok: true; body: Record<string, unknown>; error: null; offline: false }
-  | { ok: false; body: Record<string, unknown>; error: string; offline: boolean };
+export type PostOutcome<T> =
+  | { ok: true; body: T; error: null; offline: false }
+  | { ok: false; body: T; error: string; offline: boolean };
+
 
 const DEFAULT_NOT_OK = "не получилось — попробуйте ещё раз";
 const DEFAULT_OFFLINE = "нет связи — попробуйте ещё раз";
@@ -76,7 +82,7 @@ export type PostOptions = {
 };
 
 /**
- * Тело ответа — объект с полями.
+ * Тело ответа — формой контракта.
  *
  * ⚠️ Чтение тела — у владельца (`readAnswerBody`, `lib/answer.ts`): правило одно на
  * продукт. Здесь оно было написано ВТОРЫМ — своей копией, и разъезд был ровно тот, что
@@ -91,8 +97,8 @@ export type PostOptions = {
  * ⚠️ Массив и примитив — тоже пустой объект: именованные чтения у них дают `undefined`,
  * ровно как у пустого объекта. Ни один потребитель не читает тело по индексу.
  */
-async function readResponseBody(r: Response): Promise<Record<string, unknown>> {
-  return (await readAnswerBody(r)) ?? {};
+async function readResponseBody<T extends object>(r: Response): Promise<T> {
+  return ((await readAnswerBody<T>(r)) ?? {}) as T;
 }
 
 /**
@@ -104,13 +110,19 @@ async function readResponseBody(r: Response): Promise<Record<string, unknown>> {
  *
  * ⚠️ Обрыв связи — не «не получилось», а отдельный исход (`offline`): это разные ситуации,
  * и человеку нужны разные слова.
+ *
+ * ⚠️ `T` — форма ответа по контракту: потребитель называет её типом из модуля-владельца
+ * (`postJson<CabinetAnswer>(…)`), и тело приходит к нему ТОЙ формой, которую сервер шлёт.
+ * Без этого потребитель приводил тело к СВОЕЙ копии формы руками
+ * (`r.body as { result?: string }`) — и TypeScript проверял ответ по копии, а не по той
+ * форме, что на самом деле уходит в браузер.
  */
-export async function postJson(
+export async function postJson<T extends object = Record<string, unknown>>(
   url: string,
   payload: Record<string, unknown>,
   texts: PostTexts = {},
   options: PostOptions = {},
-): Promise<PostOutcome> {
+): Promise<PostOutcome<T>> {
   try {
     const r = await fetch(url, {
       method: "POST",
@@ -119,7 +131,7 @@ export async function postJson(
       keepalive: options.keepalive === true,
       body: JSON.stringify(payload),
     });
-    const body = await readResponseBody(r);
+    const body = await readResponseBody<T>(r);
     if (!r.ok) {
       return {
         ok: false,
@@ -135,6 +147,6 @@ export async function postJson(
   } catch {
     // Связь оборвалась: ответа не было. Причина отказа тут не «сервер отказал» — сервера
     // не было, — и слова нужны другие.
-    return { ok: false, body: {}, error: texts.offline ?? DEFAULT_OFFLINE, offline: true };
+    return { ok: false, body: {} as T, error: texts.offline ?? DEFAULT_OFFLINE, offline: true };
   }
 }

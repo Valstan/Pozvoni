@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { crowdReady, recordAnswer, recordCall, type Outcome } from "@/lib/crowd-signals";
+import { crowdReady, recordAnswer, recordCall, type Outcome, type SignalAnswer } from "@/lib/crowd-signals";
 import { publishedEntry } from "@/lib/published-entry";
 import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
@@ -14,6 +14,14 @@ import { refusal } from "@/lib/refusal";
 // и непроверенным номерам сигналов нет.
 
 export const dynamic = "force-dynamic";
+
+/**
+ * Ответ — ФОРМОЙ владельца (`SignalAnswer`, `lib/crowd-signals.ts`).
+ *
+ * ⚠️ Формы ответа не было нигде: роут отдавал `{ ok: true }` по памяти, а
+ * `NextResponse.json()` принимает `any` — то есть TypeScript тело НЕ проверял вовсе.
+ */
+const answer = (a: SignalAnswer): NextResponse => NextResponse.json(a);
 
 export async function POST(request: Request) {
   // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): тела нет — отказ
@@ -51,14 +59,14 @@ export async function POST(request: Request) {
 
   if (body.action === "call") {
     await recordCall(entryId, installId);
-    return NextResponse.json({ ok: true });
+    return answer({ ok: true });
   }
 
   if (body.action === "answer") {
     const outcome: Outcome =
       body.outcome === "answered" ? "answered" : body.outcome === "no_answer" ? "no_answer" : "unknown";
     await recordAnswer(entryId, installId, outcome, body.priceMismatch === true);
-    return NextResponse.json({ ok: true });
+    return answer({ ok: true });
   }
 
   return refusal("Неизвестное действие.");

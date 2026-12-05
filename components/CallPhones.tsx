@@ -6,6 +6,10 @@ import { installId } from "@/lib/install-id";
 import { phoneKey, isRealPhone, telHref } from "@/lib/phone-key";
 import { postJson } from "@/lib/client-post";
 import type { KarmaCount } from "@/lib/karma";
+// Форма ответа отметки — у владельца (`lib/crowd-signals.ts`): формы ответа не было нигде, а
+// роут отдавал `{ ok: true }` по памяти — и `NextResponse.json()` принимает `any`, то есть
+// TypeScript тело НЕ проверял вовсе.
+import type { SignalAnswer } from "@/lib/crowd-signals";
 
 // Телефоны карточки с вопросом «дозвонились?» после звонка (спринт 5).
 //
@@ -66,7 +70,7 @@ export default function CallPhones({
   const [note, setNote] = useState<string | null>(null);
 
   const post = (body: Record<string, unknown>) =>
-    postJson(
+    postJson<SignalAnswer>(
       "/api/signal",
       { ...body, entryId, installId: installId() },
       {

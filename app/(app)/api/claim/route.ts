@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createClaim, marketReady } from "@/lib/market";
+import { createClaim, marketReady, type ClaimAnswer } from "@/lib/market";
 import { limited } from "@/lib/rate-limit";
 import { publishedEntry } from "@/lib/published-entry";
 import { idOf, readJsonBody } from "@/lib/request-input";
@@ -13,6 +13,16 @@ import { refusal } from "@/lib/refusal";
 // и таких копий было шесть.
 
 export const dynamic = "force-dynamic";
+
+/**
+ * Ответ — ФОРМОЙ владельца (`ClaimAnswer`, `lib/market.ts`).
+ *
+ * ⚠️ Формы ответа не было нигде: роут отдавал `{ ok: true, status }` по памяти, а
+ * `NextResponse.json()` принимает `any` — то есть TypeScript тело НЕ проверял вовсе, — а
+ * браузер (`components/EntryActions.tsx`) читал поле по КОПИИ формы
+ * (`r.body as { status?: number }`).
+ */
+const answer = (a: ClaimAnswer): NextResponse => NextResponse.json(a);
 
 export async function POST(request: Request) {
   // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): тела нет — отказ
@@ -54,5 +64,5 @@ export async function POST(request: Request) {
   // Теперь сервер отдаёт состояние заявки, и человек видит правду: ждёт звонка, отказ или
   // «ваша карточка». Поле `state` («created»/«exists») в ответ не вынесено: читателей у него
   // не было ни одного, и держать его — значит читать его как часть контракта.
-  return NextResponse.json({ ok: true, status: r.status });
+  return answer({ ok: true, status: r.status });
 }
