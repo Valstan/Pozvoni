@@ -21,8 +21,14 @@ const headers = { "cache-control": "no-store", "x-robots-tag": "noindex, nofollo
  * ⚠️ Форма ответа — это договор сервера и браузера, и он один на эндпоинт: роут НАЗЫВАЕТ
  * форму владельца, а браузер берёт её ОТТУДА. Иначе ответ и форма разошлись бы, а
  * TypeScript проверял бы ответ по копии у потребителя, а не по той, которую сервер шлёт.
+ *
+ * ⚠️ Заголовки — те же, что были у каждого ответа этого эндпоинта: `no-store` (у контакта в
+ * кэше не должно оставаться переписки) и `noindex, nofollow` (страница ссылки не в индексе).
+ * Общий помощник ответа НЕ может их потерять: потерянный `no-store` — это личная переписка,
+ * оставшаяся в кэше браузера.
  */
-const answer = (a: ChatAnswer, status = 200): NextResponse => NextResponse.json(a, { status });
+const answer = (a: ChatAnswer, status = 200): NextResponse =>
+  NextResponse.json(a, { status, headers });
 
 export async function POST(request: Request, ctx: { params: Promise<{ lookup: string }> }) {
   const { lookup: raw } = await ctx.params;
