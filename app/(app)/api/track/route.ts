@@ -8,6 +8,7 @@ import { chatRefusal } from "@/lib/chat-answer";
 import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
 import type { TrackPoint } from "@/lib/track-crypto";
 import type { TrackAnswer } from "@/lib/track-answer";
+import { refusal } from "@/lib/refusal";
 
 // Запись поездки — один эндпоинт на все действия, а не маршрут на каждое.
 //
@@ -45,8 +46,14 @@ export const dynamic = "force-dynamic";
  */
 const answer = (a: TrackAnswer, status = 200): NextResponse => NextResponse.json(a, { status });
 
-/** Отказ — словами. Тот же ответ, другое поле. */
-const bad = (message: string, status = 400): NextResponse => answer({ error: message }, status);
+/**
+ * Отказ — телом по общему правилу (`refusal`, `lib/refusal.ts`).
+ *
+ * ⚠️ Форма отказа — одна на продукт (`RefusalAnswer`, `lib/answer.ts`): поле `error` одно, и
+ * сервер кладёт его по форме владельца. Здесь стояла своя копия тела (`answer({ error: … })`),
+ * а `NextResponse.json()` принимает `any` — то есть TypeScript тело отказа не проверял вовсе.
+ */
+const bad = (message: string, status = 400): NextResponse => refusal(message, status);
 
 /**
  * Разбор одной точки пачки.

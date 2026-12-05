@@ -22,6 +22,7 @@ import { isRealPhone, ORG_KEY, phoneKey } from "@/lib/phone-key";
 import { publishedEntry } from "@/lib/published-entry";
 import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
+import { refusal } from "@/lib/refusal";
 import { HONEYPOT_FIELD, idFromText, idOf, honeypotFilled, installIdOf, readJsonBody, textOf } from "@/lib/request-input";
 
 // Комментарии под номерами справочника (решение владельца 2026-09-10). Логика —
@@ -42,7 +43,11 @@ export const dynamic = "force-dynamic";
 
 const HEADERS = { "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" };
 const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: HEADERS });
-const bad = (error: string, status = 400) => json({ error }, status);
+// ⚠️ Отказ — тело по общему правилу (`refusal`, `lib/refusal.ts`), а заголовки — свои у этого
+// эндпоинта: лента и отказ не должны остаться в кэше браузера. Здесь стояла своя копия
+// тела отказа (`json({ error }, status)`), и `NextResponse.json()` принимает `any` — то есть
+// TypeScript её не проверял вовсе.
+const bad = (error: string, status = 400) => refusal(error, status, HEADERS);
 
 const SAID: Record<BadText | "too_many", string> = {
   // ⚠️ Слова отказа по ТЕКСТУ — общие (`COMMENT_TEXT_MESSAGES`, `lib/comment-text.ts`):

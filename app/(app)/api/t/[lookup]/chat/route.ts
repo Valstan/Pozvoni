@@ -6,6 +6,7 @@ import { sessionUserId } from "@/lib/session";
 import { limited } from "@/lib/rate-limit";
 import { chatTextProblem } from "@/lib/track-limits";
 import { chatRefusal, type ChatAnswer } from "@/lib/chat-answer";
+import { refusal } from "@/lib/refusal";
 
 // Сообщение от контакта на странице поездки (спринт 6). Право — то же, что на просмотр:
 // verifier телом или привязанная сессия. Ответ — сообщения не возвращает: страница и так
@@ -36,8 +37,8 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
   // Отказ — по общему правилу (`chatRefusal`, `lib/chat-answer.ts`): причина одна на оба
   // пути переписки, и слова у неё человеческие.
   if (!lookup) {
-    const refusal = chatRefusal("not_found");
-    return answer({ error: refusal.text }, refusal.status);
+    const reason = chatRefusal("not_found");
+    return refusal(reason.text, reason.status, headers);
   }
   // Отдельное окно от просмотра: 20 сообщений в минуту на ссылку — больше человек не пишет.
   //
@@ -45,8 +46,8 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
   // ссылки шестнадцать адресов (base64url неоднозначен), и на каждый был свой счётчик —
   // потолок «20 сообщений в минуту на ссылку» держался в шестнадцать раз слабее обещанного.
   if (limited(shareLimitKey("chat", lookup), 20)) {
-    const refusal = chatRefusal("too_many");
-    return answer({ error: refusal.text }, refusal.status);
+    const reason = chatRefusal("too_many");
+    return refusal(reason.text, reason.status, headers);
   }
 
   // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): здесь тела нет — это
@@ -54,8 +55,8 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
   // поездки, где тела может не быть и это нормально.
   const body = await readJsonBody(request);
   if (!body) {
-    const refusal = chatRefusal("too_short");
-    return answer({ error: refusal.text }, refusal.status);
+    const reason = chatRefusal("too_short");
+    return refusal(reason.text, reason.status, headers);
   }
   const verifier = parseVerifier(body.verifier);
   const text = typeof body.text === "string" ? body.text : "";
@@ -64,8 +65,8 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
   // предела разъезжалась бы молча.
   const problem = chatTextProblem(text);
   if (problem) {
-    const refusal = chatRefusal(problem === "empty" ? "too_short" : "too_long");
-    return answer({ error: refusal.text }, refusal.status);
+    const reason = chatRefusal(problem === "empty" ? "too_short" : "too_long");
+    return refusal(reason.text, reason.status, headers);
   }
 
   // Вошедший знакомый — по сессии; гость — по ключу из фрагмента.
@@ -77,8 +78,8 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
     // ответа. Прежде здесь стоял свой разбор: коды ответа собирались в цепочку, а в теле
     // уходил МАШИННЫЙ код (`{ error: "closed" }`), который человек прочитать не мог, — и
     // браузер его не показывал вовсе. Теперь причина одна и на обоих пути переписки.
-    const refusal = chatRefusal(r.reason);
-    return answer({ error: refusal.text }, refusal.status);
+    const reason = chatRefusal(r.reason);
+    return refusal(reason.text, reason.status, headers);
   }
   return answer({ ok: true, seq: r.seq });
 }

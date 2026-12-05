@@ -56,7 +56,12 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
    */
   async function post(body: Record<string, unknown>) {
     const r = await postJson("/api/cabinet", body, { notOk: "не получилось — обновите страницу" });
-    const j = r.body as { result?: string; error?: string };
+    // ⚠️ Форма успеха — своя у кабинета (`result`), а поле отказа в неё НЕ входит: причину
+    // отказа уже назвал `postJson` (по общему правилу `errorText`, `lib/answer.ts`), и она
+    // лежит в `r.error`. Прежде здесь стояла своя копия формы отказа (`error?: string`) —
+    // приведение, которое было ложью (поле могло прийти не строкой) и которое никто не
+    // читал: отказ читался из `r.error`, а не отсюда.
+    const j = r.body as { result?: string };
     if (!r.ok) return { ok: false as const, error: r.error, j };
     return { ok: true as const, error: null, j };
   }

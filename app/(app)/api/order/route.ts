@@ -7,6 +7,7 @@ import { HONEYPOT_FIELD, idOf, honeypotFilled, readJsonBody, textOf } from "@/li
 import { phoneDigitCount } from "@/lib/phone-key";
 import { callLat, callLng } from "@/lib/region";
 import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE } from "@/lib/form-limits";
+import { refusal } from "@/lib/refusal";
 
 // Вызов из приложения с адресом (спринт 8, п.3): «звонит и сразу свой адрес вводил».
 // Тело: { entryId, address, lat?, lng?, phone, note? }. Входа не требует — клиент бизнеса
@@ -16,14 +17,13 @@ import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE } from "@/lib/form-limits";
 // перезвонил. Живут 30 суток (регламент). Тексты согласия — спринт 7.
 
 export const dynamic = "force-dynamic";
-const bad = (m: string, status = 400) => NextResponse.json({ error: m }, { status });
 
 export async function POST(request: Request) {
   // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): тела нет — отказ
   // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
   // валидный JSON, и `body.entryId` бросал `TypeError` наружу пятисоткой.
   const body = await readJsonBody(request);
-  if (!body) return bad("Неверный запрос.");
+  if (!body) return refusal("Неверный запрос.");
   // Honeypot: поле, которое человек не видит. Правило одно на продукт — `honeypotFilled`
   // (`lib/request-input.ts`); здесь оно было второй копией. Имя поля — тоже у владельца
   // (`HONEYPOT_FIELD`): форма рисует поле под тем же именем, и разойтись они могут только
@@ -41,12 +41,12 @@ export async function POST(request: Request) {
   // и своя копия чисел в роуте разошлась бы с ним молча.
   const lat = callLat(body.lat);
   const lng = callLng(body.lng);
-  if (entryId === null) return bad("Нужен entryId.");
-  if (address.length < 3) return bad("Нужен адрес.");
+  if (entryId === null) return refusal("Нужен entryId.");
+  if (address.length < 3) return refusal("Нужен адрес.");
   // ⚠️ Счёт цифр — общее правило (`phoneDigitCount`, `lib/phone-key.ts`). Прежде здесь стояла
   // своя выжимка цифр из телефона: правило «сколько цифр в номере» было написано в четырёх
   // местах и в двух видах, и правка одного места ничего не сказала бы остальным.
-  if (phoneDigitCount(phone) < 6) return bad("Нужен телефон для обратного звонка.");
+  if (phoneDigitCount(phone) < 6) return refusal("Нужен телефон для обратного звонка.");
 
   // ⚠️ Общего (сайтового) потолка у этого эндпоинта не было — единственного POST без него.
   // Каждый вызов пишет в `market.request` через общий с приёмом трасс пул (`max: 4`,
@@ -55,9 +55,9 @@ export async function POST(request: Request) {
   // полок того же назначения (`sig:all`, 600 в час): потолок должен быть выше любого живого
   // потока и ниже, чтобы флуд не прошёл.
   if (limited("order:all", 600, 60 * 60_000)) {
-    return bad("Слишком много вызовов подряд — позвоните по номеру.", 429);
+    return refusal("Слишком много вызовов подряд — позвоните по номеру.", 429);
   }
-  if (!(await marketReady())) return bad("Вызовы пока недоступны.", 503);
+  if (!(await marketReady())) return refusal("Вызовы пока недоступны.", 503);
 
   // Опубликованность — теми же access-правилами, что и для всего мира. Своя копия этого
   // запроса здесь была третьей копией одного и того же чтения; модуль `lib/published-entry.ts`
@@ -68,11 +68,11 @@ export async function POST(request: Request) {
   // 20 запросов подряд к произвольному целому числу выжигали лимит чужой карточки — а её
   // посетитель получал 429 и не мог вызвать бизнес.
   const charged = await chargeCardBudget("order", entryId, 20, () => publishedEntry(entryId));
-  if (charged.over) return bad("Слишком много вызовов подряд — позвоните по номеру.", 429);
-  if (!charged.card) return bad("Номер не найден.", 404);
+  if (charged.over) return refusal("Слишком много вызовов подряд — позвоните по номеру.", 429);
+  if (!charged.card) return refusal("Номер не найден.", 404);
   const entry = charged.card;
   // Вызов имеет смысл только туда, где его увидят: у карточки должен быть владелец.
-  if (!entry.owner) return bad("Этот бизнес пока не принимает вызовы из приложения — позвоните.", 409);
+  if (!entry.owner) return refusal("Этот бизнес пока не принимает вызовы из приложения — позвоните.", 409);
 
   let customerUserId: number | null = null;
   try {

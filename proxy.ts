@@ -1,6 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { judgeOrigin } from "./lib/request-origin";
+// ⚠️ Поле отказа — по общему правилу (`refusalBody`, `lib/answer.ts`): форма отказа одна на
+// продукт, и браузер читает её тем же правилом (`errorText`). Прежде здесь тело отказа
+// писалось руками — и правка владельца формы до сюда бы не дошла.
+import { refusalBody } from "./lib/answer";
 
 // Единственная задача этого файла: не дать чужой странице писать в приложение от имени
 // вошедшего человека. Подробно, почему проверка стоит здесь, а не в Payload `csrf`, и
@@ -32,8 +36,12 @@ export default function proxy(request: NextRequest): NextResponse {
     return NextResponse.next();
   }
 
+  // ⚠️ Тело — по форме владельца (`refusalBody`, `lib/answer.ts`), плюс МАШИННЫЙ код
+  // правила происхождения (`reason`): прокси отвечает ДО приложения и говорит, какое
+  // именно правило не сработало. Значение чужого `Origin` в ответ не попадает (публичный
+  // лог — не место для чужих данных, D-038).
   return NextResponse.json(
-    { error: "origin_not_allowed", reason: verdict.reason },
+    { ...refusalBody("origin_not_allowed"), reason: verdict.reason },
     {
       status: 403,
       headers: {

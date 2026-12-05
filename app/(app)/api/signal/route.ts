@@ -4,6 +4,7 @@ import { publishedEntry } from "@/lib/published-entry";
 import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
 import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
+import { refusal } from "@/lib/refusal";
 
 // Краудсигналы: { action: "call" | "answer", entryId, installId, outcome?, priceMismatch? }
 //
@@ -14,19 +15,17 @@ import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
 
 export const dynamic = "force-dynamic";
 
-const bad = (m: string, status = 400) => NextResponse.json({ error: m }, { status });
-
 export async function POST(request: Request) {
   // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): тела нет — отказ
   // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
   // валидный JSON, и `body.entryId` бросал `TypeError` наружу пятисоткой.
   const body = await readJsonBody(request);
-  if (!body) return bad("Неверный запрос.");
+  if (!body) return refusal("Неверный запрос.");
 
   const entryId = idOf(body.entryId);
   const installId = installIdOf(body.installId);
   if (entryId === null || installId === null) {
-    return bad("Нужны entryId и installId.");
+    return refusal("Нужны entryId и installId.");
   }
 
   // ⚠️ Потолка не было вовсе, и это стоило дороже, чем кажется: каждый POST идёт в пул
@@ -40,15 +39,15 @@ export async function POST(request: Request) {
   // её посетитель получал 429. Общий потолок стоит раньше и списывается всегда — он
   // защищает сайт от нагрузки.
   if (limited("sig:all", 600, 60 * 60_000)) {
-    return bad("Слишком часто — попробуйте позже.", 429);
+    return refusal("Слишком часто — попробуйте позже.", 429);
   }
 
-  if (!(await crowdReady())) return bad("Сигналы пока недоступны.", 503);
+  if (!(await crowdReady())) return refusal("Сигналы пока недоступны.", 503);
 
   // Опубликованность проверяется теми же access-правилами, что и для всего мира.
   const charged = await chargeCardBudget("sig", entryId, 30, () => publishedEntry(entryId));
-  if (charged.over) return bad("Слишком часто — попробуйте позже.", 429);
-  if (!charged.card) return bad("Номер не найден.", 404);
+  if (charged.over) return refusal("Слишком часто — попробуйте позже.", 429);
+  if (!charged.card) return refusal("Номер не найден.", 404);
 
   if (body.action === "call") {
     await recordCall(entryId, installId);
@@ -62,5 +61,5 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true });
   }
 
-  return bad("Неизвестное действие.");
+  return refusal("Неизвестное действие.");
 }

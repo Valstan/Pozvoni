@@ -43,7 +43,12 @@ export default function CabinetComments({
       { action, id },
       { notOk: "не получилось — обновите страницу", offline: "нет связи" },
     );
-    const j = r.body as { result?: string; error?: string };
+    // ⚠️ Форма успеха — своя у кабинета (`result`), а поле отказа в неё НЕ входит: причину
+    // отказа уже назвал `postJson` (по общему правилу `errorText`, `lib/answer.ts`), и она
+    // лежит в `r.error`. Прежде здесь стояла своя копия формы отказа (`error?: string`) —
+    // приведение, которое было ложью (поле могло прийти не строкой) и которое никто не
+    // читал: отказ читался из `r.error`, а не отсюда.
+    const j = r.body as { result?: string };
     const text = !r.ok
       ? (r.error ?? "не получилось — обновите страницу")
       : action === "comment_hide"

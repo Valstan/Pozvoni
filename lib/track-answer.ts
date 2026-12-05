@@ -43,6 +43,7 @@
 
 import type { ShareInfo } from "./track-share.ts";
 import type { ChatMessage } from "./track-chat.ts";
+import type { RefusalAnswer } from "./answer.ts";
 import { isDbInt } from "./request-input.ts";
 
 /**
@@ -55,12 +56,16 @@ import { isDbInt } from "./request-input.ts";
  * ⚠️ `ok` браузер не читает: отказ приходит кодом ответа, и различение «сервер отказал»
  * и «связь оборвалась» — на стороне вызова (`ServerRefusal`, `lib/track-client.ts`). Но
  * поле в форме ЕСТЬ: ответ с ним и без него — разные ответы, и форма это знает.
+ *
+ * ⚠️ Поле отказа — НЕ объявлено здесь, а взято у владельца формы отказа (`RefusalAnswer`,
+ * `lib/answer.ts`): поле `error` одно на продукт, и объявлять его здесь — значит завести
+ * вторую копию правила, которая разъедется с первой молча. `Partial` — потому что у
+ * успеха отказа нет, а у отказа остальных полей тоже нет: обе половины ответа живут в
+ * одной форме.
  */
 export type TrackAnswer = {
   /** Успех. */
   ok?: boolean;
-  /** Причина отказа — словами (поле `error`, как и у всех прочих ответов). */
-  error?: string;
   /** `start` — номер поездки. */
   tripId?: number;
   /** `start` — токен записи поездки. */
@@ -83,7 +88,7 @@ export type TrackAnswer = {
   seq?: number;
   /** `messages` — переписка поездки. */
   messages?: ChatMessage[];
-};
+} & Partial<RefusalAnswer>;
 
 /**
  * Ручка поездки из ответа `start` — номер и токен записи.

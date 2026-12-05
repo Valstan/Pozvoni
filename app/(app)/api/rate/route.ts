@@ -7,6 +7,7 @@ import { isOwnCard } from "@/lib/entry-owner";
 import { sessionUserId } from "@/lib/session";
 import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
 import { MAX_STARS, MIN_STARS } from "@/lib/form-limits";
+import { refusal } from "@/lib/refusal";
 
 // Звёзды бизнесу или его работнику (спринт 9). Тело: { entryId, workerId?, stars, installId }.
 // Анонимно — решение владельца 2026-09-10; один голос на устройство в день — первичный ключ.
@@ -14,14 +15,13 @@ import { MAX_STARS, MIN_STARS } from "@/lib/form-limits";
 // оценивает себя (см. `lib/entry-owner.ts`).
 
 export const dynamic = "force-dynamic";
-const bad = (m: string, status = 400) => NextResponse.json({ error: m }, { status });
 
 export async function POST(request: Request) {
   // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): тела нет — отказ
   // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
   // валидный JSON, и `body.entryId` бросал `TypeError` наружу пятисоткой.
   const body = await readJsonBody(request);
-  if (!body) return bad("Неверный запрос.");
+  if (!body) return refusal("Неверный запрос.");
   const entryId = idOf(body.entryId);
   // Работник: любое НЕПРИГОДНОЕ значение — как «работника нет» (0 = голос за фирму).
   // Значение вне диапазона int4 раньше доходило до базы и роняло запрос.
@@ -29,7 +29,7 @@ export async function POST(request: Request) {
   const workerId = rawWorkerId !== null && rawWorkerId > 0 ? rawWorkerId : 0;
   const stars = typeof body.stars === "number" ? body.stars : NaN;
   const installId = installIdOf(body.installId);
-  if (entryId === null || installId === null) return bad("Нужны entryId и installId.");
+  if (entryId === null || installId === null) return refusal("Нужны entryId и installId.");
 
   // Потолка не было: каждый POST идёт в пул соединений, общий с приёмом трасс. Ключ —
   // ресурс, а не клиент (адресов посетителей приложение намеренно не читает).
@@ -39,16 +39,16 @@ export async function POST(request: Request) {
   // 30 запросов в минуту к произвольному целому числу выжигали лимит чужой карточки, а
   // её посетитель получал 429. Общий (сайтовый) потолок стоит раньше и списывается всегда.
   if (limited("rate:all", 300, 60 * 60_000)) {
-    return bad("Слишком часто — попробуйте позже.", 429);
+    return refusal("Слишком часто — попробуйте позже.", 429);
   }
 
-  if (!(await ratingsReady())) return bad("Оценки пока недоступны.", 503);
+  if (!(await ratingsReady())) return refusal("Оценки пока недоступны.", 503);
 
   const charged = await chargeCardBudget("rate", entryId, 30, () => publishedEntry(entryId));
-  if (charged.over) return bad("Слишком часто — попробуйте позже.", 429);
-  if (!charged.card) return bad("Номер не найден.", 404);
+  if (charged.over) return refusal("Слишком часто — попробуйте позже.", 429);
+  if (!charged.card) return refusal("Номер не найден.", 404);
   const entry = charged.card;
-  if (!entry.owner) return bad("Оценивать можно только бизнес с кабинетом.", 409);
+  if (!entry.owner) return refusal("Оценивать можно только бизнес с кабинетом.", 409);
 
   // Конфликт интересов: владелец не оценивает себя. Раньше эндпоинт сессию не читал вовсе,
   // поэтому владелец, вошедший в «ПОЗВОНИ», ставил звёзды своему же бизнесу и своим же
@@ -60,14 +60,14 @@ export async function POST(request: Request) {
   // дыры тут не появляется: анонимный голос и раньше был разрешён.
   const viewerId = await sessionUserId(request.headers);
   if (isOwnCard(entry.owner, viewerId)) {
-    return bad("Свою карточку и своих работников оценить нельзя.", 409);
+    return refusal("Свою карточку и своих работников оценить нельзя.", 409);
   }
 
   const r = await rate(entryId, workerId, installId, stars);
   // Текст отказа называет те же числа, что и проверяет сервер, — они живут в общем
   // модуле (`MIN_STARS`/`MAX_STARS`, `lib/form-limits.ts`), а не написаны здесь словами.
-  if (r === "bad_stars") return bad(`Звёзды — от ${MIN_STARS} до ${MAX_STARS}.`);
-  if (r === "no_worker") return bad("Такого работника нет.", 404);
+  if (r === "bad_stars") return refusal(`Звёзды — от ${MIN_STARS} до ${MAX_STARS}.`);
+  if (r === "no_worker") return refusal("Такого работника нет.", 404);
   // ⚠️ Форма ответа — у владельца (`RateAnswer`, `lib/ratings.ts`), и роут НАЗЫВАЕТ её:
   // иначе ответ и форма разошлись бы, а TypeScript проверил бы ответ по копии у
   // потребителя, а не по той, которую сервер шлёт на самом деле.

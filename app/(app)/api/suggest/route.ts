@@ -16,6 +16,7 @@ import {
   MAX_PHONE,
   MAX_SUGGEST_PHONES,
 } from "@/lib/form-limits";
+import { refusal } from "@/lib/refusal";
 
 // Приём предложений в справочник от посетителей.
 //
@@ -56,17 +57,14 @@ export async function POST(request: Request) {
   // требует один экземпляр общего примитива. Поведение прежнее — 30 предложений в час
   // на весь сайт, счёт общий, ключ — ресурс, а не клиент.
   if (limited("suggest:all", MAX_PER_WINDOW, WINDOW_MS)) {
-    return NextResponse.json(
-      { error: "Слишком много предложений подряд — попробуйте позже." },
-      { status: 429 },
-    );
+    return refusal("Слишком много предложений подряд — попробуйте позже.", 429);
   }
 
   // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): тела нет — отказ
   // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
   // валидный JSON, и `body.name` бросал `TypeError` наружу пятисоткой.
   const body = await readJsonBody(request);
-  if (!body) return NextResponse.json({ error: "Неверный запрос." }, { status: 400 });
+  if (!body) return refusal("Неверный запрос.");
 
   // Honeypot: поле, которое человек не видит и не заполняет. Боты заполняют. Правило одно
   // на продукт — `honeypotFilled` (`lib/request-input.ts`); здесь оно было второй копией.
@@ -95,7 +93,7 @@ export async function POST(request: Request) {
     if (phones.length === MAX_SUGGEST_PHONES) break;
   }
   if (phones.length === 0) {
-    return NextResponse.json({ error: "Нужен хотя бы один телефон с номером." }, { status: 400 });
+    return refusal("Нужен хотя бы один телефон с номером.");
   }
 
   const payload = await getPayload({ config });
@@ -121,7 +119,7 @@ export async function POST(request: Request) {
   let rejectedTwin: number | null = null;
   if (target === null) {
     if (name.length < 2) {
-      return NextResponse.json({ error: "Нужны название и телефон." }, { status: 400 });
+      return refusal("Нужны название и телефон.");
     }
     const key = nameKey(name);
     // ⚠️ Чтение — ЦЕЛИКОМ (`readAll`, `lib/payload-read.ts`).
@@ -152,10 +150,7 @@ export async function POST(request: Request) {
 
   if (target !== null) {
     if (!(await entryEditsReady())) {
-      return NextResponse.json(
-        { error: "Приём номеров к существующим организациям пока недоступен." },
-        { status: 503 },
-      );
+      return refusal("Приём номеров к существующим организациям пока недоступен.", 503);
     }
     for (const phone of phones) await createEntryEdit(target, phone, note || null);
     return done();
