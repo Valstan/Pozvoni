@@ -7,7 +7,7 @@ import DirectoryList from "@/components/DirectoryList";
 import ServiceTiles from "@/components/ServiceTiles";
 import HotNumbers from "@/components/HotNumbers";
 import { hotCaption, hotNumbers, type HotCandidate } from "@/lib/hot-numbers";
-import { shelfCounts, shelves } from "@/lib/shelves";
+import { shelfCounts, shelves, HOME_SLICE } from "@/lib/shelves";
 import {
   ROOT_SITE,
   WHOLE_SERVICE_FALLBACK,
@@ -59,6 +59,12 @@ export default async function Home() {
   // Гейт публикации живёт в access-правиле коллекции; `overrideAccess: false` — чтобы
   // страница ходила по тем же правилам, что и весь мир. Условия «опубликовано» в SQL
   // агрегатов ниже нет и быть не должно: это была бы вторая копия гейта.
+  //
+  // ⚠️ Срез — по правилу владельца (`HOME_SLICE`, `lib/shelves.ts`), а не числом здесь.
+  // Число стояло голым (`limit: 300`) и менялось молча в правках других тем (200 → 300),
+  // а главная и каталог `/nomera` показывают ОДИН И ТОТ ЖЕ каталог с РАЗНЫМИ срезами
+  // (300 и `DIRECTORY_SLICE`). Теперь у обоих срезов есть владелец и причина, а гейт
+  // (`check:brain` §5.59) ловит потолок чтения из Payload без владельца — где угодно.
   const payload = await payloadInstance();
   // ⚠️ Счётчики полок — с журналом: раньше отказ базы молча превращался в «полка пуста»,
   // и посетителю врали («Собираем — добавьте первый номер» и увод на форму предложения).
@@ -68,7 +74,7 @@ export default async function Home() {
     collection: "entries",
     overrideAccess: false,
     ...(categories ? { where: { category: { in: categories } } } : {}),
-    limit: 300,
+    limit: HOME_SLICE,
     sort: "name",
     depth: 0, // owner — id, не документ: посетителю чужой пользователь не отдаётся
   });
