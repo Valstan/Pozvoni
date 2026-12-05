@@ -3,7 +3,7 @@ import { createRequest, marketReady } from "@/lib/market";
 import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
 import { publishedEntry } from "@/lib/published-entry";
-import { HONEYPOT_FIELD, idOf, honeypotFilled, textOf } from "@/lib/request-input";
+import { HONEYPOT_FIELD, idOf, honeypotFilled, readJsonBody, textOf } from "@/lib/request-input";
 import { phoneDigitCount } from "@/lib/phone-key";
 import { callLat, callLng } from "@/lib/region";
 import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE } from "@/lib/form-limits";
@@ -19,8 +19,11 @@ export const dynamic = "force-dynamic";
 const bad = (m: string, status = 400) => NextResponse.json({ error: m }, { status });
 
 export async function POST(request: Request) {
-  let body: Record<string, unknown>;
-  try { body = (await request.json()) as Record<string, unknown>; } catch { return bad("Неверный запрос."); }
+  // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): тела нет — отказ
+  // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
+  // валидный JSON, и `body.entryId` бросал `TypeError` наружу пятисоткой.
+  const body = await readJsonBody(request);
+  if (!body) return bad("Неверный запрос.");
   // Honeypot: поле, которое человек не видит. Правило одно на продукт — `honeypotFilled`
   // (`lib/request-input.ts`); здесь оно было второй копией. Имя поля — тоже у владельца
   // (`HONEYPOT_FIELD`): форма рисует поле под тем же именем, и разойтись они могут только

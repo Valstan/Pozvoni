@@ -8,7 +8,7 @@ import {
   rejectEntryEdit,
 } from "@/lib/entry-edits";
 import { commentEntryId, commentsReady, demandByOwner, hideByStaff, restoreByStaff } from "@/lib/comments";
-import { idOf } from "@/lib/request-input";
+import { idOf, readJsonBody } from "@/lib/request-input";
 import { MAX_WORKERS } from "@/lib/form-limits";
 
 // Действия кабинета. Владелец: card (правка своей карточки), seen/done (вызов),
@@ -22,8 +22,11 @@ export const dynamic = "force-dynamic";
 const bad = (m: string, status = 400) => NextResponse.json({ error: m }, { status });
 
 export async function POST(request: Request) {
-  let body: Record<string, unknown>;
-  try { body = (await request.json()) as Record<string, unknown>; } catch { return bad("Неверный запрос."); }
+  // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): тела нет — отказ
+  // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
+  // валидный JSON, и `body.id` бросал `TypeError` наружу пятисоткой.
+  const body = await readJsonBody(request);
+  if (!body) return bad("Неверный запрос.");
   if (!(await marketReady())) return bad("Кабинеты пока недоступны.", 503);
 
   const { getPayload } = await import("payload");

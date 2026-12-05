@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { contactSend } from "@/lib/track-chat";
 import { parseLookup, parseVerifier, shareLimitKey } from "@/lib/track-share";
+import { readJsonBody } from "@/lib/request-input";
 import { sessionUserId } from "@/lib/session";
 import { limited } from "@/lib/rate-limit";
 import { chatTextProblem, MAX_TEXT } from "@/lib/track-limits";
@@ -24,15 +25,13 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
   // потолок «20 сообщений в минуту на ссылку» держался в шестнадцать раз слабее обещанного.
   if (limited(shareLimitKey("chat", lookup), 20)) return NextResponse.json({ error: "too_many" }, { status: 429, headers });
 
-  let verifier: string | null = null;
-  let text = "";
-  try {
-    const body = (await request.json()) as { verifier?: unknown; text?: unknown };
-    verifier = parseVerifier(body.verifier);
-    if (typeof body.text === "string") text = body.text;
-  } catch {
-    return NextResponse.json({ error: "bad_request" }, { status: 400, headers });
-  }
+  // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): здесь тела нет — это
+  // отказ (400), потому что сообщение без текста отправить нельзя. Отличается от просмотра
+  // поездки, где тела может не быть и это нормально.
+  const body = await readJsonBody(request);
+  if (!body) return NextResponse.json({ error: "bad_request" }, { status: 400, headers });
+  const verifier = parseVerifier(body.verifier);
+  const text = typeof body.text === "string" ? body.text : "";
   // Приёмка текста — общим правилом (`lib/track-limits.ts`), тем же, что спрашивает и
   // модуль переписки: правило было написано здесь и там отдельно, а правка предела
   // разъезжалась бы молча.

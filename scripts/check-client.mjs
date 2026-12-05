@@ -39,6 +39,7 @@ import { pressVote, readKarmaAnswer } from "../lib/karma-client.ts";
 import { pointAccepted } from "../lib/track-limits.ts";
 import { digitsOnly, phoneDigitCount, phoneDigits, telHref } from "../lib/phone-key.ts";
 import { addressToSend } from "../lib/address-pick.ts";
+import { readJsonBody } from "../lib/request-input.ts";
 
 let failed = 0;
 const ok = (m) => console.log(`✓ ${m}`);
@@ -774,8 +775,93 @@ const brokenStore = {
     eq(seen.keepalive, true, "keepalive: запрос помечен — он переживает уход со страницы");
     await postJson("/api/probe", { action: "x" });
     eq(seen.keepalive, false, "keepalive: обычный запрос не помечен");
+
+    // 8. Тело ответа, которое разобралось в `null`, — НЕ обрыв связи.
+    //
+    // ⚠️ Что здесь проверяется. `response.json()` разбирает тело БЕЗ ОШИБКИ, если тело —
+    // JSON-литерал `null` (ведь `null` — валидный JSON), и возвращает `null`, а не объект.
+    // Приведение `as Record<string, unknown>` — ложь времени компиляции: в рантайме тело —
+    // `null`, и `body.error` бросал `TypeError`. А этот бросок ловил ВНЕШНИЙ `catch` —
+    // тот, что честно различает «связь оборвалась». То есть сервер ОТВЕТИЛ, а человек
+    // читал «нет связи — попробуйте ещё раз»: отказ выдавался за обрыв.
+    //
+    // На старой реализации это было падением внутри `postJson`, и внешний `catch` превращал
+    // его в `offline: true`.
+    reply(500, null);
+    const nullBody = await postJson("/api/probe", { action: "x" });
+    eq(nullBody.ok, false, "тело null: запрос не прошёл");
+    eq(nullBody.offline, false, "тело null: сервер ответил — это не обрыв связи");
+    eq(nullBody.error, "не получилось — попробуйте ещё раз", "тело null: есть запасной текст");
   } finally {
     globalThis.fetch = realFetch;
+  }
+}
+
+// ── ТЕЛО ЗАПРОСА И ТЕЛО ОТВЕТА: РАЗБОР БЕЗ ПАДЕНИЯ (регрессия) ──────────────────────────
+//
+// ⚠️ Что здесь проверяется. «Прочитать тело запроса» — правило одно на продукт, и владелец
+// у него теперь один (`readJsonBody`, `lib/request-input.ts`). Пока правило было написано в
+// одиннадцати роутах, причём каждое по-своему, гейт молчал.
+//
+// ⚠️ Почему это регрессия, а не описание. `request.json()` разбирает тело БЕЗ ОШИБКИ, если
+// тело — JSON-литерал `null`: `null` ведь тоже валидный JSON. И возвращает он `null`, а не
+// объект. Приведение `as Record<string, unknown>` — ложь времени компиляции: в рантайме
+// `body` — `null`, и следующая же строка роута (`body.entryId`) бросала `TypeError`.
+// Исключение уходило наружу пятисоткой — в том числе на ПУБЛИЧНЫЕ эндпоинты, не требующие
+// входа (карма, краудсигнал, звёзды, вызов, комментарий, предложение номера, поездка).
+//
+// Канон проекта это уже запрещал — для другого случая, тем же модулем: «значение, которое
+// база не примет, не должно доезжать до запроса» (`lib/request-input.ts`, шапка).
+//
+// Здесь правило проверяется настоящим вызовом: подставляется `Request` с телом `null` —
+// и видно, что владелец отвечает отказом, а не падением.
+{
+  /** Запрос с указанным телом — как его пришлёт браузер или бот. */
+  const withBody = (raw) =>
+    new Request("http://localhost/api/probe", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: raw,
+    });
+
+  // 1. Тело `null` — валидный JSON, но объектом не является: тела нет.
+  {
+    const body = await readJsonBody(withBody("null"));
+    eq(body, null, "тело null: тела нет — отказ, а не падение");
+  }
+
+  // 2. Тело не JSON — тела нет.
+  {
+    const body = await readJsonBody(withBody("не json"));
+    eq(body, null, "тело не JSON: тела нет — отказ, а не падение");
+  }
+
+  // 3. Пустое тело — тела нет.
+  {
+    const body = await readJsonBody(
+      new Request("http://localhost/api/probe", { method: "POST" }),
+    );
+    eq(body, null, "пустое тело: тела нет — отказ, а не падение");
+  }
+
+  // 4. Объект — поля на месте.
+  {
+    const body = await readJsonBody(withBody(JSON.stringify({ entryId: 42, phone: "+7 912" })));
+    eq(body?.entryId, 42, "тело-объект: поле читается");
+    eq(body?.phone, "+7 912", "тело-объект: второе поле читается");
+  }
+
+  // 5. Массив — тело БЕЗ ПОЛЕЙ: именованные чтения дают `undefined`, как у пустого объекта.
+  //    Раньше здесь был массив, и `body.entryId` у него давал `undefined` — то же самое.
+  {
+    const body = await readJsonBody(withBody(JSON.stringify([1, 2, 3])));
+    eq(body?.entryId, undefined, "тело-массив: именованное поле не читается, но и не падает");
+  }
+
+  // 6. Примитив — тоже тело без полей.
+  {
+    const body = await readJsonBody(withBody("5"));
+    eq(body?.entryId, undefined, "тело-примитив: именованное поле не читается, но и не падает");
   }
 }
 

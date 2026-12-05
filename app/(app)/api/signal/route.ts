@@ -3,7 +3,7 @@ import { crowdReady, recordAnswer, recordCall, type Outcome } from "@/lib/crowd-
 import { publishedEntry } from "@/lib/published-entry";
 import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
-import { idOf, installIdOf } from "@/lib/request-input";
+import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
 
 // Краудсигналы: { action: "call" | "answer", entryId, installId, outcome?, priceMismatch? }
 //
@@ -17,12 +17,11 @@ export const dynamic = "force-dynamic";
 const bad = (m: string, status = 400) => NextResponse.json({ error: m }, { status });
 
 export async function POST(request: Request) {
-  let body: Record<string, unknown>;
-  try {
-    body = (await request.json()) as Record<string, unknown>;
-  } catch {
-    return bad("Неверный запрос.");
-  }
+  // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): тела нет — отказ
+  // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
+  // валидный JSON, и `body.entryId` бросал `TypeError` наружу пятисоткой.
+  const body = await readJsonBody(request);
+  if (!body) return bad("Неверный запрос.");
 
   const entryId = idOf(body.entryId);
   const installId = installIdOf(body.installId);
