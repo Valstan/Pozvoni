@@ -3,6 +3,7 @@ import { authorizeUrl, oidcConfig, pkceChallenge, randomToken } from "@/lib/oidc
 import { esaLinkAllowed } from "@/lib/esa-link-rule";
 import { FLOW_COOKIE, flowCookieOptions, type FlowState } from "@/lib/oidc-flow";
 import { safeNext } from "@/lib/safe-next";
+import { sessionUserAsGuest } from "@/lib/session";
 
 // Начало входа через ЕСА.
 //
@@ -22,21 +23,17 @@ export async function GET(request: Request) {
 
   let mode: FlowState["mode"] = "login";
   let userId: number | undefined;
-  try {
-    const { getPayload } = await import("payload");
-    const { default: config } = await import("@payload-config");
-    const payload = await getPayload({ config });
-    const { user } = await payload.auth({ headers: request.headers });
-    // `link` — только персоналу (`lib/esa-link-rule.ts`): режим не привязывает
-    // `sub`, а сливает две учётки, переносит владение карточками и удаляет посетительскую
-    // оболочку. Посетителю с живой сессией раньше выдавался именно он, и этого было
-    // достаточно, чтобы снести чужую учётку мимо всех гейтов (аудит write-authz, 2026-09-30).
-    if (user && esaLinkAllowed((user as { role?: string }).role)) {
-      mode = "link";
-      userId = Number(user.id);
-    }
-  } catch {
-    // Сломанная сессия — это гость.
+  // ⚠️ «Кто пришёл» — у владельца (`sessionUserAsGuest`, `lib/session.ts`): правило было
+  // написано в десяти местах, и здесь оно было своим. Политика МЯГКАЯ: сломанная сессия —
+  // гость, и вход продолжается как гостевой (как и раньше здесь).
+  const user = await sessionUserAsGuest(request.headers);
+  // `link` — только персоналу (`lib/esa-link-rule.ts`): режим не привязывает
+  // `sub`, а сливает две учётки, переносит владение карточками и удаляет посетительскую
+  // оболочку. Посетителю с живой сессией раньше выдавался именно он, и этого было
+  // достаточно, чтобы снести чужую учётку мимо всех гейтов (аудит write-authz, 2026-09-30).
+  if (user && esaLinkAllowed((user as { role?: string }).role)) {
+    mode = "link";
+    userId = Number(user.id);
   }
 
   const verifier = randomToken(48);

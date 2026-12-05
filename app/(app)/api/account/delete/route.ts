@@ -3,6 +3,8 @@ import { eraseUser, ownsEntries } from "@/lib/account-retention";
 import { publicOrigin } from "@/lib/oidc";
 import { clearSessionCookies } from "@/lib/session-cookie";
 import { trackPool } from "@/lib/track-db";
+import { payloadInstance } from "@/lib/payload-instance";
+import { readSession } from "@/lib/session";
 
 // Удаление собственного аккаунта по просьбе человека (решение владельца 2026-09-03).
 //
@@ -25,10 +27,13 @@ const back = (origin: string, status: string) =>
 export async function POST(request: Request) {
   const { origin } = publicOrigin(request);
 
-  const { getPayload } = await import("payload");
-  const { default: config } = await import("@payload-config");
-  const payload = await getPayload({ config });
-  const { user } = await payload.auth({ headers: request.headers });
+  // ⚠️ Экземпляр Payload — у владельца (`payloadInstance`, `lib/payload-instance.ts`): правило
+  // было написано в семнадцати местах, и здесь оно было своим.
+  const payload = await payloadInstance();
+  // ⚠️ «Кто пришёл» — тоже у владельца (`readSession`, `lib/session.ts`): правило было написано
+  // в десяти местах. Политика СТРОГАЯ: ошибка чтения сессии уходит наверх (пятисотка), а не
+  // «войдите» — как и раньше в этом роуте.
+  const user = await readSession(payload, request.headers);
 
   if (!user) return back(origin, "delete=noauth");
 

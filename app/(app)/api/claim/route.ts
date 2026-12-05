@@ -4,7 +4,7 @@ import { limited } from "@/lib/rate-limit";
 import { publishedEntry } from "@/lib/published-entry";
 import { idOf, readJsonBody } from "@/lib/request-input";
 import { refusal } from "@/lib/refusal";
-
+import { sessionUser } from "@/lib/session";
 // «Это мой бизнес»: заявка от вошедшего посетителя на опубликованную запись.
 // Подтверждает персонал звонком (см. lib/market-ddl.ts). Тело: { entryId }.
 //
@@ -34,10 +34,10 @@ export async function POST(request: Request) {
   if (entryId === null) return refusal("Нужен entryId.");
   if (!(await marketReady())) return refusal("Кабинеты пока недоступны.", 503);
 
-  const { getPayload } = await import("payload");
-  const { default: config } = await import("@payload-config");
-  const payload = await getPayload({ config });
-  const { user } = await payload.auth({ headers: request.headers });
+  // ⚠️ «Кто пришёл» — у владельца (`sessionUser`, `lib/session.ts`): правило было написано в
+  // десяти местах, и здесь оно было своим. Политика СТРОГАЯ: ошибка чтения сессии уходит
+  // наверх (пятисотка), а не «нужно войти» — как и раньше в этом роуте.
+  const user = await sessionUser(request.headers);
   if (!user) return refusal("Нужно войти.", 401);
 
   // Потолок: заявка подаётся сессией без роли, а сессия бесплатна и заводится автоматически.

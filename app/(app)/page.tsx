@@ -1,8 +1,6 @@
 import { headers } from "next/headers";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { getPayload } from "payload";
-import config from "@payload-config";
 import HomeMap from "@/components/HomeMap";
 import PageHead from "@/components/PageHead";
 import DirectoryList from "@/components/DirectoryList";
@@ -24,6 +22,7 @@ import { marketReady, myClaims } from "@/lib/market";
 import { ratingsReady, ratingStats } from "@/lib/ratings";
 import { karmaReady, karmaStats } from "@/lib/karma";
 import { commentCounts, commentsReady } from "@/lib/comments";
+import { payloadInstance } from "@/lib/payload-instance";
 
 // Главная зависит от домена (матрёшка, `lib/sites.ts`) и ходит в базу — пререндерить
 // нельзя ни то, ни другое.
@@ -60,7 +59,7 @@ export default async function Home() {
   // Гейт публикации живёт в access-правиле коллекции; `overrideAccess: false` — чтобы
   // страница ходила по тем же правилам, что и весь мир. Условия «опубликовано» в SQL
   // агрегатов ниже нет и быть не должно: это была бы вторая копия гейта.
-  const payload = await getPayload({ config });
+  const payload = await payloadInstance();
   // ⚠️ Счётчики полок — с журналом: раньше отказ базы молча превращался в «полка пуста»,
   // и посетителю врали («Собираем — добавьте первый номер» и увод на форму предложения).
   // Теперь отказ пишется в журнал, а полка без счётчика остаётся без счётчика.

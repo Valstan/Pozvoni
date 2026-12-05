@@ -1,4 +1,5 @@
 import { trackPool } from "./track-db.ts";
+import { payloadInstance } from "./payload-instance.ts";
 import { relationsReady } from "./schema-ready.ts";
 import { partitionRunwayDays, runMaintenance, runSteps } from "./track-maintenance.ts";
 import { escalateTrips } from "./track-share.ts";
@@ -197,14 +198,12 @@ async function tick(log: Logger): Promise<void> {
             // Аккаунты посетителей (решение владельца 2026-09-03): 12 месяцев без входа — удаление.
             // Гейт готовности снаружи, как у вызовов, рейтингов и краудсигналов: не подтверждена
             // схема — прогон пропускается целиком, а не идёт по ослабленному условию.
-            // Payload берём динамическим импортом по той же причине, что и в lib/track-gate.ts:
-            // `@payload-config` — алиас сборщика, и обычный node его не резолвит, а модуль должен
-            // оставаться пригодным для проверок, где Payload не поднимают.
+            // Payload поднимается у владельца (`lib/payload-instance.ts`): `@payload-config` —
+            // алиас сборщика, и обычный node его не резолвит, а модуль должен оставаться
+            // пригодным для проверок, где Payload не поднимают.
             if (!(await accountRetentionReady(trackPool()))) return;
-            const { getPayload } = await import("payload");
-            const { default: config } = await import("@payload-config");
             const acc = await pruneVisitorAccounts(
-              await getPayload({ config }),
+              await payloadInstance(),
               trackPool(),
               ACCOUNT_RETENTION_MONTHS,
               (m) => log.error(m),

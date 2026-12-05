@@ -16,6 +16,7 @@
 
 import type { OrgSuggestion } from "./org-search.ts";
 import { readAll } from "./payload-read.ts";
+import { payloadInstance } from "./payload-instance.ts";
 
 const TTL_MS = 30_000;
 let cache: { at: number; rows: OrgSuggestion[] } | null = null;
@@ -23,9 +24,7 @@ let cache: { at: number; rows: OrgSuggestion[] } | null = null;
 export async function publishedOrgs(now: number = Date.now()): Promise<OrgSuggestion[]> {
   if (cache && now - cache.at < TTL_MS) return cache.rows;
 
-  const { getPayload } = await import("payload");
-  const { default: config } = await import("@payload-config");
-  const payload = await getPayload({ config });
+  const payload = await payloadInstance();
   // ⚠️ Чтение — ЦЕЛИКОМ (`readAll`, `lib/payload-read.ts`).
   //
   // Раньше здесь стояло `limit: 1000, pagination: false`. `pagination: false` в Payload

@@ -8,6 +8,7 @@ import { phoneDigitCount } from "@/lib/phone-key";
 import { callLat, callLng } from "@/lib/region";
 import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE } from "@/lib/form-limits";
 import { refusal } from "@/lib/refusal";
+import { sessionUserId } from "@/lib/session";
 
 // Вызов из приложения с адресом (спринт 8, п.3): «звонит и сразу свой адрес вводил».
 // Тело: { entryId, address, lat?, lng?, phone, note? }. Входа не требует — клиент бизнеса
@@ -88,14 +89,10 @@ export async function POST(request: Request) {
   // Вызов имеет смысл только туда, где его увидят: у карточки должен быть владелец.
   if (!entry.owner) return refusal("Этот бизнес пока не принимает вызовы из приложения — позвоните.", 409);
 
-  let customerUserId: number | null = null;
-  try {
-    const { getPayload } = await import("payload");
-    const { default: config } = await import("@payload-config");
-    const payload = await getPayload({ config });
-    const { user } = await payload.auth({ headers: request.headers });
-    if (user) customerUserId = Number(user.id);
-  } catch { /* гость */ }
+  // ⚠️ «Кто пришёл» — у владельца (`sessionUserId`, `lib/session.ts`): правило было написано в
+  // десяти местах, и здесь оно было своим. Политика МЯГКАЯ (сломанная сессия — гость): вход
+  // здесь не обязателен, и вызов без входа разрешён.
+  const customerUserId = await sessionUserId(request.headers);
 
   // ⚠️ Номер вызова (`id`) в ответ НЕ выносится: читателей у него не было ни одного (см.
   // форму владельца выше), а держать поле, которое никто не читает, значит читать его как
