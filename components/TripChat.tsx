@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChatMessage } from "@/lib/track-chat";
 import { MAX_TEXT } from "@/lib/track-limits";
+import { CHAT_OFFLINE } from "@/lib/chat-answer";
 import { phoneDigits, telHref } from "@/lib/phone-key";
 import { timeRu } from "@/lib/format";
 
@@ -20,7 +21,18 @@ export default function TripChat({
 }: {
   me: "passenger" | "contact";
   messages: ChatMessage[];
-  onSend: (text: string) => Promise<boolean>;
+  /**
+   * Отправить сообщение.
+   *
+   * ⚠️ Возвращает ПРИЧИНУ отказа, а не «да/нет». Прежде здесь ждал `boolean`, и компонент
+   * писал свои слова: «не отправилось — попробуйте ещё раз». А сервер причину называл — и
+   * называл по-разному на двух путях (у пассажира словами, у контакта машинным кодом), — и
+   * оба раза человек получал один и тот же совет «повторите». Для «переписка закрыта» или
+   * «ссылка отозвана» повтор бессмыслен, и совет врал.
+   *
+   * `null` — отправлено. Строка — причина, которую видит человек (слова сервера).
+   */
+  onSend: (text: string) => Promise<string | null>;
   disabled?: boolean;
   /** Номер для связи, если пассажир его оставил (виден только контакту). */
   phone?: string | null;
@@ -52,12 +64,16 @@ export default function TripChat({
     // отправлено, ни не отправлено. Переписка становилась мёртвой до перезагрузки.
     //
     // Теперь отказ любого вида — это ответ: поле разблокировано (finally), причина названа.
+    //
+    // ⚠️ Причина — та, что назвал сервер, а не свои слова компонента. Раньше компонент
+    // писал «не отправилось — попробуйте ещё раз» на ЛЮБОЙ отказ, — и это врало: при
+    // закрытой переписке или отозванной ссылке повтор не помогает никогда.
     try {
-      const sent = await onSend(t);
-      if (sent) setText("");
-      else setNote("не отправилось — попробуйте ещё раз");
+      const reason = await onSend(t);
+      setText(reason === null ? "" : text);
+      setNote(reason);
     } catch {
-      setNote("не отправилось — попробуйте ещё раз");
+      setNote(CHAT_OFFLINE);
     } finally {
       setBusy(false);
     }

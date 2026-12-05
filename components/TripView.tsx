@@ -5,7 +5,8 @@ import dynamic from "next/dynamic";
 import type { ShareView } from "@/lib/track-share";
 // Чтение тела ответа — у владельца (`lib/answer.ts`): правило одно на продукт, и своя
 // копия `r.json()` стояла здесь.
-import { readAnswerBody } from "@/lib/answer";
+import { readAnswerBody, errorText } from "@/lib/answer";
+import { CHAT_NO_REASON, CHAT_OFFLINE, type ChatAnswer } from "@/lib/chat-answer";
 import { timeRu } from "@/lib/format";
 import { createPoller, type Poller } from "@/lib/client-poll";
 import TripChat from "@/components/TripChat";
@@ -186,17 +187,33 @@ export default function TripView({ lookup }: { lookup: string }) {
         phone={view.contactPhone}
         onSend={async (text) => {
           const verifier = window.location.hash.replace(/^#/, "") || null;
-          const res = await fetch(`/api/t/${encodeURIComponent(lookup)}/chat`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            credentials: "same-origin",
-            body: JSON.stringify({ verifier, text }),
-          });
-          // ⚠️ Перечитывание — через тот же опрос, а не отдельным запросом: отдельный запрос
-          // наложился бы на опрос, и поздний ответ опроса стёр бы только что отправленное
-          // сообщение. Опрос сам повторится после текущего запроса.
-          if (res.ok) poller.current?.reload();
-          return res.ok;
+          try {
+            const res = await fetch(`/api/t/${encodeURIComponent(lookup)}/chat`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              credentials: "same-origin",
+              body: JSON.stringify({ verifier, text }),
+            });
+            // ⚠️ Тело ответа читается общим правилом (`readAnswerBody`, `lib/answer.ts`), а
+            // формой ответа — формой владельца (`ChatAnswer`, `lib/chat-answer.ts`).
+            //
+            // Раньше тело не читалось ВОВСЕ: браузер смотрел только на `res.ok` и показывал
+            // «не отправилось — попробуйте ещё раз» — на ЛЮБОЙ отказ. А сервер отвечал
+            // конкретно: «Доступ к этой поездке отозван.», «Переписка закрыта.», «Слишком
+            // много сообщений.» — и человек повторял отправку, которая не могла удаться
+            // никогда (ссылку отозвали, поездку свернули, потолок исчерпан).
+            const body = await readAnswerBody<ChatAnswer>(res);
+            if (!res.ok) {
+              return errorText(body) ?? CHAT_NO_REASON;
+            }
+            // ⚠️ Перечитывание — через тот же опрос, а не отдельным запросом: отдельный запрос
+            // наложился бы на опрос, и поздний ответ опроса стёр бы только что отправленное
+            // сообщение. Опрос сам повторится после текущего запроса.
+            poller.current?.reload();
+            return null;
+          } catch {
+            return CHAT_OFFLINE;
+          }
         }}
       />
     </section>
