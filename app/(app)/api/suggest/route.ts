@@ -1,6 +1,4 @@
 import { NextResponse } from "next/server";
-import { getPayload } from "payload";
-import config from "@payload-config";
 import { acceptablePhone, createEntryEdit, entryEditsReady, type SuggestAnswer } from "@/lib/entry-edits";
 import { nameKey } from "@/lib/org-search";
 import { phoneKey } from "@/lib/phone-key";
@@ -17,6 +15,7 @@ import {
   MAX_SUGGEST_PHONES,
 } from "@/lib/form-limits";
 import { refusal } from "@/lib/refusal";
+import { payloadInstance } from "@/lib/payload-instance";
 
 // Приём предложений в справочник от посетителей.
 //
@@ -104,7 +103,11 @@ export async function POST(request: Request) {
     return refusal("Нужен хотя бы один телефон с номером.");
   }
 
-  const payload = await getPayload({ config });
+  // ⚠️ Экземпляр Payload — у владельца (`payloadInstance`, `lib/payload-instance.ts`): правило
+  // было написано в семнадцати местах, и здесь оно было своим — причём СТАТИЧЕСКИМ импортом,
+  // то есть в ещё и другом виде: конфиг Payload грузился при загрузке модуля, а не при
+  // запросе.
+  const payload = await payloadInstance();
 
   // 1. Человек выбрал организацию из подсказки. id пришёл от клиента, поэтому перечитываем
   //    запись теми же правилами, что и весь мир (`overrideAccess: false`, без сессии —

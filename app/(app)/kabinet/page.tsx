@@ -1,9 +1,8 @@
 import PageHead from "@/components/PageHead";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { getPayload } from "payload";
-import config from "@payload-config";
 import { currentUser } from "@/lib/session";
+import { payloadInstance } from "@/lib/payload-instance";
 import { marketReady, myClaims, ownedEntries, pendingClaims, requestsForOwner } from "@/lib/market";
 import CabinetOwner from "@/components/CabinetOwner";
 import CabinetStaff from "@/components/CabinetStaff";
@@ -45,7 +44,7 @@ export default async function KabinetPage() {
   let pendingMine = 0;
   let ratings = new Map<number, RatingStats>();
   if (user && ready) {
-    const payload = await getPayload({ config });
+    const payload = await payloadInstance();
     // Свои гейты готовности у очереди номеров и у комментариев: страница не должна
     // зависеть от того, доехала ли каждая миграция.
     const cReady = await commentsReady();

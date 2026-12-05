@@ -6,6 +6,8 @@ import { issuePayloadSession } from "@/lib/oidc-session";
 import { nextUrl } from "@/lib/safe-next";
 import { SESSION_COOKIE_OPTIONS } from "@/lib/session-cookie";
 import type { User } from "@/payload-types";
+import { payloadInstance } from "@/lib/payload-instance";
+import { readSession } from "@/lib/session";
 
 // Возврат из ЕСА. Единственный redirect_uri клиента — сверяется на их стороне
 // байт-в-байт, поэтому живёт только на корневом домене.
@@ -62,9 +64,9 @@ export async function GET(request: Request) {
     return clear(page("Сеанс входа не найден или устарел. Начните вход заново.", 400));
   }
 
-  const { getPayload } = await import("payload");
-  const { default: config } = await import("@payload-config");
-  const payload = await getPayload({ config });
+  // ⚠️ Экземпляр Payload — у владельца (`payloadInstance`, `lib/payload-instance.ts`): правило
+  // было написано в семнадцати местах, и здесь оно было своим.
+  const payload = await payloadInstance();
 
   let identity: Identity;
   try {
@@ -84,7 +86,11 @@ export async function GET(request: Request) {
 
   if (flow.mode === "link") {
     // Привязка: живая сессия обязана быть и совпадать с тем, кто её начинал.
-    const { user } = await payload.auth({ headers: request.headers });
+    //
+    // ⚠️ «Кто пришёл» — у владельца (`readSession`, `lib/session.ts`): правило было написано
+    // в десяти местах. Политика СТРОГАЯ: ошибка чтения сессии уходит наверх (пятисотка) —
+    // как и раньше здесь.
+    const user = await readSession(payload, request.headers);
     if (!user || Number(user.id) !== flow.userId) {
       return clear(page("Сессия истекла, привязка не выполнена. Войдите и повторите.", 401));
     }

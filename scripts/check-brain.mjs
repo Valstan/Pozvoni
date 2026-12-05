@@ -5921,6 +5921,110 @@ for (const g of LIMIT_GROUPS) {
   }
 }
 
+// ── 5.53 Экземпляр Payload и «кто пришёл» — один владелец ───────────────────────────────
+//
+// ⚠️ Что здесь. Подъём экземпляра Payload — это три строки (`await import("payload")`,
+// `await import("@payload-config")`, `getPayload({ config })`), и они стояли в СЕМНАДЦАТИ
+// местах ТРЁНАДЦАТИ файлов: восемь в `lib/` (`session.ts` — ДВАЖДЫ в одном файле,
+// `track-gate.ts`, `market.ts`, `org-cache.ts`, `published-entry.ts`, `shelves.ts`,
+// `track-scheduler.ts`) и девять в `app/` (роуты `claim`, `cabinet`, `order`,
+// `account/delete`, `auth/oidc/start`, `auth/oidc/callback`, `auth/logout`, `suggest` и
+// страницы `/`, `/nomera`, `/kabinet` — последние три поднимали Payload СТАТИЧЕСКИМ
+// импортом, то есть правило было написано ещё и в другом виде).
+//
+// ⚠️ Чем это грозит. Поведение у копий было одно, а правка одной копии ничего не сказала
+// бы остальным — ровно тот класс, который линза называет «правка в одном месте ломает
+// другой, а по diff'у это не видно». И разъезд уже был: часть копий поднимала Payload
+// внутри `try` (ошибка — гость), часть — без него (ошибка — пятисотка), а часть —
+// статическим импортом, то есть ошибка подъёма приходила при ЗАГРУЗКЕ модуля, а не при
+// запросе.
+//
+// Второе правило — «кто пришёл» (`payload.auth({ headers })`) — было написано в ДЕСЯТИ
+// местах (в том числе дважды в одном файле `lib/session.ts`), и ответы у них разошлись:
+// `api/claim` и `api/cabinet` роняли ошибку чтения сессии наружу пятисоткой, `api/order`
+// и `api/auth/oidc/start` съедали её и считали человека гостем, а `lib/session.ts` — снова
+// гостем. Одно правило — и четыре разных ответа на «сессию не прочитали».
+//
+// ⚠️ Проверка идёт по ВСЕМ файлам (тот же урок, что в §5.36, §5.38, §5.39, §5.44–§5.52):
+// список адресов закрытый — значит копия в другом месте прошла бы молча.
+//
+// Проверяет четыре вещи:
+//
+//   1. `payloadInstance` определён РОВНО ОДИН РАЗ — у владельца;
+//   2. экземпляр Payload не поднимается больше нигде: ни `getPayload(`, ни
+//      `await import("payload")` вне владельца (по ВСЕМ файлам);
+//   3. `payload.auth(` встречается только у владельца сессии;
+//   4. потребители берут правило у владельца: кто поднимает Payload — импорт у владельца
+//      экземпляра, кто читает сессию — импорт у владельца сессии.
+{
+  const problems = [];
+
+  const INSTANCE_OWNER = "lib/payload-instance.ts";
+  const SESSION_OWNER = "lib/session.ts";
+
+  // 1. Определение `payloadInstance` — ровно одно.
+  const instanceDefs = [...codeByFile.entries()]
+    .filter(([, code]) => defOf("payloadInstance").test(code))
+    .map(([f]) => f);
+  if (instanceDefs.length !== 1 || instanceDefs[0] !== INSTANCE_OWNER) {
+    problems.push(
+      `правило «экземпляр Payload» определено в ${instanceDefs.join(", ") || "нигде"} — ` +
+        `ожидался ровно один экземпляр, у владельца (${INSTANCE_OWNER})`,
+    );
+  }
+
+  // 2 и 3. Копии подъёма и копии чтения сессии — по ВСЕМ файлам.
+  //
+  // ⚠️ `scripts/` из проверки исключён: гейты и разведки поднимают Payload для СВОИХ
+  // проверок (например `scripts/tmp-*.mjs` — временные файлы разведки), и это не копия
+  // правила продукта. То же, что в §5.50 для `scripts/`.
+  for (const [f, code] of codeByFile) {
+    if (f === INSTANCE_OWNER || f === SESSION_OWNER) continue;
+    if (f.startsWith("scripts/")) continue;
+    if (/\bgetPayload\s*\(/.test(code) || /await import\(\s*["']payload["']\s*\)/.test(code)) {
+      problems.push(
+        `${f}: экземпляр Payload поднимается здесь — правило одно, у владельца (${INSTANCE_OWNER})`,
+      );
+    }
+    if (/\bpayload\.auth\s*\(/.test(code)) {
+      problems.push(
+        `${f}: сессия читается здесь — правило «кто пришёл» одно, у владельца (${SESSION_OWNER})`,
+      );
+    }
+  }
+
+  // 4. Потребители берут у владельца.
+  //
+  // ⚠️ Список потребителей — из кода: файлы, которым нужен экземпляр Payload или
+  // «кто пришёл». Он не закрытый (завтра появится новый роут), поэтому проверка идёт
+  // по ВСЕМ файлам: правило брать у владельца обязано там, где оно нужно.
+  for (const [f, code] of codeByFile) {
+    if (f === INSTANCE_OWNER || f === SESSION_OWNER) continue;
+    if (f.startsWith("scripts/")) continue;
+    const needsInstance = /\bgetPayload\s*\(/.test(code) || /await import\(\s*["']payload["']\s*\)/.test(code);
+    if (needsInstance && !/from\s+["'][^"']*payload-instance["']/.test(code)) {
+      problems.push(`${f}: экземпляр Payload берётся не у владельца (${INSTANCE_OWNER})`);
+    }
+    const needsSession = /\bpayload\.auth\s*\(/.test(code);
+    if (needsSession && !/from\s+["'][^"']*lib\/session["']/.test(code)) {
+      problems.push(`${f}: «кто пришёл» берётся не у владельца (${SESSION_OWNER})`);
+    }
+  }
+
+  if (problems.length === 0) {
+    ok(
+      "правило: экземпляр Payload и «кто пришёл» — один владелец каждый (подъём — в одном " +
+        "месте, сессия читается у владельца — искано по ВСЕМ файлам)",
+    );
+  } else {
+    fail(
+      "правило: экземпляр Payload и «кто пришёл» — один владелец каждый — " +
+        problems.join("; ") +
+        " — правка одного места ничего не скажет остальным, а сессия будет читаться по-разному",
+    );
+  }
+}
+
 // ── 6. Ссылки в линзе и реестре ведут в живые файлы ────────────────────────────────────
 for (const file of ["docs/PROJECT_MAP.md", "docs/EXPERTS.md", "docs/EXPERT_RUN_TEMPLATE.md"]) {
   const text = texts.get(file) ?? read(file);

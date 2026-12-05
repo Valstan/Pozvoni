@@ -1,6 +1,4 @@
 import Link from "next/link";
-import { getPayload } from "payload";
-import config from "@payload-config";
 import { headers } from "next/headers";
 import type { Metadata } from "next";
 import SuggestForm from "@/components/SuggestForm";
@@ -35,6 +33,7 @@ import { textOf } from "@/lib/request-input";
 // написано в четырёх местах и в двух видах, и правка одного места ничего не сказала бы
 // остальным.
 import { digitsOnly } from "@/lib/phone-key";
+import { payloadInstance } from "@/lib/payload-instance";
 
 // Страница ходит в базу — пререндерить её на сборке нельзя (в CI базы нет),
 // а кэшировать надолго не нужно: правки супер-админа должны быть видны сразу.
@@ -127,7 +126,7 @@ export default async function NomeraPage({
   const defaultCategory =
     shelfHere?.categories[0] ?? (categories?.length === 1 ? categories[0] : undefined);
 
-  const payload = await getPayload({ config });
+  const payload = await payloadInstance();
   // Access-правило коллекции само отдаёт анониму только опубликованное;
   // overrideAccess: false здесь — чтобы страница жила по тем же правилам,
   // что и весь остальной мир, а не в обход них.

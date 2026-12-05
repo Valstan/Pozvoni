@@ -21,6 +21,8 @@
 // это», а «открыт ли этап записи вообще», и выключается одной строкой, когда замеры
 // закончены.
 
+import { sessionUserAsGuest } from "./session.ts";
+
 export type GateResult =
   | { ok: true; userId: number }
   | { ok: false; status: 404 | 401 };
@@ -65,21 +67,13 @@ export function recordingEnabled(): boolean {
 export async function checkRecordingGate(request: Request): Promise<GateResult> {
   if (!recordingEnabled()) return { ok: false, status: 404 };
 
-  try {
-    // Импорт динамический, а не в шапке файла: `@payload-config` — алиас сборщика, и
-    // обычный node его не резолвит. Так модуль остаётся пригодным для проверок, где
-    // Payload не поднимают, а выключатель выше отрабатывает раньше любого импорта.
-    const { getPayload } = await import("payload");
-    const { default: config } = await import("@payload-config");
-    const payload = await getPayload({ config });
-    const { user } = await payload.auth({ headers: request.headers });
-    // С 2026-09-02 аккаунт может завести себе любой через единый вход — но этап A
-    // остаётся этапом A: записывают только персонал. Посетителю — тот же 401, что
-    // и гостю: «нужно войти» для него означает «нужно войти персоналом».
-    if (!user || user.role !== "superadmin") return { ok: false, status: 401 };
-    return { ok: true, userId: Number(user.id) };
-  } catch {
-    // Сломанная сессия — это «не вошёл», а не «ошибка сервера».
-    return { ok: false, status: 401 };
-  }
+  // ⚠️ «Кто пришёл» — у владельца (`sessionUserAsGuest`, `lib/session.ts`): правило было
+  // написано в десяти местах, и здесь оно было своим. Мягкая политика (сломанная сессия —
+  // гость) сохранена: гейт отвечает 401 и раньше, и «не вошёл» — не «ошибка сервера».
+  const user = await sessionUserAsGuest(request.headers);
+  // С 2026-09-02 аккаунт может завести себе любой через единый вход — но этап A
+  // остаётся этапом A: записывают только персонал. Посетителю — тот же 401, что
+  // и гостю: «нужно войти» для него означает «нужно войти персоналом».
+  if (!user || user.role !== "superadmin") return { ok: false, status: 401 };
+  return { ok: true, userId: Number(user.id) };
 }

@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
+import type { Payload } from "payload";
 import { endSessionUrl, oidcConfig, publicOrigin } from "@/lib/oidc";
 import { clearSessionCookies } from "@/lib/session-cookie";
+import { payloadInstance } from "@/lib/payload-instance";
+import { readSession } from "@/lib/session";
 
 // Выход. POST, а не GET: ссылку на выход мог бы дёрнуть любой сторонний `<img src>`.
 // Форма в шапке проходит CSP `form-action`, куда ради последнего шага добавлен хост ЕСА
@@ -22,23 +25,38 @@ export const dynamic = "force-dynamic";
 export async function POST(request: Request) {
   const { origin } = publicOrigin(request);
 
+  // ⚠️ Экземпляр Payload — у владельца (`payloadInstance`, `lib/payload-instance.ts`): правило
+  // было написано в семнадцати местах, и здесь оно было своим.
+  let payload: Payload | null = null;
   try {
-    const { getPayload } = await import("payload");
-    const { default: config } = await import("@payload-config");
-    const payload = await getPayload({ config });
-    const { user } = await payload.auth({ headers: request.headers });
-    const sid = (user as { _sid?: string } | null)?._sid;
-    if (user && sid) {
-      const live = (user.sessions ?? []).filter((s) => s.id !== sid);
-      await payload.update({
-        collection: "users",
-        id: user.id,
-        data: { sessions: live },
-        overrideAccess: true,
-      });
-    }
+    payload = await payloadInstance();
   } catch {
-    // Нечего отзывать — просто снимаем куку.
+    // Payload не поднялся — журналить нечем (служба в целом не работает). Куку снимаем.
+  }
+  if (payload) {
+    try {
+      // ⚠️ «Кто пришёл» — у владельца (`readSession`, `lib/session.ts`): правило было написано
+      // в десяти местах, и здесь оно было своим.
+      const user = await readSession(payload, request.headers);
+      const sid = user?._sid;
+      if (user && sid) {
+        const live = (user.sessions ?? []).filter((s) => s.id !== sid);
+        await payload.update({
+          collection: "users",
+          id: user.id,
+          data: { sessions: live },
+          overrideAccess: true,
+        });
+      }
+    } catch (e) {
+      // ⚠️ Отзыв НЕ УДАЛСЯ — и раньше это молча проглатывалось. Человек уходил со страницы
+      // «вышедшим», а серверная сессия оставалась жить: токен продолжал работать до истечения,
+      // — а шапка этого роута говорит, что ради отзыва сессии он и нужен («без отзыва украденный
+      // токен работал бы до истечения»). Теперь об этом — в журнале службы, громко.
+      payload.logger.error(
+        `выход: сессию отозвать не удалось: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
   }
 
   // Своя сессия погашена — теперь единый вход. Если он недоступен или выхода не объявляет,

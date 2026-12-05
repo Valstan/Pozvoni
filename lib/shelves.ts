@@ -15,6 +15,7 @@ import { CATEGORIES, SITES, siteHref, type EntryCategory, type Site } from "./si
 import { CATEGORY_LABELS } from "./category-labels.ts";
 import { pluralIndex } from "./plural.ts"; // общее правило множественного числа, единственный экземпляр
 import { textOf } from "./request-input.ts"; // общий разбор текста из адреса, единственный экземпляр
+import { payloadInstance } from "./payload-instance.ts"; // подъём экземпляра Payload, единственный экземпляр
 
 // ⚠️ Подписи категорий живут в `lib/category-labels.ts`, и здесь они ПРИМЕНЯЮТСЯ, но не
 // переэкспортируются.
@@ -205,9 +206,7 @@ export async function shelfCounts(
 ): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   try {
-    const { getPayload } = await import("payload");
-    const { default: config } = await import("@payload-config");
-    const payload = await getPayload({ config });
+    const payload = await payloadInstance();
     const settled = await Promise.allSettled(
       list.map(async (shelf) => {
         const { totalDocs } = await payload.count({

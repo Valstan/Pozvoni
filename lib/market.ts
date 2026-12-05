@@ -13,6 +13,7 @@ import { relationsReady } from "./schema-ready.ts";
 import { textOf, isDbInt } from "./request-input.ts";
 import { isOwnCard } from "./entry-owner.ts";
 import { readAll, readByIds } from "./payload-read.ts";
+import { payloadInstance } from "./payload-instance.ts";
 import { readEntryForStaff } from "./entry-read.ts";
 import {
   MAX_ADDRESS,
@@ -609,9 +610,7 @@ export async function requestsForOwner(payload: Payload, userId: number, limit =
 export const unseenForUser = cache(async (userId: number): Promise<number> => {
   try {
     if (!(await marketReady())) return 0;
-    const { getPayload } = await import("payload");
-    const { default: config } = await import("@payload-config");
-    return await unseenRequests(await getPayload({ config }), userId);
+    return await unseenRequests(await payloadInstance(), userId);
   } catch {
     // Кабинет не обязателен для шапки: бейджа просто не будет.
     return 0;

@@ -1,5 +1,6 @@
 import type { Entry } from "../payload-types.ts";
 import { isDbInt } from "./request-input.ts";
+import { payloadInstance } from "./payload-instance.ts";
 
 // Опубликованная карточка по id — с теми же access-правилами, что и для всего мира.
 //
@@ -30,9 +31,7 @@ export async function publishedEntry(entryId: number): Promise<Entry | null> {
   // запрос к базе, не строит его из значения, которое база не примет. Наружу — null, то
   // есть ровно то же, что «такой карточки нет».
   if (!isDbInt(entryId)) return null;
-  const { getPayload } = await import("payload");
-  const { default: config } = await import("@payload-config");
-  const payload = await getPayload({ config });
+  const payload = await payloadInstance();
   const found = await payload.find({
     collection: "entries",
     where: { id: { equals: entryId } },

@@ -12,6 +12,8 @@ import { idOf, readJsonBody } from "@/lib/request-input";
 import { MAX_WORKERS } from "@/lib/form-limits";
 import { refusal } from "@/lib/refusal";
 import type { CabinetAnswer } from "@/lib/cabinet-answer";
+import { payloadInstance } from "@/lib/payload-instance";
+import { readSession } from "@/lib/session";
 
 // Действия кабинета. Владелец: card (правка своей карточки), seen/done (вызов),
 // comment_demand (требование удалить комментарий о своей карточке).
@@ -45,10 +47,13 @@ export async function POST(request: Request) {
   if (!body) return refusal("Неверный запрос.");
   if (!(await marketReady())) return refusal("Кабинеты пока недоступны.", 503);
 
-  const { getPayload } = await import("payload");
-  const { default: config } = await import("@payload-config");
-  const payload = await getPayload({ config });
-  const { user } = await payload.auth({ headers: request.headers });
+  // ⚠️ Экземпляр Payload — у владельца (`payloadInstance`, `lib/payload-instance.ts`): правило
+  // было написано в семнадцати местах, и здесь оно было своим.
+  const payload = await payloadInstance();
+  // ⚠️ «Кто пришёл» — тоже у владельца (`readSession`, `lib/session.ts`): правило было написано
+  // в десяти местах. Политика СТРОГАЯ: ошибка чтения сессии уходит наверх (пятисотка), а не
+  // «нужно войти» — как и раньше в этом роуте.
+  const user = await readSession(payload, request.headers);
   if (!user) return refusal("Нужно войти.", 401);
   const userId = Number(user.id);
   const id = idOf(body.id);
