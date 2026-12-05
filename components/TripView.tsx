@@ -7,6 +7,9 @@ import type { ShareView } from "@/lib/track-share";
 // копия `r.json()` стояла здесь.
 import { readAnswerBody, errorText } from "@/lib/answer";
 import { CHAT_NO_REASON, CHAT_OFFLINE, type ChatAnswer } from "@/lib/chat-answer";
+// Причина отказа просмотра — у владельца (`lib/share-answer.ts`): сервер называет её
+// человеческими словами, и браузер их показывает, а не подставляет свои.
+import { SHARE_NO_REASON } from "@/lib/share-answer";
 import { timeRu } from "@/lib/format";
 import { createPoller, type Poller } from "@/lib/client-poll";
 import TripChat from "@/components/TripChat";
@@ -60,12 +63,9 @@ export default function TripView({ lookup }: { lookup: string }) {
         cache: "no-store",
         body: JSON.stringify({ verifier, poll }),
       });
-      if (res.status === 410) { setError("Доступ к этой поездке отозван."); return; }
-      if (res.status === 429) { setError("Слишком много запросов — подождите минуту."); return; }
+      const body = await readAnswerBody<ShareView>(res);
       if (!res.ok) {
-        setError(verifier
-          ? "Поездка не найдена. Проверьте, что ссылка скопирована целиком."
-          : "В ссылке нет ключа доступа. Откройте её целиком, как получили.");
+        setError(errorText(body) ?? SHARE_NO_REASON);
         return;
       }
       // Открытие засчитано: отныне все запросы — опросы того же открытого документа.
@@ -77,7 +77,13 @@ export default function TripView({ lookup }: { lookup: string }) {
       // ответе без тела (JSON-`null` разбирается без ошибки!) `setView(null)` оставлял
       // экран в состоянии «Загружается…» НАВСЕГДА: ни ошибки, ни повтора — то есть тишина
       // вместо ответа.
-      const body = await readAnswerBody<ShareView>(res);
+      //
+      // Причина отказа — тоже по общему правилу (`errorText`, `lib/answer.ts`): сервер
+      // назвал её ЧЕЛОВЕЧЕСКИМИ словами, и человек читает именно их. Раньше браузер слова
+      // СВОИ: разбирал код ответа (410, 429, остальное) и подставлял свой текст, — а тело,
+      // которое сервер отправлял, не читалось вовсе. То есть правило «почему отказали» жило
+      // в браузере, а сервер держал вторую, мёртвую копию, и правка одной ничего не
+      // говорила другой.
       if (body === null) {
         setError("Ответ сервера без данных — повторяем.");
         return;
