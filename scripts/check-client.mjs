@@ -14,7 +14,6 @@
 // которая отвечает не сразу, — и видно, что происходит с очередью и с порядком действий.
 
 import {
-  browserStore,
   clearSession,
   createCloseLock,
   createQueueRunner,
@@ -27,10 +26,9 @@ import {
   saveQueue,
   saveSession,
   ServerRefusal,
-  storeGet,
-  storeRemove,
-  storeSet,
 } from "../lib/track-client.ts";
+import { browserStore, sharedValue, storeGet, storeRemove, storeSet } from "../lib/browser-store.ts";
+import { applyTheme, parseTheme, serializeTheme, THEME_KEY, themeBootScript, themeValue } from "../lib/theme.ts";
 import { IDLE, answerStillHere, idleClear, idleReset, idleTick, newIdleState } from "../lib/track-idle.ts";
 import { postJson } from "../lib/client-post.ts";
 import { createPoller } from "../lib/client-poll.ts";
@@ -126,6 +124,211 @@ const brokenStore = {
   eq(storeSet(null, "k", "v"), false, "без хранилища запись — «не записалось»");
   eq(storeRemove(null, "k"), false, "без хранилища снятие — «не снялось»");
   eq(browserStore(), null, "вне браузера хранилища нет");
+}
+
+// ── значение, разделяемое между вкладками ───────────────────────────────────────────────
+//
+// ⚠️ Что здесь. Правило «значение в хранилище, о котором знают все вкладки» было
+// написано в трёх местах (`Favorites`, `ThemeSwitch`, `KarmaVote`) и в трёх видах: кэш
+// был у двух, подписка на чужую вкладку — у двух, а обработчик «storage» не смотрел на
+// ключ и сбрасывал кэш на ЛЮБОЕ изменение ЛЮБОГО ключа. Теперь правило одно
+// (`sharedValue`, `lib/browser-store.ts`), и оно проверяется здесь — без браузера.
+
+/** Источник «изменилось в другой вкладке» — как браузерное событие «storage». */
+function foreignBus() {
+  const handlers = new Set();
+  return {
+    subscribe: (h) => {
+      handlers.add(h);
+      return () => handlers.delete(h);
+    },
+    fire: (key) => {
+      for (const h of [...handlers]) h(key);
+    },
+  };
+}
+
+{
+  const store = memStore();
+  const bus = foreignBus();
+  const notified = [];
+  const external = [];
+  const value = sharedValue({
+    key: "check.shared.list",
+    fallback: [],
+    parse: (raw) => {
+      try {
+        const v = JSON.parse(raw ?? "[]");
+        return Array.isArray(v) ? v : [];
+      } catch {
+        return [];
+      }
+    },
+    serialize: (ids) => (ids.length === 0 ? null : JSON.stringify(ids)),
+    onExternal: (v) => external.push(v),
+    store,
+    foreign: bus.subscribe,
+  });
+
+  eq(value.read().length, 0, "пустое хранилище — значение по умолчанию");
+  const unsub = value.subscribe(() => notified.push("уведомление"));
+
+  value.write([1, 2]);
+  eq(value.read().length, 2, "своя запись видна сразу");
+  eq(storeGet(store, "check.shared.list"), "[1,2]", "своя запись легла в хранилище");
+  eq(notified.length, 1, "своя запись будит подписчиков");
+  eq(value.read() === value.read(), true,
+    "снимок кэширован — React не перерисовывает компонент зря");
+
+  // Чужая вкладка: значение изменилось под нами.
+  store.setItem("check.shared.list", "[3]");
+  bus.fire("check.shared.list");
+  eq(value.read()[0], 3, "чужая вкладка: значение перечитано");
+  eq(notified.length, 2, "чужая вкладка будит подписчиков");
+  eq(external.length, 1, "и действие «изменилось извне» выполнено — тема применяется к документу");
+  eq(external[0][0], 3, "…с тем значением, которое пришло");
+
+  // Чужой ключ — не наш: будить нечего.
+  bus.fire("чужой.ключ");
+  eq(notified.length, 2, "изменение ЧУЖОГО ключа не будит наших подписчиков");
+  eq(external.length, 1, "и действие «изменилось извне» не вызывается");
+
+  unsub();
+  bus.fire("check.shared.list");
+  eq(notified.length, 2, "отписавшийся подписчик больше не будится");
+
+  // Один ключ — один экземпляр: два виджета с одним ключом видят одно значение.
+  const again = sharedValue({
+    key: "check.shared.list",
+    fallback: [],
+    parse: () => [],
+    serialize: () => null,
+  });
+  eq(again === value, true, "один ключ — один экземпляр: два виджета видят одно значение");
+}
+
+// Браузерное событие «storage» — по своему ключу.
+//
+// ⚠️ Что здесь. Обработчик «storage» у потребителей был свой у каждого, и **ни один не смотрел
+// на ключ**: любое изменение ЛЮБОГО ключа в ЛЮБОЙ вкладке сбрасывало кэш и будило всех
+// подписчиков. А подписчиков на странице справочника много — звезда у каждой карточки. Теперь
+// событие слушает владелец, и будит он только свой ключ.
+{
+  const bound = new Map();
+  globalThis.window = {
+    localStorage: memStore(),
+    addEventListener: (type, fn) => bound.set(type, fn),
+    removeEventListener: (type) => bound.delete(type),
+  };
+  const value = sharedValue({
+    key: "check.shared.browser",
+    fallback: 0,
+    parse: (raw) => Number(raw) || 0,
+    serialize: (v) => String(v),
+  });
+  const notified = [];
+  const unsub = value.subscribe(() => notified.push("уведомление"));
+  eq(bound.has("storage"), true, "браузерное событие «storage» слушает владелец");
+
+  globalThis.window.localStorage.setItem("check.shared.browser", "5");
+  bound.get("storage")({ key: "check.shared.browser" });
+  eq(value.read(), 5, "чужая вкладка: значение изменилось и прочитано");
+  eq(notified.length, 1, "и подписчики разбужены");
+
+  bound.get("storage")({ key: "чужой.ключ" });
+  eq(notified.length, 1, "изменение ЧУЖОГО ключа подписчиков не будит");
+  bound.get("storage")({ key: null });
+  eq(notified.length, 2, "а очистка хранилища задевает любой ключ");
+
+  unsub();
+  eq(bound.has("storage"), false, "отписался последний подписчик — слушатель снят");
+  delete globalThis.window;
+}
+
+// Хранилище недоступно и мусор в хранилище — значение по умолчанию, а не падение.
+{
+  const bus = foreignBus();
+  const broken = sharedValue({
+    key: "check.shared.broken",
+    fallback: 0,
+    parse: (raw) => Number(raw) || 0,
+    serialize: (v) => String(v),
+    store: brokenStore,
+    foreign: bus.subscribe,
+  });
+  eq(broken.read(), 0, "недоступное хранилище — значение по умолчанию, а не падение");
+  broken.write(1);
+  eq(broken.read(), 1, "запись в недоступное хранилище не роняет — значение живёт в кэше");
+
+  const junk = memStore();
+  junk.setItem("check.shared.junk", "{мусор");
+  const bad = sharedValue({
+    key: "check.shared.junk",
+    fallback: [],
+    parse: () => {
+      throw new Error("мусор в хранилище");
+    },
+    serialize: () => null,
+    store: junk,
+    foreign: bus.subscribe,
+  });
+  eq(bad.read().length, 0, "мусор в хранилище — значение по умолчанию, а не падение");
+}
+
+// ── тема: одно правило ──────────────────────────────────────────────────────────────────
+//
+// ⚠️ Что здесь. Тема живёт в ДВУХ местах: в хранилище и в атрибуте `data-theme` на
+// `<html>`. Правило «где лежит тема и как она применяется» было написано в трёх местах,
+// и разъезд был уже: ключ и атрибут — словами в двух файлах, а чужая вкладка меняла
+// надпись кнопки и НЕ применяла тему (интерфейс говорил одно, а показывал другое).
+{
+  globalThis.document = {
+    documentElement: {
+      attrs: {},
+      setAttribute(k, v) {
+        this.attrs[k] = v;
+      },
+      removeAttribute(k) {
+        delete this.attrs[k];
+      },
+      getAttribute(k) {
+        return this.attrs[k] ?? null;
+      },
+    },
+  };
+  eq(parseTheme(null), "auto", "мусор в хранилище — тема «авто»");
+  eq(parseTheme("dark"), "dark", "сохранённая тема прочитана");
+  eq(serializeTheme("auto"), null, "«авто» — это отсутствие выбора, а не третья тема");
+  eq(serializeTheme("light"), "light", "выбор пишется строкой");
+
+  applyTheme("dark");
+  eq(document.documentElement.getAttribute("data-theme"), "dark", "тема применена к документу");
+  applyTheme("auto");
+  eq(document.documentElement.getAttribute("data-theme"), null, "«авто» снимает атрибут — решает система");
+
+  const boot = themeBootScript();
+  eq(boot.includes(THEME_KEY), true, "скрипт до первой отрисовки читает ТОТ ЖЕ ключ");
+  eq(boot.includes('"data-theme"'), true, "…и ставит ТОТ ЖЕ атрибут");
+  eq(boot.includes("localStorage.getItem"), true, "…и читает его из хранилища");
+
+  // ⚠️ НАСТОЯЩИЙ дефект, который это закрывает. Чужая вкладка меняет тему — и страница в
+  // этой вкладке обязана перекраситься. Раньше обработчик «storage» только сбрасывал кэш:
+  // надпись кнопки менялась на «Тема: тёмная», а атрибут `data-theme` на документе
+  // оставался прежним, и страница оставалась светлой. Интерфейс говорил одно, а
+  // показывал другое.
+  const store = memStore();
+  const bus = foreignBus();
+  const theme = themeValue({ store, foreign: bus.subscribe });
+  const notified = [];
+  theme.subscribe(() => notified.push("уведомление"));
+  store.setItem(THEME_KEY, "dark");
+  bus.fire(THEME_KEY);
+  eq(document.documentElement.getAttribute("data-theme"), "dark",
+    "чужая вкладка сменила тему — документ перекрашен, а не только надпись");
+  eq(theme.read(), "dark", "и значение перечитано");
+  eq(notified.length, 1, "и подписчики разбужены");
+
+  delete globalThis.document;
 }
 
 // ── сессия и очередь переживают перезагрузку ───────────────────────────────────────────

@@ -20,6 +20,11 @@
 import type { TrackPoint } from "./track-crypto.ts";
 import { MAX_BATCH, pointAccepted } from "./track-limits.ts";
 import { isDbInt } from "./request-input.ts";
+// ⚠️ Обращения к хранилищу — у ВЛАДЕЛЬЦА (`lib/browser-store.ts`): правило «доступ к
+// хранилищу не роняет действие человека» было написано в шести местах и в шести видах,
+// а узкий интерфейс `Store` жил здесь — в модуле про запись поездки, то есть правило
+// продукта было спрятано в модуле одной из его потребителей.
+import { storeGet, storeRemove, storeSet, type Store } from "./browser-store.ts";
 
 /**
  * Сессия поездки на устройстве: чем поездка закрывается и куда досылаются точки.
@@ -41,68 +46,6 @@ export type QueuedPoint = { seq: number; point: TrackPoint };
 /** Ключи хранилища — здесь, а не в компоненте: правило «где лежит очередь» одно. */
 export const LS_SESSION = "taksi.trip.session";
 export const LS_QUEUE = "taksi.trip.queue";
-
-/**
- * Хранилище браузера — узкий интерфейс, а не `Storage`.
- *
- * ⚠️ Зачем узкий: обращение к самому `window.localStorage` бросает `SecurityError`, когда
- * браузер запретил хранилище для сайта. Если бы модуль ходил в `window.localStorage`
- * сам, это правило нельзя было бы проверить без браузера. С интерфейсом проверка
- * подставляет хранилище, которое бросает, — и видит, что запись не падает.
- */
-export type Store = {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
-};
-
-/**
- * Хранилище браузера — или `null`, если его нет.
- *
- * `null` — три разные причины, и все они означают одно и то же: писать некуда, работаем
- * в памяти. Доступа нет на серверном рендере, доступа нет в приватном режиме, доступа
- * нет при запрете хранилища.
- */
-export function browserStore(): Store | null {
-  try {
-    if (typeof window === "undefined") return null;
-    return window.localStorage;
-  } catch {
-    // Доступ к свойству сам по себе бросает — это и есть «хранилище запрещено».
-    return null;
-  }
-}
-
-/** Прочитать из хранилища. Бросок — «ничего нет», а не падение. */
-export function storeGet(store: Store | null, key: string): string | null {
-  try {
-    return store ? store.getItem(key) : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Записать в хранилище. `false` — не записалось (приватный режим, переполнение). */
-export function storeSet(store: Store | null, key: string, value: string): boolean {
-  try {
-    if (!store) return false;
-    store.setItem(key, value);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Убрать из хранилища. `false` — хранилище недоступно. */
-export function storeRemove(store: Store | null, key: string): boolean {
-  try {
-    if (!store) return false;
-    store.removeItem(key);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Сессия поездки из хранилища.
