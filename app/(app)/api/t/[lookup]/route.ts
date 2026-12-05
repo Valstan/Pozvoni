@@ -3,6 +3,7 @@ import { parseLookup, parseVerifier, resolveShare, shareLimitKey, type ShareView
 import { readJsonBody } from "@/lib/request-input";
 import { sessionUserId } from "@/lib/session";
 import { limited } from "@/lib/rate-limit";
+import { shareRefusal, shareRefusalFor } from "@/lib/share-answer";
 import { refusal } from "@/lib/refusal";
 
 // Данные поездки для страницы просмотра по ссылке. POST, не GET: verifier приходит телом,
@@ -26,22 +27,30 @@ const headers = {
 export async function POST(request: Request, ctx: { params: Promise<{ lookup: string }> }) {
   const { lookup: raw } = await ctx.params;
   const lookup = parseLookup(raw);
-  if (!lookup) return refusal("not_found", 404, headers);
+  // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`).
+  //
+  // ⚠️ Тело читается ДО проверки ссылки: отказ «поездки нет» и отказ «в ссылке нет ключа»
+  // различаются по тому, ПРИСЛАЛ ли человек ключ, — а ключ лежит в теле. Тело читается без
+  // базы и без сети, и порядок на деле не меняет ничего, кроме честности ответа.
+  const body = await readJsonBody(request);
+  // Ключ — СЫРОЙ, как человек его прислал: разбирается он отдельно (`parseVerifier`).
+  const rawVerifier = body?.verifier;
+  if (!lookup) {
+    // Причина — у владельца (`shareRefusalFor`, `lib/share-answer.ts`): слова человеческие,
+    // а «поездки нет» и «не тот ключ» неразличимы (M0.A §6.3).
+    const reason = shareRefusalFor("not_found", rawVerifier);
+    return refusal(reason.text, reason.status, headers);
+  }
   // ⚠️ Ключ потолка — по РАЗБИТЫМ байтам ссылки (`shareLimitKey`), а не по строке из адреса.
   // Пока здесь стояло `view:${raw}`, у одной ссылки было шестнадцать адресов (base64url
   // неоднозначен: 22 символа кодируют 16 байт, и последние 4 бита последнего символа не
   // используются) — и шестнадцать отдельных счётчиков. Потолок «30 просмотров в минуту на
   // ссылку» держался в шестнадцать раз слабее обещанного.
   if (limited(shareLimitKey("view", lookup), MAX_PER_WINDOW)) {
-    return refusal("too_many", 429, headers);
+    const reason = shareRefusal("rate_limited");
+    return refusal(reason.text, reason.status, headers);
   }
 
-  // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`).
-  //
-  // ⚠️ Здесь тела может не быть — и это НЕ отказ: страницу поездки открывает и вошедший
-  // знакомый без ключа (ключ лежит во фрагменте и не переживает перезагрузку). Поэтому
-  // «тела нет» — это «вошедший без ключа», а не ошибка.
-  const body = await readJsonBody(request);
   let verifier: string | null = null;
   let poll = false;
   if (body) {
@@ -57,8 +66,16 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
 
   const r = await resolveShare(lookup, verifier, viewerUserId, new Date(), poll);
   if (!r.ok) {
-    const status = r.reason === "revoked" ? 410 : 404;
-    return refusal(r.reason === "revoked" ? "revoked" : "not_found", status, headers);
+    // ⚠️ Причина — у владельца (`shareRefusalFor`, `lib/share-answer.ts`): слова и код
+    // ответа. Прежде здесь стоял свой разбор: коды в теле (`"not_found"`, `"revoked"`) и
+    // отдельный код ответа рядом, — а тело отказа не читал никто: браузер разбирал код
+    // ответа и подставлял свои слова. То есть правило «почему отказали» жило в браузере,
+    // а сервер держал вторую, мёртвую копию.
+    //
+    // ⚠️ «Поездки нет» и «не тот ключ» дают одно и то же слово и один и тот же код: иначе
+    // ссылку можно перебрать перебором (M0.A §6.3).
+    const reason = shareRefusalFor(r.reason, rawVerifier);
+    return refusal(reason.text, reason.status, headers);
   }
   // ⚠️ Форма ответа — у владельца (`ShareView`, `lib/track-share.ts`), и роут НАЗЫВАЕТ её:
   // иначе ответ и форма разошлись бы, а TypeScript проверил бы ответ по копии у

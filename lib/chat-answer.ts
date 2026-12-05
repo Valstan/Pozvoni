@@ -37,6 +37,8 @@
 // роута, и из браузера, и из гейта (`scripts/check-brain.mjs`).
 
 import { MAX_TEXT } from "./track-limits.ts";
+import { TRIP_NOT_FOUND } from "./track-answer.ts";
+import { SHARE_REVOKED } from "./share-answer.ts";
 import type { RefusalAnswer } from "./answer.ts";
 
 /**
@@ -82,9 +84,15 @@ export type ChatRefusalAnswer = {
  * сервер.
  */
 const REFUSALS: Record<ChatRefusal, ChatRefusalAnswer> = {
-  not_found: { status: 404, text: "Поездка не найдена." },
-  forbidden: { status: 404, text: "Поездка не найдена." },
-  revoked: { status: 410, text: "Доступ к этой поездке отозван." },
+  // Поездки нет — слово ОДНО на продукт: у владельца поездки (`lib/track-answer.ts`).
+  // Прежде здесь стояло своё второе, а правило «поездки нет» писали и в переписке, и в
+  // действиях пассажира, — и правка одного места ничего не говорила о другом.
+  not_found: TRIP_NOT_FOUND,
+  forbidden: TRIP_NOT_FOUND,
+  // Ссылку отозвали — слово ОДНО на весь экран поездки: и просмотр, и переписка говорят
+  // об отзыве одинаково. Владелец — `lib/share-answer.ts` (отказ по ссылке на поездку),
+  // и переписка берёт его слово оттуда, а не пишет своё второе.
+  revoked: SHARE_REVOKED,
   closed: { status: 409, text: "Переписка закрыта." },
   too_short: { status: 400, text: `Текст от 1 до ${MAX_TEXT} символов.` },
   too_long: { status: 400, text: `Текст от 1 до ${MAX_TEXT} символов.` },
