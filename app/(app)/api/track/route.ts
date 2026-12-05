@@ -5,9 +5,9 @@ import { allOk, createShare, listShares, revokeShare, setLive } from "@/lib/trac
 import { passengerMessages, passengerSend, setContactPhone } from "@/lib/track-chat";
 import { chatTextProblem, MAX_BATCH, pointAccepted } from "@/lib/track-limits";
 import { chatRefusal } from "@/lib/chat-answer";
+import { trackRefusal, type TrackAnswer } from "@/lib/track-answer";
 import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
 import type { TrackPoint } from "@/lib/track-crypto";
-import type { TrackAnswer } from "@/lib/track-answer";
 import { refusal } from "@/lib/refusal";
 
 // Запись поездки — один эндпоинт на все действия, а не маршрут на каждое.
@@ -54,6 +54,20 @@ const answer = (a: TrackAnswer, status = 200): NextResponse => NextResponse.json
  * а `NextResponse.json()` принимает `any` — то есть TypeScript тело отказа не проверял вовсе.
  */
 const bad = (message: string, status = 400): NextResponse => refusal(message, status);
+
+/**
+ * Поездки нет — по общему правилу (`trackRefusal`, `lib/track-answer.ts`).
+ *
+ * ⚠️ Правило «поездки нет» было написано в этом роуте ВОСЕМЬ РАЗ: точки, закрытие, выдача
+ * ссылки, список ссылок, живой показ, «всё в порядке», сообщения, номер для связи. Слова и
+ * код были прежние и остались прежними — изменилось одно: правило написано ОДИН раз, а не
+ * девять, и потому правка кода ответа или формулировки больше не разъезжается между
+ * действиями одного эндпоинта.
+ */
+const tripNotFound = (): NextResponse => {
+  const r = trackRefusal("trip_not_found");
+  return bad(r.text, r.status);
+};
 
 /**
  * Разбор одной точки пачки.
@@ -150,7 +164,7 @@ export async function POST(request: Request) {
       if (result.reason === "closed") return bad("Поездка уже закрыта.", 409);
       if (result.reason === "too_many") return bad(`Не больше ${MAX_BATCH} точек за раз.`, 413);
       if (result.reason === "bad_seq") return bad("Неверная точка в пачке.");
-      return bad("Поездка не найдена.", 404);
+      return tripNotFound();
     }
     return answer({ ok: true, accepted: result.accepted, total: result.total });
   }
@@ -160,18 +174,18 @@ export async function POST(request: Request) {
     // неотвеченных напоминаний. Это не то же самое, что нажатая человеком кнопка.
     const reason = body.reason === "idle" ? "idle" : "user";
     const done = await finishTrip(tripId, writeToken, reason);
-    return done.ok ? answer({ ok: true }) : bad("Поездка не найдена.", 404);
+    return done.ok ? answer({ ok: true }) : tripNotFound();
   }
 
   if (action === "share") {
     const label = typeof body.label === "string" ? body.label : null;
     const r = await createShare(tripId, writeToken, label);
-    return r.ok ? answer({ ok: true, share: r.share }) : bad("Поездка не найдена.", 404);
+    return r.ok ? answer({ ok: true, share: r.share }) : tripNotFound();
   }
 
   if (action === "shares") {
     const r = await listShares(tripId, writeToken);
-    if (!r) return bad("Поездка не найдена.", 404);
+    if (!r) return tripNotFound();
     return answer({ ok: true, shares: r.shares, live: r.live });
   }
 
@@ -184,12 +198,12 @@ export async function POST(request: Request) {
 
   if (action === "live") {
     const done = await setLive(tripId, writeToken, body.live === true);
-    return done ? answer({ ok: true }) : bad("Поездка не найдена.", 404);
+    return done ? answer({ ok: true }) : tripNotFound();
   }
 
   if (action === "ok") {
     const done = await allOk(tripId, writeToken);
-    return done ? answer({ ok: true }) : bad("Поездка не найдена.", 404);
+    return done ? answer({ ok: true }) : tripNotFound();
   }
 
   // Чат (спринт 6): пассажир пишет и читает с экрана записи.
@@ -217,13 +231,13 @@ export async function POST(request: Request) {
 
   if (action === "messages") {
     const messages = await passengerMessages(tripId, writeToken);
-    return messages ? answer({ ok: true, messages }) : bad("Поездка не найдена.", 404);
+    return messages ? answer({ ok: true, messages }) : tripNotFound();
   }
 
   if (action === "phone") {
     const phone = typeof body.phone === "string" ? body.phone : "";
     const done = await setContactPhone(tripId, writeToken, phone);
-    return done ? answer({ ok: true }) : bad("Поездка не найдена.", 404);
+    return done ? answer({ ok: true }) : tripNotFound();
   }
 
   return bad("Неизвестное действие.");

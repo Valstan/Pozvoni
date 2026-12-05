@@ -49,7 +49,9 @@ import {
 import { addressToSend } from "../lib/address-pick.ts";
 import { readJsonBody } from "../lib/request-input.ts";
 import { errorText, readAnswerBody } from "../lib/answer.ts";
-import { readMessages, readShare, readShares, readTripHandle } from "../lib/track-answer.ts";
+import { readMessages, readShare, readShares, readTripHandle, trackRefusal, TRIP_NOT_FOUND } from "../lib/track-answer.ts";
+import { SHARE_NO_REASON, SHARE_REVOKED, shareRefusal, shareRefusalFor } from "../lib/share-answer.ts";
+import { chatRefusal } from "../lib/chat-answer.ts";
 
 let failed = 0;
 const ok = (m) => console.log(`✓ ${m}`);
@@ -1786,6 +1788,61 @@ function foreignBus() {
     eq(s !== null, true, "выданная ссылка прочитана");
     eq(s && s.path, "/t/abc#def", "путь ссылки взят из ответа");
   }
+}
+
+// ── ПРИЧИНА ОТКАЗА ПОЕЗДКИ: СЛОВА И КОД — ПО ОДНОМУ ВЛАДЕЛЬЦУ ──────────────────────────────
+//
+// ⚠️ Что здесь. Правило «почему отказали» у поездки было написано в ТРЁХ местах: роут
+// просмотра клал в тело отказа МАШИННЫЕ коды, браузер выводил причину из кода ответа и
+// подставлял свои слова, а «Поездка не найдена.» было написано в роуте `/api/track` восемь
+// раз. Теперь у каждого пути свой владелец, и проверяется поведением:
+//
+//   1. «поездки нет» и «не тот ключ» НЕРАЗЛИЧИМЫ — слова и код одни и те же: иначе ссылку
+//      можно перебрать перебором (M0.A §6.3). Это тот довод, ради которого коды когда-то и
+//      клали в тело: он сохранён, но выражен словами;
+//   2. «в ссылке нет ключа» — отдельная причина, и она НЕ различает «поездки есть/нет»;
+//   3. отозванная ссылка — 410, и слово ОДНО на просмотр и переписку;
+//   4. потолок запросов — 429;
+//   5. человек читает именно то, что назвал сервер: браузер берёт слово из тела ответа
+//      общим правилом (`errorText`), и без причины говорит свои слова — тоже у владельца;
+//   6. «поездки нет» у действий пассажира и в переписке — то же слово и тот же код.
+{
+  // Ключ по форме (`parseVerifier`): 32 знака из латиницы и цифр.
+  const KEY = "abcdefghijklmnopqrstuvwxyz012345";
+
+  // 1. «Поездки нет» и «не тот ключ» — одно и то же.
+  const notFound = shareRefusalFor("not_found", KEY);
+  const forbidden = shareRefusalFor("forbidden", KEY);
+  eq(forbidden.text, notFound.text, "«не тот ключ» говорит то же, что «поездки нет»");
+  eq(forbidden.status, notFound.status, "«не тот ключ» отвечает тем же кодом, что «поездки нет»");
+  eq(notFound.status, 404, "поездки нет — 404");
+
+  // 2. Ключа нет — отдельная причина, и она не различает «поездки есть/нет».
+  const noKey = shareRefusalFor("not_found", null);
+  eq(noKey.status, 404, "в ссылке нет ключа — тоже 404");
+  eq(noKey.text !== notFound.text, true, "«в ссылке нет ключа» — слово отдельное, а не «поездки нет»");
+  eq(shareRefusalFor("forbidden", null).text, noKey.text, "без ключа и с чужим ключом — слово одно");
+
+  // 3. Отозвали — 410, и слово одно на просмотр и переписку.
+  eq(shareRefusalFor("revoked", KEY).status, 410, "отозванная ссылка — 410");
+  eq(shareRefusalFor("revoked", KEY).text, chatRefusal("revoked").text, "слово об отзыве одно на просмотр и переписку");
+  eq(chatRefusal("revoked").status, 410, "и код ответа один");
+  eq(chatRefusal("revoked").text, SHARE_REVOKED.text, "и это то самое слово, а не второе");
+
+  // 4. Потолок запросов к ссылке.
+  eq(shareRefusal("rate_limited").status, 429, "потолок запросов к ссылке — 429");
+
+  // 5. Человек читает то, что назвал сервер.
+  const named = shareRefusal("rate_limited");
+  eq(errorText({ error: named.text }), named.text, "слово отказа доезжает до человека из тела ответа");
+  eq(errorText({}), null, "сервер не назвал причину — причина не выдумывается");
+  eq(SHARE_NO_REASON.length > 0, true, "свои слова браузера есть — и они у владельца");
+
+  // 6. «Поездки нет» — одно слово на весь продукт: действия пассажира и переписка.
+  eq(trackRefusal("trip_not_found").text, TRIP_NOT_FOUND.text, "действия пассажира говорят то же, что поездка");
+  eq(trackRefusal("trip_not_found").status, 404, "и код ответа тот же");
+  eq(chatRefusal("not_found").text, TRIP_NOT_FOUND.text, "переписка говорит то же, что поездка");
+  eq(chatRefusal("not_found").status, 404, "и код ответа тот же");
 }
 
 if (failed > 0) {
