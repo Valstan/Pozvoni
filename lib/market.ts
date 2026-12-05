@@ -13,6 +13,7 @@ import { relationsReady } from "./schema-ready.ts";
 import { textOf, isDbInt } from "./request-input.ts";
 import { isOwnCard } from "./entry-owner.ts";
 import { readAll, readByIds } from "./payload-read.ts";
+import { readAllRows } from "./sql-read.ts";
 import { payloadInstance } from "./payload-instance.ts";
 import { readEntryForStaff } from "./entry-read.ts";
 import {
@@ -582,16 +583,40 @@ export type RequestRow = {
   doneAt: string | null;
 };
 
-export async function requestsForOwner(payload: Payload, userId: number, limit = 100): Promise<RequestRow[]> {
+/**
+ * Вызовы владельца — ВСЕ, что пришли по его карточкам.
+ *
+ * ⚠️ Чтение — ЦЕЛИКОМ (`readAllRows`, `lib/sql-read.ts`): потолок чтения не должен решать,
+ * какие данные увидит человек. Здесь стоял `LIMIT 100`, и обещание на экране («Вызовы
+ * хранятся 30 дней», `components/CabinetOwner.tsx`) было ложью: вызов, который не попал в
+ * сотню, владелец не видел — а значит, не мог отметить «видел» и не мог вернуться к нему.
+ *
+ * ⚠️ Счётчик непросмотренных вызовов в шапке (`unseenRequests`) считал ВСЕ — `count(*)` без
+ * предела. То есть бейдж обещал «5 новых», а список мог не содержать ни одного из них, и
+ * бейдж не уменьшался: отметить вызов, которого нет в списке, нечем.
+ *
+ * ⚠️ Порядок прежний — новые сверху. Ключ порядка — `id`, счётчик вставок: он растёт с каждой
+ * новой строкой, и потому «новые сверху» остаётся тем же порядком, что и по времени
+ * появления (`at` и `id` достаются строке при одной вставке). Ключом курсора взят `id`, а не
+ * время: `Date` в браузере и в node — это МИЛЛИсекунды, а PostgreSQL хранит микросекунды, и
+ * курсор по дате срезал бы строку на границе страницы (микросекунды терялись бы по дороге).
+ */
+export async function requestsForOwner(payload: Payload, userId: number): Promise<RequestRow[]> {
   const mine = await ownedEntries(payload, userId);
   if (mine.length === 0) return [];
-  const { rows } = await trackPool().query<{
+  const rows = await readAllRows<{
     id: number; entry_id: number; address: string; lat: number | null; lng: number | null; phone: string;
     note: string | null; at: Date; seen_at: Date | null; done_at: Date | null;
   }>(
-    `SELECT id, entry_id, address, lat, lng, phone, note, at, seen_at, done_at
-       FROM market.request WHERE entry_id = ANY($1) ORDER BY at DESC LIMIT $2`,
-    [mine.map((e) => e.id), limit],
+    trackPool(),
+    (cursor) => ({
+      text: `SELECT id, entry_id, address, lat, lng, phone, note, at, seen_at, done_at
+               FROM market.request
+              WHERE entry_id = ANY($1) AND ($2::int IS NULL OR id < $2)
+              ORDER BY id DESC`,
+      values: [mine.map((e) => e.id), cursor ? cursor[0] : null],
+    }),
+    (r) => [r.id],
   );
   return rows.map((r) => ({
     id: r.id, entryId: r.entry_id, address: r.address, lat: r.lat, lng: r.lng, phone: r.phone, note: r.note,

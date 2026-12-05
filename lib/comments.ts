@@ -31,6 +31,7 @@ import { deviceRef } from "./crowd-signals.ts";
 import { isRealPhone, ORG_KEY, phoneKey } from "./phone-key.ts";
 import { checkText, cleanText, type BadText } from "./comment-text.ts";
 import { readByIds } from "./payload-read.ts";
+import { readAllRows } from "./sql-read.ts";
 import { utcDayStart } from "./day.ts";
 
 // ⚠️ Правило текста комментария — нормализация, границы длины и сама проверка — живёт в
@@ -387,6 +388,15 @@ export async function pendingComments(
 /**
  * Владелец карточки видит ВСЕ комментарии о ней, включая скрытые, и исход своего требования.
  * Это ответ на вопрос правового контура «что видит тот, о ком пишут».
+ *
+ * ⚠️ Чтение — ЦЕЛИКОМ (`readAllRows`, `lib/sql-read.ts`): потолок чтения не должен решать,
+ * какие данные увидит человек. Здесь стоял `LIMIT 300`, и обещание выше было ложью: на
+ * карточке, где комментариев больше трёхсот, владелец не видел остальные — и не мог
+ * потребовать их удалить, потому что требование владелец ставит по ВИДИМОЙ строке. То же
+ * обещание стоит на экране («ВСЕ комментарии о ней», `components/CabinetComments.tsx`).
+ *
+ * ⚠️ Порядок прежний — новые сверху (`id DESC`). Курсор по `id` даёт то же самое
+ * постранично: следующая страница — «всё, что старше последней прочитанной строки».
  */
 export async function commentsForOwner(
   payload: Payload,
@@ -394,11 +404,17 @@ export async function commentsForOwner(
   pool: Pool = trackPool(),
 ): Promise<ModerationRow[]> {
   if (entryIds.length === 0) return [];
-  const { rows } = await pool.query<RawRow>(
-    `SELECT id, entry_id, phone_key, body, at, state, reports,
-            owner_demand_at IS NOT NULL AS demanded
-       FROM market.comment WHERE entry_id = ANY($1) ORDER BY id DESC LIMIT 300`,
-    [entryIds],
+  const rows = await readAllRows<RawRow>(
+    pool,
+    (cursor) => ({
+      text: `SELECT id, entry_id, phone_key, body, at, state, reports,
+                    owner_demand_at IS NOT NULL AS demanded
+               FROM market.comment
+              WHERE entry_id = ANY($1) AND ($2::int IS NULL OR id < $2)
+              ORDER BY id DESC`,
+      values: [entryIds, cursor ? cursor[0] : null],
+    }),
+    (r) => [r.id],
   );
   const names = await namesOf(payload, entryIds);
   return rows.map((r) => toRow(r, names));
