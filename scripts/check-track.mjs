@@ -53,6 +53,10 @@ const { utcDay, utcDayStartOf } = await import("../lib/day.ts");
 // Предел пачки — у владельца (`lib/track-limits.ts`), а не через переэкспорт из модуля
 // поездки: у границы один владелец и один путь импорта (гейт `check:brain`, §5.23).
 const { MAX_BATCH } = await import("../lib/track-limits.ts");
+// Шаг чтения из сырого SQL — у владельца (`lib/sql-read.ts`): сколько строк берётся за один
+// запрос. Проверка берёт его у владельца, чтобы всегда пересекать границу страницы: строк
+// должно быть БОЛЬШЕ шага, иначе постраничное чтение не проверено вовсе.
+const { SQL_STEP } = await import("../lib/sql-read.ts");
 
 let failed = 0;
 const ok = (m) => console.log(`✓ ${m}`);
@@ -990,6 +994,65 @@ try {
         ok("чтение из Payload целиком проверено");
       }
 
+      // ⚠️ ПОТОЛОК ЧТЕНИЯ ИЗ СЫРОГО SQL НЕ РЕШАЕТ, ЧТО УВИДИТ ЧЕЛОВЕК: владелец видит ВСЕ
+      // вызовы по своим карточкам (промт КАРМАНА #1386).
+      //
+      // Что было. `requestsForOwner` читал с `LIMIT 100`, а счётчик непросмотренных вызовов
+      // в шапке считал ВСЕ (`count(*)` без предела). То есть бейдж обещал «5 новых», а список
+      // мог не содержать ни одного из них — и отметить их «видел» было нечем: отмечать можно
+      // только то, что видно. Плюс обещание на экране — «Вызовы хранятся 30 дней», — а
+      // вызовы за пределом сотни не показывались вовсе.
+      //
+      // Проверка — ПОВЕДЕНИЕМ на живой базе: вызовов больше прежнего потолка, и владелец
+      // получает все. Читается постранично (шаг владельца — 100), то есть проверка заодно
+      // доказывает, что постраничное чтение не теряет строки на границе страниц.
+      //
+      // ⚠️ Время у строк разное, но ПАРАМИ: две строки делят одну отметку `at` — как два
+      // вызова в одну секунду. Порядок прежний — по времени, а при равном времени решает `id`;
+      // на границе страниц именно этот случай и ломает чтение, если курсор не учитывает `id`.
+      // Время идёт ВМЕСТЕ с порядком вставки: чем больше номер строки, тем она свежее.
+      {
+        const MANY = SQL_STEP + 50;
+        await pool.query(
+          `INSERT INTO market.request (entry_id, address, lat, lng, phone, note, at)
+           SELECT 666, 'ул. Ленина, ' || g, 56.2, 49.9, '+79120000000',
+                  'вызов номер ' || g, now() - ((($2 - g) / 2) || ' seconds')::interval
+             FROM generate_series(1, $1) g`,
+          [MANY, MANY],
+        );
+        const requestStub = {
+          async find({ where, limit, page, sort }) {
+            let rows = [{ id: 666, name: "Моя карточка", owner: 7 }].filter((d) => {
+              if (!where) return true;
+              return Object.entries(where).every(([field, cond]) => {
+                if (field === "owner" && cond && "equals" in cond) return d.owner === cond.equals;
+                return true;
+              });
+            });
+            if (sort === "name") {
+              rows = [...rows].sort((a, b) => String(a.name).localeCompare(String(b.name), "ru"));
+            }
+            const size = limit ?? 10;
+            const start = ((page ?? 1) - 1) * size;
+            const slice = rows.slice(start, start + size);
+            return {
+              docs: slice,
+              totalDocs: rows.length,
+              totalPages: Math.max(1, Math.ceil(rows.length / size)),
+              page: page ?? 1,
+            };
+          },
+        };
+        const reqs = await market.requestsForOwner(requestStub, 7);
+        eq(reqs.length, MANY, "владелец видит ВСЕ вызовы по своим карточкам, а не первые 100");
+        eq(reqs[0]?.at >= reqs[reqs.length - 1]?.at, true,
+          "и порядок прежний: новые сверху");
+        // Страница не потеряла и не задвоила строки на границе: все вызовы разные.
+        eq(new Set(reqs.map((r) => r.id)).size, MANY,
+          "и ни один вызов не потерян и не задвоен на границе страниц");
+        await pool.query(`DELETE FROM market.request WHERE entry_id = 666`);
+      }
+
       // --- спринт 9: звёзды — один голос на устройство в день, формула владельца
       const { RATINGS_DDL_UP } = await import("../lib/market-ddl.ts");
       await pool.query(RATINGS_DDL_UP);
@@ -1826,6 +1889,54 @@ try {
         await pool.query(`DROP FUNCTION market.slow_insert_probe()`);
         // Свои строки убираем: дальше идут проверки сроков, считающие видимые комментарии.
         await pool.query(`DELETE FROM market.comment WHERE id = ANY($1::int[])`, [made]);
+      }
+
+      // ⚠️ ПОТОЛОК ЧТЕНИЯ ИЗ СЫРОГО SQL НЕ РЕШАЕТ, ЧТО УВИДИТ ЧЕЛОВЕК: владелец видит ВСЕ
+      // комментарии о своей карточке (промт КАРМАНА #1386).
+      //
+      // Что было. `commentsForOwner` читал с `LIMIT 300`, а обещание в коде и на экране —
+      // «ВСЕ комментарии о ней». Карточка, на которой набралось больше трёхсот комментариев,
+      // прятала остальные: владелец их не видел И не мог потребовать их удалить — требование
+      // владелец ставит по ВИДИМОЙ строке. Обещание «ВСЕ» — это ответ правового контура на
+      // вопрос «что видит тот, о ком пишут», и потолок делал его ложью.
+      //
+      // Проверка — ПОВЕДЕНИЕМ на живой базе: комментариев больше прежнего потолка, и владелец
+      // получает все. Читается постранично (шаг владельца — 100), то есть проверка заодно
+      // доказывает, что постраничное чтение не теряет строки на границе страниц.
+      {
+        const MANY = SQL_STEP + 205;
+        await pool.query(
+          `INSERT INTO market.comment (entry_id, phone_key, body, device_ref)
+           SELECT 555, '', 'комментарий владельцу под номером ' || g, $1::bytea
+             FROM generate_series(1, $2) g`,
+          [Buffer.from("dev-owner-0123456789abcdef"), MANY],
+        );
+        const ownerStub = {
+          async find({ where, limit, page }) {
+            const rows = [{ id: 555, name: "Моя карточка" }].filter((d) => {
+              if (!where || !where.id || !where.id.in) return true;
+              return where.id.in.includes(d.id);
+            });
+            const size = limit ?? 10;
+            const start = ((page ?? 1) - 1) * size;
+            const slice = rows.slice(start, start + size);
+            return {
+              docs: slice,
+              totalDocs: rows.length,
+              totalPages: Math.max(1, Math.ceil(rows.length / size)),
+              page: page ?? 1,
+            };
+          },
+        };
+        const rows = await cm.commentsForOwner(ownerStub, [555], pool);
+        eq(rows.length, MANY, "владелец видит ВСЕ комментарии о своей карточке, а не первые 300");
+        eq(rows[0]?.id > rows[rows.length - 1]?.id, true,
+          "и порядок прежний: новые сверху");
+        eq(new Set(rows.map((r) => r.id)).size, MANY,
+          "и ни один комментарий не потерян и не задвоен на границе страниц");
+        eq(rows[0]?.entryName, "Моя карточка",
+          "и имя карточки названо: запись живая, а не «запись удалена»");
+        await pool.query(`DELETE FROM market.comment WHERE entry_id = 555`);
       }
 
       // Правило текста комментария — один экземпляр на сервер и клиента: сервер берёт
