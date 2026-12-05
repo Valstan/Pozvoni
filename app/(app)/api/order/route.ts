@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createRequest, marketReady, type OrderAnswer } from "@/lib/market";
 import { chargeCardBudget } from "@/lib/card-limit";
-import { limited } from "@/lib/rate-limit";
+import { limitedSite } from "@/lib/rate-limit";
 import { publishedEntry } from "@/lib/published-entry";
 import { HONEYPOT_FIELD, idOf, honeypotFilled, readJsonBody, textOf } from "@/lib/request-input";
 import { phoneAccepted, MIN_DIGITS_CALLBACK } from "@/lib/phone-key";
@@ -79,7 +79,7 @@ export async function POST(request: Request) {
   // уже едет, — ровно то, о чём сказано в потолке краудсигналов. Число взято из соседних
   // полок того же назначения (`sig:all`, 600 в час): потолок должен быть выше любого живого
   // потока и ниже, чтобы флуд не прошёл.
-  if (limited("order:all", 600, 60 * 60_000)) {
+  if (limitedSite("order:all", 600, 60 * 60_000)) {
     return refusal("Слишком много вызовов подряд — позвоните по номеру.", 429);
   }
   if (!(await marketReady())) return refusal("Вызовы пока недоступны.", 503);

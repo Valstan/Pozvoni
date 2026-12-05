@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { karmaReady, karmaTally, vote, type KarmaAnswer, type Vote } from "@/lib/karma";
 import { publishedEntry } from "@/lib/published-entry";
 import { chargeCardBudget } from "@/lib/card-limit";
-import { limited } from "@/lib/rate-limit";
+import { limitedSite } from "@/lib/rate-limit";
 import { isRealPhone, phoneKey } from "@/lib/phone-key";
 import { phoneKeysOf } from "@/lib/comments";
 import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
@@ -51,7 +51,7 @@ export async function POST(request: Request) {
   // Общий (сайтовый) потолок — наоборот, стоит РАНЬШЕ и списывается всегда: он защищает
   // сайт от нагрузки, а не карточку от чужих запросов. Раньше он стоял в одной строке с
   // карточным, и короткое замыкание съедало его при превышении карточного.
-  if (limited("karma:all", 900, 60 * 60_000)) {
+  if (limitedSite("karma:all", 900, 60 * 60_000)) {
     return refusal("Слишком часто — попробуйте позже.", 429);
   }
   if (!(await karmaReady())) return refusal("Оценки пока недоступны.", 503);
