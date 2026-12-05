@@ -2,8 +2,9 @@
 
 import { useState } from "react";
 import type { Entry } from "@/payload-types";
-import type { RequestRow } from "@/lib/market";
+import type { PriceRow, RequestRow } from "@/lib/market";
 import type { RatingStats } from "@/lib/ratings";
+import type { CabinetAnswer } from "@/lib/cabinet-answer";
 import CabinetWorkers from "@/components/CabinetWorkers";
 import { telHref } from "@/lib/phone-key";
 import { dateTimeRu } from "@/lib/format";
@@ -21,8 +22,9 @@ import {
 //
 // Название, телефоны и категорию владелец не правит — это то, что персонал проверял
 // звонком; их меняют через персонал. Всё остальное — его.
-
-type PriceRow = { label: string; value: string };
+//
+// ⚠️ Строка цены (`PriceRow`) — у владельца (`lib/market.ts`), а не своя копия здесь: форма
+// ответа кабинета (`lib/cabinet-answer.ts`) берёт её ОТТУДА же, и потому все три видят одно.
 
 function CardForm({ entry, rating }: { entry: Entry; rating?: RatingStats }) {
   const [description, setDescription] = useState(entry.description ?? "");
@@ -43,7 +45,12 @@ function CardForm({ entry, rating }: { entry: Entry; rating?: RatingStats }) {
     setNote(null);
     // ⚠️ Сеть, разбор тела и причина отказа — общим правилом (`postJson`,
     // `lib/client-post.ts`): сеть ловится, тело читается, отказ называется словами сервера.
-    const r = await postJson(
+    //
+    // ⚠️ ФОРМА успеха — у владельца (`CabinetAnswer`, `lib/cabinet-answer.ts`), и она названа
+    // ЗДЕСЬ, в вызове: `postJson<CabinetAnswer>`. Прежде здесь стояла своя копия формы
+    // (`r.body as { prices?: PriceRow[]; dropped?: number; incomplete?: number }`) — приведение,
+    // по которому TypeScript проверял ответ по КОПИИ, а не по той форме, что сервер шлёт.
+    const r = await postJson<CabinetAnswer>(
       "/api/cabinet",
       { action: "card", id: entry.id, description, address, hours, prices },
       {
@@ -56,7 +63,7 @@ function CardForm({ entry, rating }: { entry: Entry; rating?: RatingStats }) {
       setState("error");
       return;
     }
-    const j = r.body as { prices?: PriceRow[]; dropped?: number; incomplete?: number };
+    const j = r.body;
     // ⚠️ Список цен приводится к ответу сервера: сервер — источник правды о том, что
     // сохранилось, а строка без заполненной части ценой не является и в базе её нет.
     // Оставить её в форме значило бы показать владельцу цену, которой не существует.
@@ -136,7 +143,7 @@ export default function CabinetOwner({ entries, requests, ratings }: { entries: 
    * Теперь сеть, тело и причина отказа — общим правилом (`postJson`, `lib/client-post.ts`).
    */
   async function mark(id: number, what: "seen" | "done") {
-    const r = await postJson(
+    const r = await postJson<CabinetAnswer>(
       "/api/cabinet",
       { action: what, id },
       {

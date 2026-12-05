@@ -109,9 +109,14 @@ export async function readAnswerBody<T extends object = AnswerBody>(r: Response)
  * ⚠️ Пустая строка — пустая строка, а не «причины нет»: отказ без причины сервер пишет
  * пустой строкой нарочно (см. `ServerRefusal`, `lib/track-client.ts`), и потребитель решает
  * сам, что сказать вместо неё.
+ *
+ * ⚠️ Принимает `unknown`, а не `AnswerBody`: тело приходит потребителю ФОРМОЙ контракта
+ * (`CabinetAnswer`, `TrackAnswer`, …), а это общий тип (`T`), а не `Record<string, unknown>`.
+ * Правило читает одно поле — и читать его может любая форма ответа, а не только та, что
+ * случайно совпадает с `AnswerBody`.
  */
-export function errorText(body: AnswerBody | null): string | null {
-  const reason = body?.error;
+export function errorText(body: unknown): string | null {
+  const reason = (body as AnswerBody | null)?.error;
   return typeof reason === "string" ? reason : null;
 }
 

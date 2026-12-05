@@ -4854,6 +4854,59 @@ for (const g of LIMIT_GROUPS) {
       ["components/TripView.tsx"],
       "app/(app)/api/t/[lookup]/chat/route.ts",
     ],
+    // ⚠️ ФОРМА ОТВЕТА УСПЕХА — последний класс копий формы. Пока были объявлены только формы
+    // ЧТЕНИЯ (ответы с данными) и тело отказа, а тела УСПЕХА у девяти «простых» роутов не
+    // были объявлены НИГДЕ: `{ok: true}`, `{ok: true, result}`, `{ok: true, worker}`,
+    // `{ok: true, status}`, `{ok: true, id}` собирались руками (`NextResponse.json()` принимает
+    // `any` — то есть TypeScript эти тела НЕ проверял вовсе), а браузер читал поля по КОПИИ
+    // формы: `r.body as { result?: string }` в четырёх компонентах кабинета и
+    // `r.body as { status?: number }` в действии «это мой бизнес».
+    //
+    // Копия формы в браузере — это ровно тот класс, что линза называет «правка в одном месте
+    // ничего не скажет остальным», только формой: вместо двух правил — две ФОРМЫ. И формы
+    // разошлись УЖЕ: копия объявляла работника `WorkerStats` (`{id, name, avg, count}`), а
+    // сервер шлёт `Worker` (`{id, name, active}`) — то есть обещала два поля, которых в
+    // ответе нет, и скрывала третье, которое есть.
+    [
+      "CabinetAnswer",
+      "lib/cabinet-answer.ts",
+      "@/lib/cabinet-answer",
+      [
+        "components/CabinetStaff.tsx",
+        "components/CabinetComments.tsx",
+        "components/CabinetWorkers.tsx",
+        "components/CabinetOwner.tsx",
+      ],
+      "app/(app)/api/cabinet/route.ts",
+    ],
+    [
+      "ClaimAnswer",
+      "lib/market.ts",
+      "@/lib/market",
+      ["components/EntryActions.tsx"],
+      "app/(app)/api/claim/route.ts",
+    ],
+    [
+      "OrderAnswer",
+      "lib/market.ts",
+      "@/lib/market",
+      ["components/EntryActions.tsx"],
+      "app/(app)/api/order/route.ts",
+    ],
+    [
+      "SignalAnswer",
+      "lib/crowd-signals.ts",
+      "@/lib/crowd-signals",
+      ["components/CallPhones.tsx"],
+      "app/(app)/api/signal/route.ts",
+    ],
+    [
+      "SuggestAnswer",
+      "lib/entry-edits.ts",
+      "@/lib/entry-edits",
+      ["components/SuggestForm.tsx"],
+      "app/(app)/api/suggest/route.ts",
+    ],
   ];
 
   /** Объявление типа — экспортируемое или локальное, `type` или `interface`. */
@@ -5728,6 +5781,142 @@ for (const g of LIMIT_GROUPS) {
     fail(
       "правило: тело отказа — одна форма и один владелец — " + problems.join("; ") +
         " — сервер ответит, а человек прочитает «не получилось» вместо причины",
+    );
+  }
+}
+
+// ── 5.52 Тело успеха — одна форма и один владелец ───────────────────────────────────────
+//
+// ⚠️ Что здесь. §5.45 следит за тем, чтобы ФОРМА ответа была объявлена один раз и бралась
+// у владельца. §5.51 — за тем, чтобы ТЕЛО ОТКАЗА собиралось одним сборщиком и руками не
+// писалось. А тело УСПЕХА осталось без присмотра: девять «простых» роутов отвечали
+// `{ok: true}`, `{ok: true, result}`, `{ok: true, worker}`, `{ok: true, status}`,
+// `{ok: true, id}` — по памяти, руками.
+//
+// Чем это грозит. `NextResponse.json()` принимает `any` — то есть TypeScript тела успеха
+// НЕ проверял вовсе (тот же вывод, что и в §5.49: «форма ответа одна, значит и место одно»,
+// а `json()` этой проверки не даёт). Значит: поле можно назвать не тем, забыть или положить
+// не того типа — и сборка зелёная. А браузер при этом читал поля по СВОЕЙ копии формы
+// (`r.body as { result?: string }`), то есть TypeScript проверял ответ по копии, а не по той
+// форме, которую сервер шлёт на самом деле. И разрыв такого контракта не виден: у кабинета
+// он превращается в «добавлено в карточку» или «принято» — то есть в ложь о действии
+// персонала.
+//
+// ⚠️ Проверка идёт по ВСЕМ файлам (тот же урок, что в §5.36, §5.38, §5.39, §5.44, §5.45,
+// §5.46, §5.47, §5.48, §5.49, §5.50 и §5.51): список адресов закрытый — значит копия в
+// другом месте прошла бы молча.
+//
+// Проверяет пять вещей:
+//
+//   1. тело успеха руками не пишется НИГДЕ в `app/`: объектного литерала, поданного прямо в
+//      `NextResponse.json(`, быть не должно — тело всегда идёт через типизированную
+//      переменную;
+//   2. роут, у которого есть форма успеха, кладёт тело в JSON РОВНО ОДИН раз — через
+//      типизированного помощника; второе место, где тело собирается мимо формы, — красный;
+//   3. браузер не приводит тело ответа к САМОПИСНОЙ форме: `r.body as { … }` — по ВСЕМ
+//      файлам `components/` и `app/`; форма берётся у владельца;
+//   4. каждый роут с формой успеха НАЗЫВАЕТ её (иначе ответ и форма разойдутся, а
+//      TypeScript проверит ответ по форме потребителя);
+//   5. форма успеха объявлена ровно один раз — у владельца.
+{
+  const problems = [];
+
+  // [имя формы, файл-владелец, путь импорта владельца, роут]
+  const SUCCESS = [
+    ["CabinetAnswer", "lib/cabinet-answer.ts", "@/lib/cabinet-answer", "app/(app)/api/cabinet/route.ts"],
+    ["ClaimAnswer", "lib/market.ts", "@/lib/market", "app/(app)/api/claim/route.ts"],
+    ["OrderAnswer", "lib/market.ts", "@/lib/market", "app/(app)/api/order/route.ts"],
+    ["SignalAnswer", "lib/crowd-signals.ts", "@/lib/crowd-signals", "app/(app)/api/signal/route.ts"],
+    ["SuggestAnswer", "lib/entry-edits.ts", "@/lib/entry-edits", "app/(app)/api/suggest/route.ts"],
+  ];
+
+  // 1. Тело успеха руками не пишется — нигде в app/.
+  //
+  // ⚠️ Игла — по ОБЪЕКТНОМУ ЛИТЕРАЛУ, поданному прямо в `NextResponse.json(`: тело,
+  //  собранное по форме, идёт переменной (`NextResponse.json(answer)`), и литерала там нет.
+  //  То же, что в §5.51 для тела отказа.
+  //
+  // ⚠️ `proxy.ts` вне `app/` и не проверяется: он отвечает ДО приложения и несёт в теле
+  //  машинный код правила происхождения, — тело отказа там собирает владелец
+  //  (`refusalBody`, `lib/answer.ts`), и §5.51 следит за этим отдельно.
+  const handWritten = [];
+  for (const [f, code] of codeByFile) {
+    if (!f.startsWith("app/")) continue;
+    if (/NextResponse\.json\(\s*\{/.test(code)) handWritten.push(f);
+  }
+  if (handWritten.length > 0) {
+    problems.push(
+      `${handWritten.join(", ")}: тело успеха написано руками — форма одна, значит и место одно`,
+    );
+  }
+
+  // 2, 4 и 5. Роут называет форму, кладёт тело в JSON один раз, форма объявлена один раз.
+  for (const [name, owner, ownerPath, route] of SUCCESS) {
+    const ownerCode = codeByFile.get(owner);
+    if (ownerCode === undefined) {
+      problems.push(`${owner}: владелец формы успеха «${name}» исчез — список гниёт`);
+      continue;
+    }
+    const decl = new RegExp(`^(?:export\\s+)?(?:type|interface)\\s+${name}\\b`, "m");
+    const declared = [...codeByFile.entries()]
+      .filter(([, code]) => decl.test(code))
+      .map(([f]) => f);
+    if (declared.length === 0) {
+      problems.push(`${owner}: форма успеха «${name}» не объявлена нигде — список гниёт`);
+    } else if (declared.length > 1 || declared[0] !== owner) {
+      problems.push(
+        `форма успеха «${name}» объявлена в ${declared.join(", ")} — она должна быть ровно одна и у владельца (${owner})`,
+      );
+    }
+
+    const routeCode = codeByFile.get(route);
+    if (routeCode === undefined) {
+      problems.push(`${route}: роут формы успеха «${name}» исчез — список гниёт`);
+      continue;
+    }
+    const jsonCalls = (routeCode.match(/NextResponse\.json\(/g) ?? []).length;
+    if (jsonCalls !== 1) {
+      problems.push(
+        `${route}: тело успеха кладётся в JSON ${jsonCalls} раз — форма ответа одна, значит и место одно`,
+      );
+    }
+    const escaped = ownerPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const importRe = new RegExp(
+      `import\\s+(?:type\\s+)?\\{[^}]*\\}\\s*from\\s*["']${escaped}["']`,
+    );
+    if (!importRe.test(routeCode)) {
+      problems.push(`${route}: форма успеха «${name}» не названа у владельца (${ownerPath})`);
+    }
+  }
+
+  // 3. Ручных приведений тела ответа к самописной форме — нет (по ВСЕМ файлам).
+  //
+  // ⚠️ Игла — по САМОМУ ПРИВЕДЕНИЮ: `r.body as { result?: string }` — это ровно та копия
+  //  формы, ради которой §5.45 и §5.52 и существуют. Форма, объявленная у владельца,
+  //  приезжает к потребителю ТИПОМ (`postJson<CabinetAnswer>`), а не приведением.
+  //
+  // ⚠️ Комментарии снимаются: объяснения в комментариях — не правило, и §5.49 уже снимает
+  //  их своим приёмом.
+  for (const [f, code] of codeByFile) {
+    if (!f.startsWith("components/") && !f.startsWith("app/")) continue;
+    const bare = code.replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
+    const casts = bare.match(/\.body\s+as\s*\{/g);
+    if (casts) {
+      problems.push(
+        `${f}: тело ответа приведено к самописной форме (${casts.length}) — форму берут у владельца`,
+      );
+    }
+  }
+
+  if (problems.length === 0) {
+    ok(
+      "правило: тело успеха — одна форма и один владелец (форма у владельца, роут её " +
+        "называет, тело руками не пишется — искано по ВСЕМ файлам, ручных приведений нет)",
+    );
+  } else {
+    fail(
+      "правило: тело успеха — одна форма и один владелец — " + problems.join("; ") +
+        " — TypeScript проверит ответ по копии, а человек прочитает последствие молча",
     );
   }
 }

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getPayload } from "payload";
 import config from "@payload-config";
-import { acceptablePhone, createEntryEdit, entryEditsReady } from "@/lib/entry-edits";
+import { acceptablePhone, createEntryEdit, entryEditsReady, type SuggestAnswer } from "@/lib/entry-edits";
 import { nameKey } from "@/lib/org-search";
 import { phoneKey } from "@/lib/phone-key";
 import { publishedEntry } from "@/lib/published-entry";
@@ -47,8 +47,16 @@ import { refusal } from "@/lib/refusal";
 const WINDOW_MS = 60 * 60 * 1000;
 const MAX_PER_WINDOW = 30;
 
-/** Один ответ на все исходы — см. комментарий в шапке про оракул очереди. */
-const done = () => NextResponse.json({ ok: true });
+/**
+ * Один ответ на все исходы — см. комментарий в шапке про оракул очереди.
+ *
+ * ⚠️ Ответ — ФОРМОЙ владельца (`SuggestAnswer`, `lib/entry-edits.ts`): формы ответа не было
+ * нигде, а `NextResponse.json()` принимает `any` — то есть TypeScript тело НЕ проверял.
+ */
+const done = (): NextResponse => {
+  const answer: SuggestAnswer = { ok: true };
+  return NextResponse.json(answer);
+};
 
 export async function POST(request: Request) {
   // Потолок — общим счётчиком (`lib/rate-limit.ts`), как у остальных эндпоинтов.

@@ -3,6 +3,7 @@
 import { useState } from "react";
 // Только тип: сам модуль тянет pg и node:crypto, клиентскому бандлу он недоступен.
 import type { ModerationRow } from "@/lib/comments";
+import type { CabinetAnswer } from "@/lib/cabinet-answer";
 import { dateTimeRu } from "@/lib/format";
 import { postJson } from "@/lib/client-post";
 
@@ -38,17 +39,18 @@ export default function CabinetComments({
     // ⚠️ Сеть, разбор тела и причина отказа — общим правилом (`postJson`,
     // `lib/client-post.ts`). Слова те же, что и были: «не получилось — обновите страницу»
     // и «нет связи».
-    const r = await postJson(
+    //
+    // ⚠️ ФОРМА успеха — у владельца (`CabinetAnswer`, `lib/cabinet-answer.ts`), и она названа
+    // ЗДЕСЬ, в вызове: `postJson<CabinetAnswer>` — то есть тело приходит той формой, которую
+    // сервер шлёт. Прежде здесь стояла своя копия формы (`r.body as { result?: string }`) —
+    // приведение, по которому TypeScript проверял ответ по КОПИИ, а не по той форме, что
+    // сервер шлёт на самом деле.
+    const r = await postJson<CabinetAnswer>(
       "/api/cabinet",
       { action, id },
       { notOk: "не получилось — обновите страницу", offline: "нет связи" },
     );
-    // ⚠️ Форма успеха — своя у кабинета (`result`), а поле отказа в неё НЕ входит: причину
-    // отказа уже назвал `postJson` (по общему правилу `errorText`, `lib/answer.ts`), и она
-    // лежит в `r.error`. Прежде здесь стояла своя копия формы отказа (`error?: string`) —
-    // приведение, которое было ложью (поле могло прийти не строкой) и которое никто не
-    // читал: отказ читался из `r.error`, а не отсюда.
-    const j = r.body as { result?: string };
+    const j = r.body;
     const text = !r.ok
       ? (r.error ?? "не получилось — обновите страницу")
       : action === "comment_hide"

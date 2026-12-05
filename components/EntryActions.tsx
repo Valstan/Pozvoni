@@ -4,6 +4,7 @@ import { useState } from "react";
 import AddressSearch from "@/components/AddressSearch";
 import { HoneypotField, honeypotValue } from "@/components/Honeypot";
 import { addressToSend, type AddressPick } from "@/lib/address-pick";
+import type { ClaimAnswer, OrderAnswer } from "@/lib/market";
 import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE } from "@/lib/form-limits";
 import { postJson } from "@/lib/client-post";
 import { HONEYPOT_FIELD } from "@/lib/request-input";
@@ -60,7 +61,11 @@ export default function EntryActions({
     setState("busy");
     // Сеть, разбор тела и причина отказа — общим правилом (`postJson`,
     // `lib/client-post.ts`).
-    const r = await postJson(
+    //
+    // ⚠️ ФОРМА успеха — у владельца (`OrderAnswer`, `lib/market.ts`): формы ответа не было
+    // нигде, а роут отдавал `{ ok: true, id }` по памяти — и `NextResponse.json()` принимает
+    // `any`, то есть TypeScript тело НЕ проверял вовсе.
+    const r = await postJson<OrderAnswer>(
       "/api/order",
       {
         entryId,
@@ -109,7 +114,7 @@ export default function EntryActions({
    * `lib/client-post.ts`): отказ назван словами сервера, обрыв — своими.
    */
   async function claimIt() {
-    const r = await postJson(
+    const r = await postJson<ClaimAnswer>(
       "/api/claim",
       { entryId },
       {
@@ -133,7 +138,12 @@ export default function EntryActions({
     //
     // Теперь рисуем по статусу — тем же правилом, что и при первой отрисовке карточки
     // (`claimed` с сервера), то есть правило одно.
-    const j = r.body as { status?: number };
+    //
+    // ⚠️ Статус — по форме владельца (`ClaimAnswer`, `lib/market.ts`), а не по копии формы в
+    // компоненте: прежде здесь стояло `r.body as { status?: number }`, и TypeScript проверял
+    // ответ по КОПИИ. Страховка (`typeof j.status === "number"`) осталась прежней — поведение
+    // не меняется, — но разрыв контракта теперь ловится сборкой, а не глазами.
+    const j = r.body;
     setClaim(typeof j.status === "number" ? j.status : 0);
   }
 

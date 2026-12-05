@@ -11,6 +11,7 @@ import { commentEntryId, commentsReady, demandByOwner, hideByStaff, restoreBySta
 import { idOf, readJsonBody } from "@/lib/request-input";
 import { MAX_WORKERS } from "@/lib/form-limits";
 import { refusal } from "@/lib/refusal";
+import type { CabinetAnswer } from "@/lib/cabinet-answer";
 
 // Действия кабинета. Владелец: card (правка своей карточки), seen/done (вызов),
 // comment_demand (требование удалить комментарий о своей карточке).
@@ -20,6 +21,21 @@ import { refusal } from "@/lib/refusal";
 // Право — сессия; чья именно — проверяется в lib/market.ts по owner_id, не здесь.
 
 export const dynamic = "force-dynamic";
+
+/**
+ * Ответ — ФОРМОЙ владельца (`CabinetAnswer`, `lib/cabinet-answer.ts`).
+ *
+ * ⚠️ Это единственное место, где тело ответа кладётся в JSON, и раньше его не было вовсе:
+ * девять тел собирались прямо в роуте (`NextResponse.json({…})`), а `json()` принимает
+ * `any` — то есть TypeScript эти тела НЕ проверял, — а браузер читал поля по ИМЕНАМ и
+ * приводил их к СВОЕЙ форме (`r.body as { result?: string }`). Ровно тот класс, что закрыт
+ * гейтом `check:brain` §5.45 для остальных контрактов.
+ *
+ * Теперь каждое тело — значение типа `CabinetAnswer`, и TypeScript проверяет его против
+ * формы, которую читает браузер: сервер не может перестать слать поле или поменять его
+ * тип, не сломав сборку.
+ */
+const answer = (a: CabinetAnswer): NextResponse => NextResponse.json(a);
 
 export async function POST(request: Request) {
   // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): тела нет — отказ
@@ -57,18 +73,13 @@ export async function POST(request: Request) {
       // строку без заполненной части (у карточки оба поля обязательны), и прежде владелец
       // видел «Сохранено» при пропавших ценах. Теперь сервер возвращает, что сохранил и
       // сколько строк отбросил, а форма приводит свой список к этому ответу.
-      return NextResponse.json({
-        ok: true,
-        prices: r.prices,
-        dropped: r.dropped,
-        incomplete: r.incomplete,
-      });
+      return answer({ ok: true, prices: r.prices, dropped: r.dropped, incomplete: r.incomplete });
     }
     case "seen":
     case "done": {
       if (id === null) return refusal("Нужен id вызова.");
       const ok = await markRequest(payload, userId, id, body.action);
-      return ok ? NextResponse.json({ ok: true }) : refusal("Вызов не найден.", 404);
+      return ok ? answer({ ok: true }) : refusal("Вызов не найден.", 404);
     }
     case "worker_add":
     case "worker_remove": {
@@ -84,7 +95,7 @@ export async function POST(request: Request) {
         // Здесь стояло число словами: «не больше 30 работников». Стоило потолку сдвинуться —
         // и персоналу показывали бы неверное правило, то есть человек получил бы отказ по
         // правилу, которого нет.
-        return w ? NextResponse.json({ ok: true, worker: w }) : refusal(`Имя от 2 символов, не больше ${MAX_WORKERS} работников.`);
+        return w ? answer({ ok: true, worker: w }) : refusal(`Имя от 2 символов, не больше ${MAX_WORKERS} работников.`);
       }
       // ⚠️ Идентификатор работника проверяется по форме, а не «как придёт». Нецелое
       // значение в `integer`-параметре — это ошибка разбора базы («неверный синтаксис для
@@ -95,7 +106,7 @@ export async function POST(request: Request) {
         return refusal("Работник не найден.", 404);
       }
       const ok = await removeWorker(id, workerId);
-      return ok ? NextResponse.json({ ok: true }) : refusal("Работник не найден.", 404);
+      return ok ? answer({ ok: true }) : refusal("Работник не найден.", 404);
     }
     case "approve":
     case "reject": {
@@ -103,7 +114,7 @@ export async function POST(request: Request) {
       if (id === null) return refusal("Нужен id заявки.");
       if (body.action === "reject") {
         const done = await rejectClaim(id);
-        return done ? NextResponse.json({ ok: true }) : refusal("Заявка не найдена.", 404);
+        return done ? answer({ ok: true }) : refusal("Заявка не найдена.", 404);
       }
       // Четыре исхода, и их нельзя сливать в один: «не найдена» — это пустая очередь,
       // «у карточки уже есть владелец» — это отказ по существу, и сказать «заявка не
@@ -119,7 +130,7 @@ export async function POST(request: Request) {
       if (r === "gone") {
         return refusal("Запись справочника удалена — заявка погашена.", 409);
       }
-      return NextResponse.json({ ok: true });
+      return answer({ ok: true });
     }
     case "edit_approve":
     case "edit_reject": {
@@ -128,7 +139,7 @@ export async function POST(request: Request) {
       if (!(await entryEditsReady())) return refusal("Очередь правок пока недоступна.", 503);
       if (body.action === "edit_reject") {
         return (await rejectEntryEdit(id))
-          ? NextResponse.json({ ok: true, result: "rejected" })
+          ? answer({ ok: true, result: "rejected" })
           : refusal("Правка не найдена.", 404);
       }
       const r = await approveEntryEdit(payload, id);
@@ -136,7 +147,7 @@ export async function POST(request: Request) {
       if (r === "full") {
         return refusal(`У карточки уже ${MAX_PHONES_PER_ENTRY} номеров — поправьте её в админке.`, 409);
       }
-      return NextResponse.json({ ok: true, result: r });
+      return answer({ ok: true, result: r });
     }
     case "comment_hide":
     case "comment_restore": {
@@ -144,7 +155,7 @@ export async function POST(request: Request) {
       if (id === null) return refusal("Нужен id комментария.");
       if (!(await commentsReady())) return refusal("Комментарии пока недоступны.", 503);
       const ok = body.action === "comment_hide" ? await hideByStaff(id) : await restoreByStaff(id);
-      return ok ? NextResponse.json({ ok: true }) : refusal("Комментарий не найден.", 404);
+      return ok ? answer({ ok: true }) : refusal("Комментарий не найден.", 404);
     }
     case "comment_demand": {
       // Требование — владельцу карточки, и только о своей: сверка по owner_id, как у
@@ -171,7 +182,7 @@ export async function POST(request: Request) {
       const r = await demandByOwner(entryId, id);
       return r === "not_found"
         ? refusal("Это не комментарий о вашей карточке.", 404)
-        : NextResponse.json({ ok: true, result: r });
+        : answer({ ok: true, result: r });
     }
     default:
       return refusal("Неизвестное действие.");

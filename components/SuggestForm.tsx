@@ -12,6 +12,10 @@ import { HONEYPOT_FIELD } from "@/lib/request-input";
 // компонента подсказок: контракт «сервер ↔ браузер» жил в двух местах, и правка одного
 // не говорила бы другому.
 import type { OrgSuggestion } from "@/lib/org-search";
+// Форма ответа предложения — у владельца (`lib/entry-edits.ts`): формы ответа не было нигде,
+// а роут отдавал `{ ok: true }` по памяти — и `NextResponse.json()` принимает `any`, то есть
+// TypeScript тело НЕ проверял вовсе.
+import type { SuggestAnswer } from "@/lib/entry-edits";
 // Чтение тела ответа и причина отказа — у владельца (`lib/answer.ts`): правило одно на
 // продукт, и своя копия `r.json()` стояла здесь.
 import { errorText, readAnswerBody } from "@/lib/answer";
@@ -103,7 +107,7 @@ export default function SuggestForm({
           [HONEYPOT_FIELD]: trap,
         }),
       });
-      const body = await readAnswerBody(r);
+      const body = await readAnswerBody<SuggestAnswer>(r);
       if (!r.ok) {
         // ⚠️ Причина отказа — общим правилом (`errorText`, `lib/answer.ts`): сервер
         // ответил, и его слова доходят до человека. Раньше тело читалось своей копией
