@@ -4832,6 +4832,18 @@ for (const g of LIMIT_GROUPS) {
       ["components/TripView.tsx"],
       "app/(app)/api/t/[lookup]/route.ts",
     ],
+    // ⚠️ ФОРМА ОТВЕТА `/api/track` — десять действий на один эндпоинт, и формы не было
+    // НИГДЕ. Роут собирал тела по памяти (`NextResponse.json({…})`, а `json()` принимает
+    // `any` — TypeScript эти тела не проверял), а браузер читал поля по именам и без
+    // формы: `Number(r.tripId)`, `String(r.writeToken)`, `r.shares as ShareInfo[]`.
+    // Теперь форма одна и у того, кто ответ строит (`TrackAnswer`, `lib/track-answer.ts`).
+    [
+      "TrackAnswer",
+      "lib/track-answer.ts",
+      "@/lib/track-answer",
+      ["components/TripRecorder.tsx", "components/ShareTripPanel.tsx"],
+      "app/(app)/api/track/route.ts",
+    ],
   ];
 
   /** Объявление типа — экспортируемое или локальное, `type` или `interface`. */
@@ -5277,6 +5289,121 @@ for (const g of LIMIT_GROUPS) {
     fail(
       "правило: тело ответа — одно — " + problems.join("; ") +
         " — сервер ответит, а человек прочитает «нет связи», и причина отказа потеряется",
+    );
+  }
+}
+
+// ── 5.49 Ответ поездки: форма — одна, и читает её браузер по правилу владельца ──────────
+//
+// ⚠️ Что здесь. §5.45 следит за тем, чтобы ФОРМА ответа была объявлена один раз и бралась
+// у владельца. Но сама по себе форма ничего не говорит о том, СОБИРАЕТСЯ ли ответ по ней:
+// `NextResponse.json({…})` принимает `any`, и тело, собранное мимо формы, TypeScript не
+// поймает. Ровно это и было в `/api/track`: десять действий, десять тел ответа — и ни одно
+// не было объявлено нигде, а браузер читал поля по именам и приводил их к форме своими
+// руками (`r.shares as ShareInfo[]`), то есть форма читалась ПО КОПИИ.
+//
+// ⚠️ И второе, что форма сама по себе не ловит: поле, прочитанное мимо правила. Форма
+// объявлена — а потребитель всё равно достаёт поле руками. Это проверяется здесь.
+//
+// ⚠️ Проверка идёт по ВСЕМ файлам (тот же урок, что в §5.36, §5.38, §5.39, §5.44, §5.45,
+// §5.46, §5.47 и §5.48): список потребителей закрытый, но список ручных приведений —
+// открытый, и копия в любом другом месте прошла бы молча.
+//
+// Проверяет четыре вещи:
+//
+//   1. владелец формы на месте (`lib/track-answer.ts`) и объявляет её;
+//   2. роут `/api/track` кладёт тело в JSON ОДИН раз — через типизированного помощника;
+//      второе место, где тело собирается мимо формы, — красный;
+//   3. браузер читает поля ПРАВИЛАМИ владельца (`readTripHandle`/`readShare`/`readShares`/
+//      `readMessages`), а не приводит их к форме своими руками;
+//   4. правила чтения объявлены ровно один раз — у владельца.
+{
+  const OWNER = "lib/track-answer.ts";
+  const ROUTE = "app/(app)/api/track/route.ts";
+  const BROWSER = ["components/TripRecorder.tsx", "components/ShareTripPanel.tsx"];
+  const RULES = ["readTripHandle", "readShare", "readShares", "readMessages"];
+  const problems = [];
+
+  // 1. Владелец формы на месте и объявляет её.
+  const ownerCode = codeByFile.get(OWNER);
+  if (ownerCode === undefined) {
+    problems.push(`${OWNER}: владелец формы ответа поездки исчез — список гниёт`);
+  } else if (!/^(?:export\s+)?type\s+TrackAnswer\b/m.test(ownerCode)) {
+    problems.push(`${OWNER}: владелец не объявляет форму ответа поездки`);
+  }
+
+  // 4. Правила чтения — по одному разу, и у владельца.
+  for (const rule of RULES) {
+    const defined = [...codeByFile.entries()]
+      .filter(([, code]) =>
+        new RegExp(`^(?:export\\s+)?(?:async\\s+)?function\\s+${rule}\\b`, "m").test(code),
+      )
+      .map(([f]) => f);
+    if (defined.length === 0) {
+      problems.push(`правило «${rule}» не объявлено нигде — список гниёт`);
+    } else if (defined.length > 1 || defined[0] !== OWNER) {
+      problems.push(
+        `правило «${rule}» объявлено в ${defined.join(", ")} — оно должно быть ровно одно и у владельца`,
+      );
+    }
+  }
+
+  // 2. Роут кладёт тело в JSON один раз — через форму.
+  const routeCode = codeByFile.get(ROUTE);
+  if (routeCode === undefined) {
+    problems.push(`${ROUTE}: роут ответа поездки исчез — список гниёт`);
+  } else {
+    const jsonCalls = (routeCode.match(/NextResponse\.json\(/g) ?? []).length;
+    if (jsonCalls !== 1) {
+      problems.push(
+        `${ROUTE}: тело ответа кладётся в JSON ${jsonCalls} раз — форма ответа одна, значит и место одно`,
+      );
+    }
+    if (!/from\s+["']@\/lib\/track-answer["']/.test(routeCode)) {
+      problems.push(`${ROUTE}: форма ответа не берётся у владельца (@/lib/track-answer)`);
+    }
+  }
+
+  // 3. Браузер читает поля правилами владельца.
+  for (const f of BROWSER) {
+    const code = codeByFile.get(f);
+    if (code === undefined) {
+      problems.push(`${f}: потребитель ответа поездки исчез — список гниёт`);
+      continue;
+    }
+    if (!/from\s+["']@\/lib\/track-answer["']/.test(code)) {
+      problems.push(`${f}: правила чтения ответа не берутся у владельца (@/lib/track-answer)`);
+      continue;
+    }
+    const called = RULES.filter((rule) => new RegExp(`\\b${rule}\\s*\\(`).test(code));
+    if (called.length === 0) {
+      problems.push(`${f}: правило чтения ответа не вызвано — поля читаются мимо владельца`);
+    }
+  }
+
+  // 3б. Ручных приведений полей ответа к форме — нет (по ВСЕМ файлам).
+  //
+  // ⚠️ Игла — по ИМЕНИ формы, а не по месту: приведение `r.shares as ShareInfo[]` — это
+  // ровно та копия формы, ради которой §5.45 и существует. А объяснения в комментариях
+  // снимаются: `codeOnly` убирает строки-комментарии, а JSX-комментарии — отдельно.
+  for (const [f, code] of codeByFile) {
+    if (!f.startsWith("components/") && !f.startsWith("app/")) continue;
+    const bare = code.replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
+    const casts = bare.match(/\bas\s+(?:ShareInfo|ChatMessage|TrackAnswer)\b/g);
+    if (casts) {
+      problems.push(`${f}: ручное приведение полей ответа (${casts.join(", ")}) — форма читается по копии`);
+    }
+  }
+
+  if (problems.length === 0) {
+    ok(
+      "правило: ответ поездки — по форме владельца (форма одна, ответ собирается по ней, " +
+        "браузер читает правилами владельца, ручных приведений нет)",
+    );
+  } else {
+    fail(
+      "правило: ответ поездки — по форме владельца — " + problems.join("; ") +
+        " — ответ и форма разойдутся молча, и TypeScript проверит ответ по копии",
     );
   }
 }

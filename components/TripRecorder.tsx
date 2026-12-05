@@ -42,7 +42,10 @@ import {
 } from "@/lib/track-client";
 // Чтение тела ответа и причина отказа — у владельца (`lib/answer.ts`): правило одно на
 // продукт, и своя копия `r.json()` стояла здесь.
-import { errorText, readAnswerBody, type AnswerBody } from "@/lib/answer";
+import { errorText, readAnswerBody } from "@/lib/answer";
+// Форма ответа `/api/track` и правила её чтения — у владельца (`lib/track-answer.ts`):
+// браузер берёт форму ОТТУДА и читает поля ЕГО правилами, а не приводит их своими руками.
+import { readTripHandle, type TrackAnswer } from "@/lib/track-answer";
 
 // Клиент записи поездки — M0.A §2.1 (политика записи) и §2.5 (батарея).
 //
@@ -330,7 +333,13 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
   // Раньше тело не читалось вовсе, и различения не было: отказ сервера и обрыв связи
   // выглядели одинаково, а человек получал «нет связи — точки уйдут сами» на отказ
   // сервера, который эти точки не примет никогда.
-  const api = useCallback(async (body: Record<string, unknown>): Promise<AnswerBody | null> => {
+  //
+  // ⚠️ ФОРМА ответа — у владельца (`TrackAnswer`, `lib/track-answer.ts`): роут собирает
+  // ответ по этой форме, и браузер берёт её ОТТУДА. Раньше форма не была объявлена
+  // нигде, и браузер читал поля по именам — `Number(r.tripId)`, `String(r.writeToken)`,
+  // `r.shares as ShareInfo[]`, — то есть TypeScript проверял ответ по копии, которой
+  // в ответе нет.
+  const api = useCallback(async (body: Record<string, unknown>): Promise<TrackAnswer | null> => {
     const res = await fetch("/api/track", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -346,7 +355,7 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
       const answer = await readAnswerBody(res);
       throw new ServerRefusal(res.status, errorText(answer) ?? "");
     }
-    return await readAnswerBody(res);
+    return await readAnswerBody<TrackAnswer>(res);
   }, []);
 
   /**
@@ -552,13 +561,26 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
     setStarting(true);
     try {
       const r = await api({ action: "start", installId: installId() });
-      // ⚠️ Ответ без тела — поездку начать нечем: сервер не сказал, какую поездку мы
-      // начали. Раньше здесь был `TypeError` из обращения к полю отсутствующего тела, и
-      // он ловился тем же `catch` ниже, — теперь отказ называется прямо.
-      if (!r) throw new Error("ответ сервера без тела");
+      // ⚠️ Ручка поездки — по ПРАВИЛУ владельца (`readTripHandle`, `lib/track-answer.ts`),
+      // а не приведением полей своими руками.
+      //
+      // Что было. `Number(r.tripId)` и `String(r.writeToken)` принимали ЛЮБОЕ значение:
+      // ответ без `tripId` давал `NaN` (номер, которого нет), а ответ без `writeToken` —
+      // строку «undefined» (токен, которого нет). Поездка с таким номером:
+      //
+      //   • не записывалась — точки уходили с негодным номером, сервер отвергал пачку
+      //     целиком, а клиент считает отказ 4xx ПОСТОЯННЫМ (`isPermanentFailure`);
+      //   • не закрывалась — закрытие уходило с тем же негодным номером и тем же отказом;
+      //   • а через шесть часов регламент закрывал её как `abandoned`, то есть РАСКРЫВАЛ
+      //     маршрут доверенному контакту (`docs/SHARING.md`).
+      //
+      // То есть человек нажал «начать поездку» — и получил поездку, которую нельзя ни
+      // наполнить, ни закрыть, а через полдня её маршрут раскрыли постороннему.
+      const handle = readTripHandle(r);
+      if (!handle) throw new Error("сервер не назвал поездку");
       const s: Session = {
-        tripId: Number(r.tripId),
-        writeToken: String(r.writeToken),
+        tripId: handle.tripId,
+        writeToken: handle.writeToken,
         startedAtMs: Date.now(),
         nextSeq: 0,
       };

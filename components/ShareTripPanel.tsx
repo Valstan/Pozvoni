@@ -5,9 +5,9 @@ import type { ShareInfo } from "@/lib/track-share";
 import type { ChatMessage } from "@/lib/track-chat";
 import { MAX_CONTACT_PHONE, MAX_LABEL } from "@/lib/track-limits";
 import { createPoller, type Poller } from "@/lib/client-poll";
-// Тело ответа — у владельца (`lib/answer.ts`): форма ответа может отсутствовать, и это
-// знает теперь ТИП, а не приведение `as`.
-import type { AnswerBody } from "@/lib/answer";
+// Форма ответа `/api/track` и правила её чтения — у владельца (`lib/track-answer.ts`):
+// браузер берёт форму ОТТУДА и читает поля ЕГО правилами, а не приводит их своими руками.
+import { readMessages, readShare, readShares, type TrackAnswer } from "@/lib/track-answer";
 import TripChat from "@/components/TripChat";
 
 // Панель «поделиться поездкой» внутри записи (M0.A §5.2, §8.7: сильный дефолт, но не гейт).
@@ -23,8 +23,11 @@ import TripChat from "@/components/TripChat";
  * не быть: `await res.json()` возвращает `null` для JSON-литерала `null` и бросает на
  * не-JSON. То есть тип был ложью, и ложь всплывала в потребителе — обращением к полю
  * отсутствующего тела.
+ *
+ * ⚠️ ФОРМА ответа — у владельца (`TrackAnswer`, `lib/track-answer.ts`): роут собирает
+ * ответ по этой форме, и браузер берёт её ОТТУДА.
  */
-type Api = (body: Record<string, unknown>) => Promise<AnswerBody | null>;
+type Api = (body: Record<string, unknown>) => Promise<TrackAnswer | null>;
 
 /**
  * Как часто перечитывается переписка, мс.
@@ -57,11 +60,12 @@ export default function ShareTripPanel({
   const loadMessages = useCallback(async () => {
     try {
       const r = await api({ action: "messages", tripId, writeToken });
-      // ⚠️ Ответ без тела — показываем, что есть (как при обрыве связи): ленту не трогаем.
-      // Раньше здесь было обращение к полю отсутствующего тела, и оно падало в `catch` выше
-      // — исход тот же, но назван прямо.
+      // ⚠️ Переписка — по ПРАВИЛУ владельца (`readMessages`, `lib/track-answer.ts`).
+      // Раньше здесь было приведение `r.messages as ChatMessage[]` — то есть КОПИЯ формы
+      // вместо формы, и негодный ответ уронил бы разметку экрана (белый экран посреди
+      // поездки). Теперь негодный ответ — пустая переписка, а лента не трогается.
       if (!r) return;
-      setMessages((r.messages as ChatMessage[]) ?? []);
+      setMessages(readMessages(r));
     } catch { /* нет связи — покажем, что есть */ }
   }, [api, tripId, writeToken]);
 
@@ -96,9 +100,12 @@ export default function ShareTripPanel({
   const refresh = useCallback(async (): Promise<ShareInfo[]> => {
     try {
       const r = await api({ action: "shares", tripId, writeToken });
-      // ⚠️ Ответ без тела — список не трогаем (как при обрыве связи): показываем, что есть.
+      // ⚠️ Список ссылок — по ПРАВИЛУ владельца (`readShares`, `lib/track-answer.ts`).
+      // Раньше здесь было приведение `r.shares as ShareInfo[]`: форма, которой в ответе
+      // нет, и негодный ответ уронил бы разметку панели. Теперь негодный ответ — пустой
+      // список, и показывается то, что есть.
       if (!r) return [];
-      const list = (r.shares as ShareInfo[]) ?? [];
+      const list = readShares(r);
       setShares(list);
       // Значение «показ маршрута» обновляет только тот, кто его знает: сервер — при ПЕРВОМ
       // чтении, человек — переключателем. Иначе ответ сервера, прочитанный ДО переключения,
@@ -125,10 +132,14 @@ export default function ShareTripPanel({
     setBusy(true); setNote(null);
     try {
       const r = await api({ action: "share", tripId, writeToken, label });
-      // ⚠️ Ответ без тела — ссылку не создать: показываем отказ, как при обрыве связи.
-      if (!r) throw new Error("ответ сервера без тела");
-      const s = r.share as ShareInfo;
-      setFresh({ path: s.path ?? "", label: s.label });
+      // ⚠️ Ссылка — по ПРАВИЛУ владельца (`readShare`, `lib/track-answer.ts`).
+      // Раньше здесь было приведение `r.share as ShareInfo`, и поле `path` читалось уже
+      // без проверки: ответ без ссылки ронялся в `catch` СЛУЧАЙНО (обращением к полю
+      // отсутствующего тела), а ответ со ссылкой без пути давал ссылку, которую нельзя
+      // открыть. Теперь оба случая названы прямо.
+      const s = readShare(r);
+      if (!s) throw new Error("сервер не назвал ссылку");
+      setFresh({ path: s.path, label: s.label });
       setLabel("");
       await refresh();
     } catch { setNote("не удалось создать ссылку"); }

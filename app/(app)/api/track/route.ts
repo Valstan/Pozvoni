@@ -6,6 +6,7 @@ import { passengerMessages, passengerSend, setContactPhone } from "@/lib/track-c
 import { chatTextProblem, MAX_BATCH, MAX_TEXT, pointAccepted } from "@/lib/track-limits";
 import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
 import type { TrackPoint } from "@/lib/track-crypto";
+import type { TrackAnswer } from "@/lib/track-answer";
 
 // Запись поездки — один эндпоинт на все действия, а не маршрут на каждое.
 //
@@ -26,7 +27,25 @@ import type { TrackPoint } from "@/lib/track-crypto";
 
 export const dynamic = "force-dynamic";
 
-const bad = (message: string, status = 400) => NextResponse.json({ error: message }, { status });
+/**
+ * Ответ — ФОРМОЙ владельца (`TrackAnswer`, `lib/track-answer.ts`).
+ *
+ * ⚠️ Это единственное место, где тело ответа кладётся в JSON, и раньше его не было
+ * вовсе: тела собирались прямо в роуте (`NextResponse.json({ ok: true, … })`), а
+ * `json()` принимает `any` — то есть TypeScript эти тела НЕ проверял. Форма ответа
+ * жила тогда только в браузере, по копии: `Number(r.tripId)`, `String(r.writeToken)`,
+ * `r.shares as ShareInfo[]`. То есть TypeScript проверял ответ по копии формы, а не по
+ * той, которую сервер шлёт на самом деле, — ровно тот класс, что закрыт гейтом
+ * `check:brain` §5.45 для остальных одиннадцати контрактов.
+ *
+ * Теперь каждое тело — значение типа `TrackAnswer`, и TypeScript проверяет его против
+ * формы, которую читает браузер: сервер не может перестать слать поле или поменять его
+ * тип, не сломав сборку.
+ */
+const answer = (a: TrackAnswer, status = 200): NextResponse => NextResponse.json(a, { status });
+
+/** Отказ — словами. Тот же ответ, другое поле. */
+const bad = (message: string, status = 400): NextResponse => answer({ error: message }, status);
 
 /**
  * Разбор одной точки пачки.
@@ -71,7 +90,7 @@ export async function POST(request: Request) {
     if (!gate.ok) {
       return gate.status === 404
         ? new NextResponse("Not Found", { status: 404 })
-        : NextResponse.json({ error: "Нужно войти в приложение." }, { status: 401 });
+        : bad("Нужно войти в приложение.", 401);
     }
   } else if (!recordingEnabled()) {
     // Выключенная запись невидима целиком, а не только для старта.
@@ -88,7 +107,12 @@ export async function POST(request: Request) {
     const installId = installIdOf(body.installId);
     if (installId === null) return bad("Неверный installId.");
     const trip = await startTrip(installId);
-    return NextResponse.json(trip);
+    return answer({
+      tripId: trip.tripId,
+      writeToken: trip.writeToken,
+      day: trip.day,
+      startedAt: trip.startedAt,
+    });
   }
 
   const tripId = idOf(body.tripId);
@@ -120,7 +144,7 @@ export async function POST(request: Request) {
       if (result.reason === "bad_seq") return bad("Неверная точка в пачке.");
       return bad("Поездка не найдена.", 404);
     }
-    return NextResponse.json({ ok: true, accepted: result.accepted, total: result.total });
+    return answer({ ok: true, accepted: result.accepted, total: result.total });
   }
 
   if (action === "finish") {
@@ -128,36 +152,36 @@ export async function POST(request: Request) {
     // неотвеченных напоминаний. Это не то же самое, что нажатая человеком кнопка.
     const reason = body.reason === "idle" ? "idle" : "user";
     const done = await finishTrip(tripId, writeToken, reason);
-    return done.ok ? NextResponse.json({ ok: true }) : bad("Поездка не найдена.", 404);
+    return done.ok ? answer({ ok: true }) : bad("Поездка не найдена.", 404);
   }
 
   if (action === "share") {
     const label = typeof body.label === "string" ? body.label : null;
     const r = await createShare(tripId, writeToken, label);
-    return r.ok ? NextResponse.json({ ok: true, share: r.share }) : bad("Поездка не найдена.", 404);
+    return r.ok ? answer({ ok: true, share: r.share }) : bad("Поездка не найдена.", 404);
   }
 
   if (action === "shares") {
     const r = await listShares(tripId, writeToken);
     if (!r) return bad("Поездка не найдена.", 404);
-    return NextResponse.json({ ok: true, shares: r.shares, live: r.live });
+    return answer({ ok: true, shares: r.shares, live: r.live });
   }
 
   if (action === "revoke") {
     const shareId = idOf(body.shareId);
     if (shareId === null) return bad("Нужен shareId.");
     const done = await revokeShare(tripId, writeToken, shareId);
-    return done ? NextResponse.json({ ok: true }) : bad("Ссылка не найдена.", 404);
+    return done ? answer({ ok: true }) : bad("Ссылка не найдена.", 404);
   }
 
   if (action === "live") {
     const done = await setLive(tripId, writeToken, body.live === true);
-    return done ? NextResponse.json({ ok: true }) : bad("Поездка не найдена.", 404);
+    return done ? answer({ ok: true }) : bad("Поездка не найдена.", 404);
   }
 
   if (action === "ok") {
     const done = await allOk(tripId, writeToken);
-    return done ? NextResponse.json({ ok: true }) : bad("Поездка не найдена.", 404);
+    return done ? answer({ ok: true }) : bad("Поездка не найдена.", 404);
   }
 
   // Чат (спринт 6): пассажир пишет и читает с экрана записи.
@@ -176,18 +200,18 @@ export async function POST(request: Request) {
       }
       return bad("Поездка не найдена.", 404);
     }
-    return NextResponse.json({ ok: true, seq: r.seq });
+    return answer({ ok: true, seq: r.seq });
   }
 
   if (action === "messages") {
     const messages = await passengerMessages(tripId, writeToken);
-    return messages ? NextResponse.json({ ok: true, messages }) : bad("Поездка не найдена.", 404);
+    return messages ? answer({ ok: true, messages }) : bad("Поездка не найдена.", 404);
   }
 
   if (action === "phone") {
     const phone = typeof body.phone === "string" ? body.phone : "";
     const done = await setContactPhone(tripId, writeToken, phone);
-    return done ? NextResponse.json({ ok: true }) : bad("Поездка не найдена.", 404);
+    return done ? answer({ ok: true }) : bad("Поездка не найдена.", 404);
   }
 
   return bad("Неизвестное действие.");
