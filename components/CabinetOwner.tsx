@@ -178,8 +178,9 @@ export default function CabinetOwner({ entries, requests, ratings }: { entries: 
         <ul className="share-list">
           {rows.map((r) => {
             // Ссылка «позвонить» — только у настоящего номера (правило владельца,
-            // `lib/phone-key.ts`). Телефон клиента сервер принимает только с цифрами,
-            // но ссылку строит владелец правила, а не потребитель.
+            // `lib/phone-key.ts`). Телефон клиента сервер принимает только как НОМЕР —
+            // цифры и разделители номера, ничего кроме (`isPhoneShaped`,
+            // `lib/phone-key.ts`), — но ссылку строит владелец правила, а не потребитель.
             const href = telHref(r.phone);
             return (
             <li key={r.id} className={`cab-req ${r.seenAt ? "" : "cab-new"} ${r.doneAt ? "cab-done" : ""}`}>

@@ -4,7 +4,7 @@ import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
 import { publishedEntry } from "@/lib/published-entry";
 import { HONEYPOT_FIELD, idOf, honeypotFilled, readJsonBody, textOf } from "@/lib/request-input";
-import { phoneDigitCount } from "@/lib/phone-key";
+import { phoneAccepted, MIN_DIGITS_CALLBACK } from "@/lib/phone-key";
 import { callLat, callLng } from "@/lib/region";
 import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE } from "@/lib/form-limits";
 import { refusal } from "@/lib/refusal";
@@ -58,10 +58,20 @@ export async function POST(request: Request) {
   const lng = callLng(body.lng);
   if (entryId === null) return refusal("Нужен entryId.");
   if (address.length < 3) return refusal("Нужен адрес.");
-  // ⚠️ Счёт цифр — общее правило (`phoneDigitCount`, `lib/phone-key.ts`). Прежде здесь стояла
-  // своя выжимка цифр из телефона: правило «сколько цифр в номере» было написано в четырёх
-  // местах и в двух видах, и правка одного места ничего не сказала бы остальным.
-  if (phoneDigitCount(phone) < 6) return refusal("Нужен телефон для обратного звонка.");
+  // ⚠️ «Телефон ли это» — общее правило (`phoneAccepted`, `lib/phone-key.ts`): и форма, и
+  // длина в одном месте. Проверка была «есть ли цифры и хватает ли их», а вопрос был
+  // «телефон ли это»: клиент писал «тел 8912000 вожу газель», и это проходило — а в кабинете
+  // бизнеса такая строка показывалась ССЫЛКОЙ «позвонить» на `tel:8912000`, то есть бизнес
+  // звонил не туда. Комментарий в кабинете прямо обещал обратное: «телефон клиента сервер
+  // принимает только с цифрами» (`components/CabinetOwner.tsx`) — код расходился с тем, что
+  // сам же объявлял.
+  //
+  // ⚠️ Порт «сколько цифр» — у владельца (`MIN_DIGITS_CALLBACK`, `lib/phone-key.ts`): шесть
+  // цифр, как и было. Он НЕ равен порогу очереди правок справочника (пять цифр) — числа
+  // прежние, а решение свести их к одному — за владельцем.
+  if (!phoneAccepted(phone, MIN_DIGITS_CALLBACK)) {
+    return refusal("Нужен телефон для обратного звонка.");
+  }
 
   // ⚠️ Общего (сайтового) потолка у этого эндпоинта не было — единственного POST без него.
   // Каждый вызов пишет в `market.request` через общий с приёмом трасс пул (`max: 4`,
