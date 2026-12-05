@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { limited } from "@/lib/rate-limit";
+import { limitedSite } from "@/lib/rate-limit";
 import { MAX_ADDRESS_QUERY } from "@/lib/form-limits";
 // Форма ответа — у владельца (`lib/addresses.ts`). Роут НАЗЫВАЕТ её, чтобы ответ и форма
 // не разошлись: иначе форма проверяется по копии у потребителя, а не по той, которую
@@ -39,7 +39,7 @@ export async function GET(request: Request) {
   // Отказ — 429 с пометкой, а НЕ пустой список со статусом 200: тихая пустота читалась бы
   // как «в Малмыже такого адреса нет», и человек сказал бы «ну не бывает» вместо «попробуйте
   // ещё раз». Клиент на 429 честно пишет, что поиск сейчас недоступен.
-  if (limited("search:all", 600)) {
+  if (limitedSite("search:all", 600)) {
     const answer: SearchAnswer = { hits: [], throttled: true };
     return NextResponse.json(answer, {
       status: 429,

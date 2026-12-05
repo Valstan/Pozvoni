@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { publishedOrgs } from "@/lib/org-cache";
 import { searchOrgs, type OrgAnswer, type OrgSuggestion } from "@/lib/org-search";
-import { limited } from "@/lib/rate-limit";
+import { limitedSite } from "@/lib/rate-limit";
 import { CATEGORIES } from "@/lib/sites";
 import { MAX_ORG_QUERY } from "@/lib/form-limits";
 
@@ -41,7 +41,7 @@ export async function GET(request: Request) {
   // «Стрелу» и завёл вторую. Клиент на 429 честно пишет «подсказки временно недоступны».
   // Ключ — ресурс, не клиент: адресов посетителей у приложения нет. 600 в минуту при
   // дебаунсе 180 мс держат десятки одновременно печатающих.
-  if (limited("orgs:query", 600)) {
+  if (limitedSite("orgs:query", 600)) {
     const answer: OrgAnswer = { hits: [], throttled: true };
     return NextResponse.json(answer, { status: 429, headers: noStore });
   }

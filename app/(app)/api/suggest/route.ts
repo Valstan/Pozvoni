@@ -4,7 +4,7 @@ import { nameKey } from "@/lib/org-search";
 import { phoneKey } from "@/lib/phone-key";
 import { publishedEntry } from "@/lib/published-entry";
 import { readAll } from "@/lib/payload-read";
-import { limited } from "@/lib/rate-limit";
+import { limitedSite } from "@/lib/rate-limit";
 import { CATEGORIES, type EntryCategory } from "@/lib/sites";
 import { HONEYPOT_FIELD, honeypotFilled, idOf, readJsonBody, textOf } from "@/lib/request-input";
 import {
@@ -63,7 +63,7 @@ export async function POST(request: Request) {
   // модуля): правка потолка в одном месте не доходила до другого, а инвариант проекта
   // требует один экземпляр общего примитива. Поведение прежнее — 30 предложений в час
   // на весь сайт, счёт общий, ключ — ресурс, а не клиент.
-  if (limited("suggest:all", MAX_PER_WINDOW, WINDOW_MS)) {
+  if (limitedSite("suggest:all", MAX_PER_WINDOW, WINDOW_MS)) {
     return refusal("Слишком много предложений подряд — попробуйте позже.", 429);
   }
 
