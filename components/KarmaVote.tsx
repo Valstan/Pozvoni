@@ -1,13 +1,14 @@
 "use client";
 
-import { useCallback, useState, useSyncExternalStore } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { installId } from "@/lib/install-id";
 import { ORG_KEY, phoneKey } from "@/lib/phone-key";
 import type { KarmaAnswer, KarmaCount } from "@/lib/karma";
 // Чтение тела ответа и причина отказа — у владельца (`lib/answer.ts`): правило одно на
 // продукт, и своя копия `r.json()` стояла здесь.
 import { errorText, readAnswerBody } from "@/lib/answer";
-import { pressVote, readKarmaAnswer, type KarmaTally, type KarmaView } from "@/lib/karma-client";
+import { pressVote, readKarmaAnswer, type KarmaTally, type KarmaVote, type KarmaView } from "@/lib/karma-client";
+import { sharedValue } from "@/lib/browser-store";
 
 // Плюс-минус у организации и у каждого номера (решение владельца 2026-09-10). Без входа:
 // «пока чтобы плюсовали и минусовали без авторизации, чтобы начать жизнь сайта хотя бы».
@@ -38,39 +39,38 @@ import { pressVote, readKarmaAnswer, type KarmaTally, type KarmaView } from "@/l
  * Читается через `useSyncExternalStore`, а не эффектом: у хука есть отдельный снимок для
  * сервера, где localStorage нет, — то есть расхождения разметки не возникает по построению,
  * и `setState` внутри эффекта не нужен.
+ *
+ * ⚠️ Правило «значение в хранилище, о котором знают вкладки» — у ВЛАДЕЛЬЦА (`sharedValue`,
+ * `lib/browser-store.ts`). Здесь была своя копия: свои подписчики, свой `try/catch` и
+ * БЕЗ подписки на чужие вкладки, — то есть голос, поставленный в соседней вкладке, здесь
+ * не появлялся. И подписчики были общие на все карточки страницы, хотя значение у каждой
+ * своё.
  */
-const listeners = new Set<() => void>();
-
-function subscribe(cb: () => void): () => void {
-  listeners.add(cb);
-  return () => {
-    listeners.delete(cb);
-  };
-}
-
 const mineKey = (entryId: number, phone?: string) =>
   `taksi.karma.${entryId}.${phone ? phoneKey(phone) : ORG_KEY}`;
 
-function readMine(key: string): -1 | 0 | 1 {
-  try {
-    const v = Number(localStorage.getItem(key));
-    return v === 1 || v === -1 ? v : 0;
-  } catch {
-    return 0; // хранилище закрыто — просто не подсветим
-  }
-}
-
-function writeMine(key: string, v: -1 | 0 | 1) {
-  try {
-    if (v === 0) localStorage.removeItem(key);
-    else localStorage.setItem(key, String(v));
-  } catch {
-    /* Не запомнили — и это теперь не беда: ИТОГ на карточке приходит с сервера, а без
-       памяти о своём голосе не покажется только подсветка своей кнопки. Прежде итог
-       считался виджетом по этой самой памяти, и «не беда» было ложью: не помнил — значит
-       посчитал неверно. Разбор — lib/karma-client.ts. */
-  }
-  for (const l of listeners) l();
+/**
+ * Свой голос — разделяемое значение под ключом карточки (или номера).
+ *
+ * ⚠️ Экземпляр на ключ — у владельца: два виджета с одним ключом (например, карма одной
+ * карточки в списке и в шапке) видят одно значение и будят друг друга. Своя копия на
+ * виджет этого не умела.
+ */
+function useMine(entryId: number, phone?: string) {
+  const key = mineKey(entryId, phone);
+  return useMemo(
+    () =>
+      sharedValue<KarmaVote>({
+        key,
+        fallback: 0,
+        parse: (raw) => {
+          const v = Number(raw);
+          return v === 1 || v === -1 ? v : 0;
+        },
+        serialize: (v) => (v === 0 ? null : String(v)),
+      }),
+    [key],
+  );
 }
 
 export default function KarmaVote({
@@ -86,10 +86,10 @@ export default function KarmaVote({
   /** Подпись перед кнопками: нужна там, где рядом звёзды, чтобы не путать две шкалы. */
   label?: string;
 }) {
-  const key = mineKey(entryId, phone);
+  const mineStore = useMine(entryId, phone);
   const state = useSyncExternalStore(
-    subscribe,
-    useCallback(() => readMine(key), [key]),
+    mineStore.subscribe,
+    mineStore.read,
     () => 0 as const,
   );
 
@@ -111,7 +111,7 @@ export default function KarmaVote({
     // сервера и заменит её.
     const shown = pressVote(before, value);
     setTally(shown.tally);
-    writeMine(key, shown.mine);
+    mineStore.write(shown.mine);
 
     try {
       const r = await fetch("/api/karma", {
@@ -128,7 +128,7 @@ export default function KarmaVote({
       const body = await readAnswerBody<KarmaAnswer>(r);
       if (!r.ok) {
         setTally(before.tally);
-        writeMine(key, before.mine);
+        mineStore.write(before.mine);
         setNote(errorText(body) ?? "не принято");
         return;
       }
@@ -147,10 +147,10 @@ export default function KarmaVote({
       setTally(answer.tally);
       // Память о своём голосе — по ответу сервера: так расхождение, накопленное обрывом
       // связи, затягивается само, и следующий голос считается от верного места.
-      writeMine(key, answer.mine);
+      mineStore.write(answer.mine);
     } catch {
       setTally(before.tally);
-      writeMine(key, before.mine);
+      mineStore.write(before.mine);
       setNote("нет связи");
     } finally {
       setBusy(false);

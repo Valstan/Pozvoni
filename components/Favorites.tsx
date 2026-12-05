@@ -2,6 +2,7 @@
 
 import { useSyncExternalStore } from "react";
 import { telHref } from "@/lib/phone-key";
+import { sharedValue } from "@/lib/browser-store";
 
 // Избранное (B4): звезда на карточке и секция «Моё» на /nomera.
 //
@@ -15,75 +16,58 @@ import { telHref } from "@/lib/phone-key";
 
 const KEY = "pozvoni-fav";
 
-let cache: number[] | null = null;
-const listeners = new Set<() => void>();
+/**
+ * Список избранного — разделяемое значение, у ВЛАДЕЛЬЦА (`sharedValue`,
+ * `lib/browser-store.ts`).
+ *
+ * ⚠️ Что было. Правило «значение в хранилище: кэш, своя запись будит своих, чужая
+ * вкладка будит тоже» было написано здесь своей копией — и ещё по одной в
+ * `components/ThemeSwitch.tsx` и `components/KarmaVote.tsx`, — и разъезжалось: обработчик
+ * «storage» сбрасывал кэш на ЛЮБОЕ изменение ЛЮБОГО ключа в ЛЮБОЙ вкладке.
+ *
+ * ⚠️ И ещё одна вещь, которую стоит помнить: своя запись НЕ сбрасывает кэш. Раньше здесь
+ * стоял свой `CustomEvent` («pozvoni-fav»), и его слушал тот же обработчик, что и нативное
+ * событие «storage» для чужой вкладки. Событие синхронное, и обработчик ставил
+ * `cache = null` — то есть СОБСТВЕННАЯ запись стирала кэш, который сама же только что
+ * заполнила, и заново уведомляла подписчиков.
+ *
+ * Чем это обернулось. `readIds` — это снимок (`getSnapshot`) у `useSyncExternalStore`, а
+ * React требует, чтобы снимок был КЭШИРОВАН: иначе он считает, что значение сменилось,
+ * и перерисовывает компонент (в разработке — с предупреждением «The result of getSnapshot
+ * should be cached to avoid an infinite loop»). После переключения звезды кэш был пуст,
+ * и каждый вызов `readIds` отдавал НОВЫЙ массив.
+ *
+ * Свой `CustomEvent` не нужен был никогда: его слушал только этот же обработчик, а
+ * остальные подписчики той же вкладки получают уведомление напрямую.
+ */
+const favorites = sharedValue<number[]>({
+  key: KEY,
+  fallback: [],
+  parse: (raw) => {
+    try {
+      const parsed: unknown = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed)
+        ? [...new Set(parsed.filter((v): v is number => typeof v === "number" && Number.isInteger(v)))]
+        : [];
+    } catch {
+      // Мусор в хранилище — это пустой список, а не падение отрисовки.
+      return [];
+    }
+  },
+  serialize: (ids) => (ids.length === 0 ? null : JSON.stringify(ids)),
+});
 
-function readIds(): number[] {
-  if (cache) return cache;
-  try {
-    const raw = window.localStorage.getItem(KEY);
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
-    cache = Array.isArray(parsed)
-      ? [...new Set(parsed.filter((v): v is number => typeof v === "number" && Number.isInteger(v)))]
-      : [];
-  } catch {
-    cache = [];
-  }
-  return cache;
-}
-
-function writeIds(ids: number[]) {
-  cache = ids;
-  try {
-    if (ids.length === 0) window.localStorage.removeItem(KEY);
-    else window.localStorage.setItem(KEY, JSON.stringify(ids));
-  } catch {
-    // Приватный режим: звезда поработает до перезагрузки.
-  }
-  // ⚠️ Своя запись НЕ сбрасывает кэш и НЕ рассылает второе уведомление.
-  //
-  // Раньше здесь стоял свой `CustomEvent` («pozvoni-fav»), а слушал его `onExternal` —
-  // тот же обработчик, что и нативное событие «storage» для чужой вкладки. Событие
-  // синхронное, и `onExternal` ставил `cache = null` — то есть СОБСТВЕННАЯ запись
-  // стирала кэш, который сама же только что заполнила, и заново уведомляла подписчиков
-  // (второе уведомление шло следом за прямым `listeners.forEach`).
-  //
-  // Чем это обернулось. `readIds` — это снимок (`getSnapshot`) у `useSyncExternalStore`, а
-  // React требует, чтобы снимок был КЭШИРОВАН: иначе он считает, что значение сменилось,
-  // и перерисовывает компонент (в разработке — с предупреждением «The result of getSnapshot
-  // should be cached to avoid an infinite loop»). После переключения звезды кэш был пуст,
-  // и каждый вызов `readIds` отдавал НОВЫЙ массив.
-  //
-  // Ровно как у `components/ThemeSwitch.tsx`, где тот же приём сделан правильно: своя
-  // запись — это `cached = mode` плюс уведомление подписчиков, а сброс кэша — только
-  // нативное «storage», то есть чужая вкладка. Свой `CustomEvent` не нужен был никогда:
-  // его слушал только этот же обработчик, а остальные подписчики той же вкладки
-  // получают уведомление напрямую.
-  listeners.forEach((l) => l());
-}
-
-function subscribe(notify: () => void): () => void {
-  listeners.add(notify);
-  // Чужая вкладка изменила список — подхватить и здесь. Только это и сбрасывает кэш.
-  const onStorage = () => {
-    cache = null;
-    notify();
-  };
-  window.addEventListener("storage", onStorage);
-  return () => {
-    listeners.delete(notify);
-    window.removeEventListener("storage", onStorage);
-  };
-}
+/** Снимок для серверной разметки: сервер всегда рисует «не в избранном». */
+const NO_IDS: number[] = [];
 
 function toggle(id: number) {
-  const has = readIds().includes(id);
-  writeIds(has ? readIds().filter((v) => v !== id) : [...readIds(), id]);
+  const ids = favorites.read();
+  favorites.write(ids.includes(id) ? ids.filter((v) => v !== id) : [...ids, id]);
 }
 
 /** Звезда на карточке. Сервер всегда рисует «не в избранном» — клиент поправляет. */
 export function FavoriteStar({ id }: { id: number }) {
-  const ids = useSyncExternalStore(subscribe, readIds, () => [] as number[]);
+  const ids = useSyncExternalStore(favorites.subscribe, favorites.read, () => NO_IDS);
   const on = ids.includes(id);
   return (
     <button
@@ -103,7 +87,7 @@ export type FavItem = { id: number; name: string; phones: string[] };
 
 /** Секция «Моё»: быстрый звонок по избранному. Пусто — секции нет вовсе. */
 export function FavoritesBar({ items }: { items: FavItem[] }) {
-  const ids = useSyncExternalStore(subscribe, readIds, () => [] as number[]);
+  const ids = useSyncExternalStore(favorites.subscribe, favorites.read, () => NO_IDS);
   if (ids.length === 0) return null;
   const mine = items.filter((it) => ids.includes(it.id));
   if (mine.length === 0) return null;

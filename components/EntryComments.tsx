@@ -24,6 +24,7 @@ import {
   MAX_LEN,
   MIN_LEN,
 } from "@/lib/comment-text";
+import { sharedValue } from "@/lib/browser-store";
 
 // Комментарии под номерами карточки — решение владельца 2026-09-10: «чтобы люди могли под
 // ними оставить комменты: неправильный номер, трубку не берут, или молодцы — классно катают».
@@ -38,21 +39,37 @@ import {
 const LS_MINE = "taksi.myComments";
 const MAX_MINE = 200;
 
-function readMine(): number[] {
-  try {
-    const v: unknown = JSON.parse(localStorage.getItem(LS_MINE) ?? "[]");
-    return Array.isArray(v) ? v.filter((x): x is number => Number.isInteger(x)) : [];
-  } catch {
-    return [];
-  }
-}
+/**
+ * «Мои» комментарии — разделяемое значение, у ВЛАДЕЛЬЦА (`sharedValue`,
+ * `lib/browser-store.ts`).
+ *
+ * ⚠️ Здесь была своя копия правила «значение в хранилище»: свой `try/catch` вокруг
+ * `localStorage` и свой разбор. Поведение у них было одно, а правка одной копии ничего
+ * не сказала бы остальным.
+ */
+const myComments = sharedValue<number[]>({
+  key: LS_MINE,
+  fallback: [],
+  parse: (raw) => {
+    try {
+      const v: unknown = JSON.parse(raw ?? "[]");
+      return Array.isArray(v) ? v.filter((x): x is number => Number.isInteger(x)) : [];
+    } catch {
+      // Мусор в хранилище — это пустой список, а не падение отрисовки.
+      return [];
+    }
+  },
+  serialize: (ids) => JSON.stringify(ids),
+});
 
-function writeMine(ids: number[]) {
-  try {
-    localStorage.setItem(LS_MINE, JSON.stringify(ids.slice(0, MAX_MINE)));
-  } catch {
-    /* приватный режим: кнопки «удалить мой» просто не будет */
-  }
+/**
+ * Запомнить свои комментарии. Потолок — на записи, как и был: список длиннее двухсот
+ * в хранилище всё равно не помещался, а подсказка «удалить мой» за пределом не нужна.
+ */
+function rememberMine(ids: number[]): number[] {
+  const kept = ids.slice(0, MAX_MINE);
+  myComments.write(kept);
+  return kept;
 }
 
 const when = (iso: string) =>
@@ -117,7 +134,7 @@ export default function EntryComments({
       }
       setItems((prev) => (before === null ? (j.items ?? []) : [...prev, ...(j.items ?? [])]));
       setMore(Boolean(j.more));
-      setMine(readMine());
+      setMine(myComments.read());
     } catch {
       setLoadError("Нет связи.");
     } finally {
@@ -142,8 +159,7 @@ export default function EntryComments({
         return;
       }
       if (action === "remove") {
-        writeMine(readMine().filter((x) => x !== id));
-        setMine(readMine());
+        setMine(rememberMine(myComments.read().filter((x) => x !== id)));
         setItems((xs) => xs.filter((x) => x.id !== id));
         return;
       }
@@ -196,8 +212,7 @@ export default function EntryComments({
       }
       if (typeof j.id === "number") {
         const id = j.id;
-        writeMine([id, ...readMine()]);
-        setMine(readMine());
+        setMine(rememberMine([id, ...myComments.read()]));
         setItems((xs) => [
           {
             id,

@@ -11,6 +11,12 @@
 // человек получал «не удалось начать поездку» вместо правды. Запасной путь — псевдоним в
 // памяти вкладки: он живёт до перезагрузки, то есть краудсигнал и карма с такого
 // устройства считаются как с нового при каждом заходе. Это честнее, чем отказ работать.
+//
+// ⚠️ Обращения к хранилищу — у ВЛАДЕЛЬЦА (`lib/browser-store.ts`): правило «доступ к
+// хранилищу не роняет действие человека» было написано в шести местах и в шести видах, и
+// здесь была своя копия — со своим `try/catch` вокруг `localStorage`.
+
+import { browserStore, storeGet, storeSet } from "./browser-store.ts";
 
 const LS_INSTALL = "taksi.installId";
 
@@ -24,15 +30,15 @@ function newId(): string {
 }
 
 export function installId(): string {
-  try {
-    const saved = localStorage.getItem(LS_INSTALL);
-    if (saved) return saved;
-    const id = newId();
-    localStorage.setItem(LS_INSTALL, id);
-    return id;
-  } catch {
-    // Хранилище недоступно целиком: и чтение, и запись бросают.
-    volatileId ??= newId();
+  const store = browserStore();
+  const saved = storeGet(store, LS_INSTALL);
+  if (saved) return saved;
+  const id = newId();
+  // Не записалось — хранилища нет (приватный режим, запрет хранилища, серверный рендер).
+  // Тогда псевдоним живёт в памяти вкладки: до перезагрузки он настоящий.
+  if (!storeSet(store, LS_INSTALL, id)) {
+    volatileId ??= id;
     return volatileId;
   }
+  return id;
 }

@@ -4,6 +4,7 @@ import Script from "next/script";
 import Metrika from "@/components/Metrika";
 import SiteToolbar from "@/components/SiteToolbar";
 import { resolveSite } from "@/lib/sites";
+import { themeBootScript } from "@/lib/theme";
 import "./globals.css";
 
 // Заголовок и описание зависят от домена матрёшки (`lib/sites.ts`): на
@@ -45,7 +46,13 @@ export const viewport: Viewport = {
 // <html> раньше первого paint, и тёмная не моргает светлой. Скрипт инлайн и синхронный
 // намеренно; CSP его разрешает (`script-src 'unsafe-inline'`, next.config.mjs). Без
 // сохранённого выбора — ничего: решает prefers-color-scheme из CSS (режим «авто»).
-const THEME_BOOT = `try{var t=localStorage.getItem("pozvoni-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}`;
+//
+// ⚠️ Скрипт собирает владелец правила темы (`lib/theme.ts`): ключ хранилища и имя
+// атрибута документа — там же, где и переключатель (`components/ThemeSwitch.tsx`).
+// Раньше ключ и атрибут были написаны словами здесь и там, и связаны были только этим
+// словом: стоило переименовать ключ в одном месте — и тема перестала бы применяться
+// при загрузке страницы, тихо и без единой ошибки.
+const THEME_BOOT = themeBootScript();
 
 // ⚠️ Тулбар в корневом layout делает динамическими ВСЕ страницы группы `(app)`: он читает
 // `Host` и сессию. Сегодня это ничего не ломает — все семь страниц и так объявляли
@@ -60,7 +67,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="ru">
       <body>
-        <Script id="pozvoni-theme" strategy="beforeInteractive">
+        <Script id="pozvoni-theme-boot" strategy="beforeInteractive">
           {THEME_BOOT}
         </Script>
         {/* Бар добавляет четыре-шесть остановок табуляции перед содержимым на каждой

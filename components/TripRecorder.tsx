@@ -22,7 +22,6 @@ import {
   type IdleState,
 } from "@/lib/track-idle";
 import {
-  browserStore,
   clearSession,
   createCloseLock,
   createQueueRunner,
@@ -40,6 +39,11 @@ import {
   type QueueRunner,
   type TripSession,
 } from "@/lib/track-client";
+// Хранилище браузера — у владельца (`lib/browser-store.ts`): правило «доступ к хранилищу
+// не роняет действие человека» было написано в шести местах, и узкий интерфейс жил в
+// модуле про запись поездки — то есть правило продукта было спрятано у одного из его
+// потребителей.
+import { browserStore } from "@/lib/browser-store";
 // Чтение тела ответа и причина отказа — у владельца (`lib/answer.ts`): правило одно на
 // продукт, и своя копия `r.json()` стояла здесь.
 import { errorText, readAnswerBody } from "@/lib/answer";
