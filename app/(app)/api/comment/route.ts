@@ -19,7 +19,7 @@ import { isRealPhone, ORG_KEY, phoneKey } from "@/lib/phone-key";
 import { publishedEntry } from "@/lib/published-entry";
 import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
-import { HONEYPOT_FIELD, idFromText, idOf, honeypotFilled, installIdOf, textOf } from "@/lib/request-input";
+import { HONEYPOT_FIELD, idFromText, idOf, honeypotFilled, installIdOf, readJsonBody, textOf } from "@/lib/request-input";
 
 // Комментарии под номерами справочника (решение владельца 2026-09-10). Логика —
 // lib/comments.ts, правила для людей — /pravila, разбор — docs/COMMENTS.md.
@@ -98,12 +98,11 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  let body: Record<string, unknown>;
-  try {
-    body = (await request.json()) as Record<string, unknown>;
-  } catch {
-    return bad("Неверный запрос.");
-  }
+  // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): тела нет — отказ
+  // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
+  // валидный JSON, и `body.installId` бросал `TypeError` наружу пятисоткой.
+  const body = await readJsonBody(request);
+  if (!body) return bad("Неверный запрос.");
 
   // Та же проверка, что у краудсигналов и кармы: псевдоним устройства — не любая строка.
   const installId = installIdOf(body.installId);

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createClaim, marketReady } from "@/lib/market";
 import { limited } from "@/lib/rate-limit";
 import { publishedEntry } from "@/lib/published-entry";
-import { idOf } from "@/lib/request-input";
+import { idOf, readJsonBody } from "@/lib/request-input";
 
 // «Это мой бизнес»: заявка от вошедшего посетителя на опубликованную запись.
 // Подтверждает персонал звонком (см. lib/market-ddl.ts). Тело: { entryId }.
@@ -11,8 +11,11 @@ export const dynamic = "force-dynamic";
 const bad = (m: string, status = 400) => NextResponse.json({ error: m }, { status });
 
 export async function POST(request: Request) {
-  let body: { entryId?: unknown };
-  try { body = (await request.json()) as { entryId?: unknown }; } catch { return bad("Неверный запрос."); }
+  // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): тела нет — отказ
+  // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
+  // валидный JSON, и `body.entryId` бросал `TypeError` наружу пятисоткой.
+  const body = await readJsonBody(request);
+  if (!body) return bad("Неверный запрос.");
   const entryId = idOf(body.entryId);
   if (entryId === null) return bad("Нужен entryId.");
   if (!(await marketReady())) return bad("Кабинеты пока недоступны.", 503);

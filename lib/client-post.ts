@@ -69,6 +69,37 @@ export type PostOptions = {
 };
 
 /**
+ * Тело ответа — объект с полями.
+ *
+ * ⚠️ Зачем отдельная функция, а не приведение. `response.json()` разбирает тело БЕЗ ОШИБКИ,
+ * если тело — JSON-литерал `null`: `null` ведь тоже валидный JSON. И возвращает он `null`,
+ * а не объект. Приведение `as Record<string, unknown>` — ложь времени компиляции: в рантайме
+ * тело — `null`, и следующая же строка (`body.error`) бросала `TypeError`. А этот бросок
+ * ловил ВНЕШНИЙ `catch` — тот, что честно различает «связь оборвалась». То есть сервер
+ * ОТВЕТИЛ, а человек читал «нет связи — попробуйте ещё раз»: отказ выдавался за обрыв.
+ *
+ * ⚠️ Теперь тело, которое разобралось не в объект, — пустой объект: полей нет, значит и
+ * причины отказа в нём нет, — и исход остаётся «сервер ответил, но неполезно» (`notOk`),
+ * а не «сервера не было». Наш сервер отвечает объектом всегда, так что путь сегодня
+ * недостижим; но правило у владельца было написано неверно, а владелец — ровно то место,
+ * где правку и ждут.
+ *
+ * ⚠️ Массив и примитив — тоже пустой объект: именованные чтения у них дают `undefined`,
+ * ровно как у пустого объекта. Ни один потребитель не читает тело по индексу.
+ */
+async function readResponseBody(r: Response): Promise<Record<string, unknown>> {
+  let parsed: unknown;
+  try {
+    parsed = await r.json();
+  } catch {
+    // Ответ не JSON (страница ошибки, пустое тело) — полей нет.
+    return {};
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  return parsed as Record<string, unknown>;
+}
+
+/**
  * POST на свой API с разбором ответа.
  *
  * ⚠️ Тело читается ВСЕГДА, даже когда сервер ответил отказом: причина отказа живёт в теле,
@@ -92,7 +123,7 @@ export async function postJson(
       keepalive: options.keepalive === true,
       body: JSON.stringify(payload),
     });
-    const body = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+    const body = await readResponseBody(r);
     if (!r.ok) {
       return {
         ok: false,

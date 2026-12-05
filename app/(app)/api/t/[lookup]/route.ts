@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { parseLookup, parseVerifier, resolveShare, shareLimitKey } from "@/lib/track-share";
+import { readJsonBody } from "@/lib/request-input";
 import { sessionUserId } from "@/lib/session";
 import { limited } from "@/lib/rate-limit";
 
@@ -34,17 +35,20 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
     return NextResponse.json({ error: "too_many" }, { status: 429, headers });
   }
 
+  // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`).
+  //
+  // ⚠️ Здесь тела может не быть — и это НЕ отказ: страницу поездки открывает и вошедший
+  // знакомый без ключа (ключ лежит во фрагменте и не переживает перезагрузку). Поэтому
+  // «тела нет» — это «вошедший без ключа», а не ошибка.
+  const body = await readJsonBody(request);
   let verifier: string | null = null;
   let poll = false;
-  try {
-    const body = (await request.json()) as { verifier?: unknown; poll?: unknown };
+  if (body) {
     verifier = parseVerifier(body.verifier);
     // Метка опроса: страница перечитывает тот же открытый документ (чат, живой трек).
     // Только явное `true` — всё прочее (старый клиент, мусор в теле) считается обычным
     // открытием: правило по умолчанию — «считать», чтобы счётчик не потерял открытия.
     poll = body.poll === true;
-  } catch {
-    /* тела нет — возможно, вошедший знакомый без ключа */
   }
 
   // Вошедший знакомый — по сессии; гость — по ключу из фрагмента.

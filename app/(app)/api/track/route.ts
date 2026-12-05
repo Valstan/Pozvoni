@@ -4,7 +4,7 @@ import { finishTrip, ingestPoints, startTrip } from "@/lib/track-trips";
 import { allOk, createShare, listShares, revokeShare, setLive } from "@/lib/track-share";
 import { passengerMessages, passengerSend, setContactPhone } from "@/lib/track-chat";
 import { chatTextProblem, MAX_BATCH, MAX_TEXT, pointAccepted } from "@/lib/track-limits";
-import { idOf, installIdOf } from "@/lib/request-input";
+import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
 import type { TrackPoint } from "@/lib/track-crypto";
 
 // Запись поездки — один эндпоинт на все действия, а не маршрут на каждое.
@@ -55,12 +55,11 @@ function parsePoint(raw: unknown): TrackPoint | null {
 }
 
 export async function POST(request: Request) {
-  let body: Record<string, unknown>;
-  try {
-    body = (await request.json()) as Record<string, unknown>;
-  } catch {
-    return bad("Неверный запрос.");
-  }
+  // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): тела нет — отказ
+  // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
+  // валидный JSON, и `body.action` бросал `TypeError` наружу пятисоткой.
+  const body = await readJsonBody(request);
+  if (!body) return bad("Неверный запрос.");
 
   const action = body.action;
 

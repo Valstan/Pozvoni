@@ -8,7 +8,7 @@ import { publishedEntry } from "@/lib/published-entry";
 import { readAll } from "@/lib/payload-read";
 import { limited } from "@/lib/rate-limit";
 import { CATEGORIES, type EntryCategory } from "@/lib/sites";
-import { HONEYPOT_FIELD, honeypotFilled, idOf, textOf } from "@/lib/request-input";
+import { HONEYPOT_FIELD, honeypotFilled, idOf, readJsonBody, textOf } from "@/lib/request-input";
 import {
   MAX_ADDRESS,
   MAX_NOTE,
@@ -62,12 +62,11 @@ export async function POST(request: Request) {
     );
   }
 
-  let body: Record<string, unknown>;
-  try {
-    body = (await request.json()) as Record<string, unknown>;
-  } catch {
-    return NextResponse.json({ error: "Неверный запрос." }, { status: 400 });
-  }
+  // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): тела нет — отказ
+  // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
+  // валидный JSON, и `body.name` бросал `TypeError` наружу пятисоткой.
+  const body = await readJsonBody(request);
+  if (!body) return NextResponse.json({ error: "Неверный запрос." }, { status: 400 });
 
   // Honeypot: поле, которое человек не видит и не заполняет. Боты заполняют. Правило одно
   // на продукт — `honeypotFilled` (`lib/request-input.ts`); здесь оно было второй копией.

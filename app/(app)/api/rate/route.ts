@@ -5,7 +5,7 @@ import { chargeCardBudget } from "@/lib/card-limit";
 import { limited } from "@/lib/rate-limit";
 import { isOwnCard } from "@/lib/entry-owner";
 import { sessionUserId } from "@/lib/session";
-import { idOf, installIdOf } from "@/lib/request-input";
+import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
 import { MAX_STARS, MIN_STARS } from "@/lib/form-limits";
 
 // Звёзды бизнесу или его работнику (спринт 9). Тело: { entryId, workerId?, stars, installId }.
@@ -17,8 +17,11 @@ export const dynamic = "force-dynamic";
 const bad = (m: string, status = 400) => NextResponse.json({ error: m }, { status });
 
 export async function POST(request: Request) {
-  let body: Record<string, unknown>;
-  try { body = (await request.json()) as Record<string, unknown>; } catch { return bad("Неверный запрос."); }
+  // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): тела нет — отказ
+  // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
+  // валидный JSON, и `body.entryId` бросал `TypeError` наружу пятисоткой.
+  const body = await readJsonBody(request);
+  if (!body) return bad("Неверный запрос.");
   const entryId = idOf(body.entryId);
   // Работник: любое НЕПРИГОДНОЕ значение — как «работника нет» (0 = голос за фирму).
   // Значение вне диапазона int4 раньше доходило до базы и роняло запрос.
