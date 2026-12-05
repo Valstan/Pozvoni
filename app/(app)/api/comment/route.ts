@@ -21,7 +21,7 @@ import { COMMENT_TEXT_MESSAGES, type BadText } from "@/lib/comment-text";
 import { isRealPhone, ORG_KEY, phoneKey } from "@/lib/phone-key";
 import { publishedEntry } from "@/lib/published-entry";
 import { chargeCardBudget } from "@/lib/card-limit";
-import { limited } from "@/lib/rate-limit";
+import { limited, limitedSite } from "@/lib/rate-limit";
 import { refusal } from "@/lib/refusal";
 import { HONEYPOT_FIELD, idFromText, idOf, honeypotFilled, installIdOf, readJsonBody, textOf } from "@/lib/request-input";
 
@@ -85,7 +85,7 @@ export async function GET(request: Request) {
   //
   // Общий (сайтовый) потолок стоит РАНЬШЕ и списывается всегда — он защищает сайт от
   // нагрузки, а карточный — карточку от чужих запросов (тот же порядок, что у POST).
-  if (limited("cmt-feed:all", 600)) {
+  if (limitedSite("cmt-feed:all", 600)) {
     return bad("Слишком часто — попробуйте позже.", 429);
   }
   if (!(await commentsReady())) return bad("Комментарии пока недоступны.", 503);
@@ -134,7 +134,7 @@ export async function POST(request: Request) {
       // присылает клиент, то есть три написанных с нуля псевдонима скрывали любой
       // комментарий за три запроса. Потолок на час: жаловаться на сто комментариев подряд
       // человек не приходит, а обход всей ленты — приходит.
-      if (limited("cmt:report", 120, 60 * 60_000)) {
+      if (limitedSite("cmt:report", 120, 60 * 60_000)) {
         return bad("Слишком много жалоб подряд — попробуйте позже.", 429);
       }
       const r = await reportComment(commentId, installId);
@@ -175,7 +175,7 @@ export async function POST(request: Request) {
   // пять запросов в минуту к произвольному целому числу выжигали лимит чужой карточки:
   // её посетитель получал 429 и не мог написать комментарий. Общий (сайтовый) потолок
   // стоит раньше и списывается всегда — он защищает сайт от нагрузки.
-  if (limited("cmt:all", 60, 60 * 60_000)) {
+  if (limitedSite("cmt:all", 60, 60 * 60_000)) {
     return bad("Слишком много комментариев подряд — попробуйте позже.", 429);
   }
 

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { crowdReady, recordAnswer, recordCall, type Outcome, type SignalAnswer } from "@/lib/crowd-signals";
 import { publishedEntry } from "@/lib/published-entry";
 import { chargeCardBudget } from "@/lib/card-limit";
-import { limited } from "@/lib/rate-limit";
+import { limitedSite } from "@/lib/rate-limit";
 import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
 import { refusal } from "@/lib/refusal";
 
@@ -46,7 +46,7 @@ export async function POST(request: Request) {
   // 30 запросов в минуту к произвольному целому числу выжигали лимит чужой карточки, а
   // её посетитель получал 429. Общий потолок стоит раньше и списывается всегда — он
   // защищает сайт от нагрузки.
-  if (limited("sig:all", 600, 60 * 60_000)) {
+  if (limitedSite("sig:all", 600, 60 * 60_000)) {
     return refusal("Слишком часто — попробуйте позже.", 429);
   }
 

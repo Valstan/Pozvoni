@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { rate, ratingsReady, type RateAnswer } from "@/lib/ratings";
 import { publishedEntry } from "@/lib/published-entry";
 import { chargeCardBudget } from "@/lib/card-limit";
-import { limited } from "@/lib/rate-limit";
+import { limitedSite } from "@/lib/rate-limit";
 import { isOwnCard } from "@/lib/entry-owner";
 import { sessionUserId } from "@/lib/session";
 import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
@@ -38,7 +38,7 @@ export async function POST(request: Request) {
   // `chargeCardBudget`, `lib/card-limit.ts`): идентификатор карточки приходит из тела, и
   // 30 запросов в минуту к произвольному целому числу выжигали лимит чужой карточки, а
   // её посетитель получал 429. Общий (сайтовый) потолок стоит раньше и списывается всегда.
-  if (limited("rate:all", 300, 60 * 60_000)) {
+  if (limitedSite("rate:all", 300, 60 * 60_000)) {
     return refusal("Слишком часто — попробуйте позже.", 429);
   }
 
