@@ -37,6 +37,7 @@
 // роута, и из браузера, и из гейта (`scripts/check-brain.mjs`).
 
 import { MAX_TEXT } from "./track-limits.ts";
+import type { RefusalAnswer } from "./answer.ts";
 
 /**
  * Причины отказа переписки.
@@ -108,8 +109,8 @@ export function chatRefusal(reason: ChatRefusal): ChatRefusalAnswer {
  *
  * ⚠️ Это форма ОТВЕТА эндпоинта отправки (`POST /api/t/<lookup>/chat`), а не форма ответа
  * `/api/track` (`TrackAnswer`, `lib/track-answer.ts`): контракт один на эндпоинт, и у двух
- * эндпоинтов их два. Общее у них — поле отказа, а оно у всех ответов одно (`error`, см.
- * `errorText`, `lib/answer.ts`).
+ * эндпоинтов их два. Общее у них — поле отказа, а оно у всех ответов одно (`error`), и
+ * объявлено оно у владельца (`RefusalAnswer`, `lib/answer.ts`).
  *
  * ⚠️ Поля необязательные: у успеха есть `ok` и `seq`, у отказа — только `error`.
  */
@@ -118,9 +119,7 @@ export type ChatAnswer = {
   ok?: boolean;
   /** Номер отправленного сообщения. */
   seq?: number;
-  /** Причина отказа — словами (поле `error`, как и у всех прочих ответов). */
-  error?: string;
-};
+} & Partial<RefusalAnswer>;
 
 /**
  * Свои слова браузера, когда сервер причину НЕ назвал.

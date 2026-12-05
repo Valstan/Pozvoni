@@ -6,6 +6,7 @@ import { limited } from "@/lib/rate-limit";
 import { isRealPhone, phoneKey } from "@/lib/phone-key";
 import { phoneKeysOf } from "@/lib/comments";
 import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
+import { refusal } from "@/lib/refusal";
 
 // Карма: { entryId, phone?, value: 1 | -1, installId }.
 //
@@ -25,14 +26,12 @@ import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
 
 export const dynamic = "force-dynamic";
 
-const bad = (m: string, status = 400) => NextResponse.json({ error: m }, { status });
-
 export async function POST(request: Request) {
   // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): тела нет — отказ
   // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
   // валидный JSON, и `body.entryId` бросал `TypeError` наружу пятисоткой.
   const body = await readJsonBody(request);
-  if (!body) return bad("Неверный запрос.");
+  if (!body) return refusal("Неверный запрос.");
 
   const entryId = idOf(body.entryId);
   const installId = installIdOf(body.installId);
@@ -40,9 +39,9 @@ export async function POST(request: Request) {
   const value: Vote | null = body.value === 1 ? 1 : body.value === -1 ? -1 : null;
 
   if (entryId === null || installId === null) {
-    return bad("Нужны entryId и installId.");
+    return refusal("Нужны entryId и installId.");
   }
-  if (value === null) return bad("Голос — только +1 или −1.");
+  if (value === null) return refusal("Голос — только +1 или −1.");
   // ⚠️ Потолок карточки — ПОСЛЕ того, как карточка подтверждена (общее правило —
   // `chargeCardBudget`, `lib/card-limit.ts`). Идентификатор карточки приходит из тела, и
   // пока потолок списывался ДО проверки, 120 запросов в минуту к произвольному целому
@@ -53,13 +52,13 @@ export async function POST(request: Request) {
   // сайт от нагрузки, а не карточку от чужих запросов. Раньше он стоял в одной строке с
   // карточным, и короткое замыкание съедало его при превышении карточного.
   if (limited("karma:all", 900, 60 * 60_000)) {
-    return bad("Слишком часто — попробуйте позже.", 429);
+    return refusal("Слишком часто — попробуйте позже.", 429);
   }
-  if (!(await karmaReady())) return bad("Оценки пока недоступны.", 503);
+  if (!(await karmaReady())) return refusal("Оценки пока недоступны.", 503);
 
   const charged = await chargeCardBudget("karma", entryId, 120, () => publishedEntry(entryId));
-  if (charged.over) return bad("Слишком часто — попробуйте позже.", 429);
-  if (!charged.card) return bad("Номер не найден.", 404);
+  if (charged.over) return refusal("Слишком часто — попробуйте позже.", 429);
+  if (!charged.card) return refusal("Номер не найден.", 404);
   const entry = charged.card;
 
   // Ключ номера приходит из тела, а раньше только нормализовался: любую строку с цифрой
@@ -72,12 +71,12 @@ export async function POST(request: Request) {
     // Признак «поле без цифр — не номер» — общий (`isRealPhone`), а не сравнение ключа с
     // `ORG_KEY`: копия правила стояла здесь, и гейт её не видел.
     if (!isRealPhone(phone) || !phoneKeysOf(entry.phones ?? []).includes(key)) {
-      return bad("У этой карточки нет такого номера.", 409);
+      return refusal("У этой карточки нет такого номера.", 409);
     }
   }
 
   const r = await vote(entryId, phone, installId, value);
-  if (r === "bad_target") return bad("У этого поля нет номера — оценивать нечего.");
+  if (r === "bad_target") return refusal("У этого поля нет номера — оценивать нечего.");
   // ⚠️ Итог на карточке знает только сервер: он один считает строки `crowd.karma`.
   //
   // Раньше ответ называл лишь состояние СВОЕГО голоса, а итог на карточке виджет считал

@@ -22,7 +22,12 @@ export default function CabinetWorkers({ entryId, workers, avg, count }: {
     // нажатия (а вызывался он через `void`, то есть в никуда), и человек видел ровно
     // ничего: работник не добавлен, а интерфейс молчал. Отказ — это ответ, а не тишина.
     const r = await postJson("/api/cabinet", { ...body, id: entryId }, { notOk: "не получилось" });
-    const j = r.body as { error?: string; worker?: WorkerStats };
+    // ⚠️ Форма успеха — своя у кабинета (`worker`), а поле отказа в неё НЕ входит: причину
+    // отказа уже назвал `postJson` (по общему правилу `errorText`, `lib/answer.ts`), и она
+    // лежит в `r.error`. Прежде здесь стояла своя копия формы отказа (`error?: string`) —
+    // приведение, которое было ложью (поле могло прийти не строкой) и которое никто не
+    // читал.
+    const j = r.body as { worker?: WorkerStats };
     if (!r.ok) {
       setNote(r.error);
       return null;

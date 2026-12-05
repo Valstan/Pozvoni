@@ -3,6 +3,7 @@ import { parseLookup, parseVerifier, resolveShare, shareLimitKey, type ShareView
 import { readJsonBody } from "@/lib/request-input";
 import { sessionUserId } from "@/lib/session";
 import { limited } from "@/lib/rate-limit";
+import { refusal } from "@/lib/refusal";
 
 // Данные поездки для страницы просмотра по ссылке. POST, не GET: verifier приходит телом,
 // а не в адресе — адрес попадает в логи, тело нет (M0.A §6.3).
@@ -25,14 +26,14 @@ const headers = {
 export async function POST(request: Request, ctx: { params: Promise<{ lookup: string }> }) {
   const { lookup: raw } = await ctx.params;
   const lookup = parseLookup(raw);
-  if (!lookup) return NextResponse.json({ error: "not_found" }, { status: 404, headers });
+  if (!lookup) return refusal("not_found", 404, headers);
   // ⚠️ Ключ потолка — по РАЗБИТЫМ байтам ссылки (`shareLimitKey`), а не по строке из адреса.
   // Пока здесь стояло `view:${raw}`, у одной ссылки было шестнадцать адресов (base64url
   // неоднозначен: 22 символа кодируют 16 байт, и последние 4 бита последнего символа не
   // используются) — и шестнадцать отдельных счётчиков. Потолок «30 просмотров в минуту на
   // ссылку» держался в шестнадцать раз слабее обещанного.
   if (limited(shareLimitKey("view", lookup), MAX_PER_WINDOW)) {
-    return NextResponse.json({ error: "too_many" }, { status: 429, headers });
+    return refusal("too_many", 429, headers);
   }
 
   // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`).
@@ -57,7 +58,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
   const r = await resolveShare(lookup, verifier, viewerUserId, new Date(), poll);
   if (!r.ok) {
     const status = r.reason === "revoked" ? 410 : 404;
-    return NextResponse.json({ error: r.reason === "revoked" ? "revoked" : "not_found" }, { status, headers });
+    return refusal(r.reason === "revoked" ? "revoked" : "not_found", status, headers);
   }
   // ⚠️ Форма ответа — у владельца (`ShareView`, `lib/track-share.ts`), и роут НАЗЫВАЕТ её:
   // иначе ответ и форма разошлись бы, а TypeScript проверил бы ответ по копии у
