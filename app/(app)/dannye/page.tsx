@@ -2,12 +2,20 @@ import PageHead from "@/components/PageHead";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import Link from "next/link";
-import { ACCOUNT_RETENTION_MONTHS } from "@/lib/account-retention";
+import {
+  ACCOUNT_RETENTION_MONTHS,
+  CLAIM_GRACE_DAYS,
+  COMMENT_RETENTION_DAYS,
+  HIDDEN_RETENTION_DAYS,
+  KARMA_RETENTION_DAYS,
+  RATING_WINDOW_DAYS,
+  REQUEST_RETENTION_DAYS,
+  SIGNAL_RETENTION_DAYS,
+} from "@/lib/retention-limits";
 import { METRIKA_ID } from "@/lib/metrika";
-import { RETENTION_DAYS as SIGNAL_DAYS } from "@/lib/crowd-signals";
-import { CLAIM_GRACE_DAYS, REQUEST_RETENTION_DAYS } from "@/lib/market";
-import { RATING_WINDOW_DAYS } from "@/lib/ratings";
-import { COMMENT_RETENTION_DAYS, HIDDEN_RETENTION_DAYS } from "@/lib/comments";
+// ⚠️ Слово рядом с числом — по числу (`lib/plural.ts`): «1 дней» не по-русски, а срок,
+// названный человеку, — это обещание, и слово в нём часть обещания.
+import { daysText, monthsText } from "@/lib/plural";
 import { currentUser } from "@/lib/session";
 import { ECOSYSTEM_SERVICES_URL, resolveSite, siteCanonical } from "@/lib/sites";
 import { textOf } from "@/lib/request-input";
@@ -98,8 +106,8 @@ export default async function DannyePage({
             <strong>комментарий под номером — тоже без автора</strong>: ни имени, ни аккаунта,
             ни адреса. К нему привязана та же необратимая метка устройства, о которой ниже, —
             чтобы одно устройство не завалило карточку и одна жалоба считалась один раз.
-            Видимый комментарий живёт {COMMENT_RETENTION_DAYS} дней, скрытый —{" "}
-            {HIDDEN_RETENTION_DAYS}. Свой можно удалить кнопкой с того же устройства, чужой
+            Видимый комментарий живёт {daysText(COMMENT_RETENTION_DAYS)}, скрытый —{" "}
+            {daysText(HIDDEN_RETENTION_DAYS)}. Свой можно удалить кнопкой с того же устройства, чужой
             убрать — по <Link href="/pravila">правилам комментариев</Link>.
           </li>
         </ul>
@@ -109,9 +117,10 @@ export default async function DannyePage({
           устройстве заводится постоянная метка. В базу она попадает{" "}
           <strong>только в необратимом виде</strong> — по ней нельзя узнать ни устройство, ни
           человека, — и нужна ровно для одного: чтобы один и тот же телефон не накрутил
-          счётчик. Отметки живут {SIGNAL_DAYS} суток, оценки и плюс-минусы —{" "}
-          {RATING_WINDOW_DAYS}. Свой плюс-минус можно снять в любой момент: нажмите ту же
-          кнопку ещё раз, и голос исчезнет из базы совсем.
+          счётчик. Отметки живут {daysText(SIGNAL_RETENTION_DAYS)}, оценки —{" "}
+          {daysText(RATING_WINDOW_DAYS)}, плюс-минусы — {daysText(KARMA_RETENTION_DAYS)}. Свой
+          плюс-минус можно снять в любой момент: нажмите ту же кнопку ещё раз, и голос
+          исчезнет из базы совсем.
         </p>
       </section>
 
@@ -156,7 +165,7 @@ export default async function DannyePage({
           <li>
             <strong>вызов с адресом.</strong> Если вы вошли, вызов привязывается к вашему
             аккаунту: адрес и телефон лежат в одной строке с ним. Если не вошли — вызов
-            анонимен. В обоих случаях строка удаляется через {REQUEST_RETENTION_DAYS} суток,
+            анонимен. В обоих случаях строка удаляется через {daysText(REQUEST_RETENTION_DAYS)},
             а при удалении аккаунта привязка снимается и вызов остаётся бизнесу.
           </li>
         </ul>
@@ -165,7 +174,7 @@ export default async function DannyePage({
       <section>
         <h2>Сколько это хранится</h2>
         <p>
-          <strong>{ACCOUNT_RETENTION_MONTHS} месяцев с последнего входа.</strong> Если вы не
+          <strong>{monthsText(ACCOUNT_RETENTION_MONTHS)} с последнего входа.</strong> Если вы не
           заходили дольше, аккаунт удаляется автоматически — вместе с именем и
           идентификатором. Это делает не человек по настроению, а регламент, который
           работает по расписанию и пишет в журнал уничтожения, что и когда удалил.
@@ -181,7 +190,7 @@ export default async function DannyePage({
           <li>
             <strong>вы подали заявку «это мой бизнес», и персонал её ещё не рассмотрел</strong>{" "}
             — удалить вас посреди процедуры значило бы оборвать её молча. Ждёт заявка не
-            вечно: если до неё не дошли за {CLAIM_GRACE_DAYS} дней, она истекает, аккаунт
+            вечно: если до неё не дошли за {daysText(CLAIM_GRACE_DAYS)}, она истекает, аккаунт
             снова считается обычным, а подать заявку заново можно в любой момент.
           </li>
         </ul>

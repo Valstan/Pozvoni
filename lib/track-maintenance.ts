@@ -12,6 +12,10 @@ import { utcDay, utcDayStart, utcDayStartOf } from "./day.ts"; // общий п�
 // Изоляция очереди — общий примитив (`lib/queue-isolation.ts`): «отказ одного элемента —
 // не отказ очереди». Правило одно на все уровни регламента (процедура, поездка, аккаунт).
 import { isolateQueue, type QueueItem, type QueueResult } from "./queue-isolation.ts";
+// ⚠️ Сроки, которые мы называем человеку, — у владельца сроков (`lib/retention-limits.ts`):
+// автозакрытие поездки («сервер закроет её через 6 часов») и срок сырья («около 30 дней»)
+// суть те же числа, по которым считает регламент. Числа прежние.
+import { ABANDON_HOURS, RAW_RETENTION_DAYS } from "./retention-limits.ts";
 
 // Регламент горячего и холодного слоёв: партиции вперёд, свёртка, автозакрытие, удаление
 // по возрасту. Разбор решений — docs/TRIP_SCHEMA.md, требования — M0.A §3.
@@ -24,14 +28,10 @@ import { isolateQueue, type QueueItem, type QueueResult } from "./queue-isolatio
 const PARTITION_DAYS = 7;
 /** На сколько суток вперёд держим партиции. Больше двух периодов: см. TRIP_SCHEMA.md §3. */
 const AHEAD_DAYS = 14;
-/** Сырьё живёт 30 суток от записи (M0.A §3.1 слой 1). */
-const RAW_RETENTION_DAYS = 30;
 /** Свёрнутая трасса — 6 месяцев (решение владельца 2026-08-30, M0.A §8.3). */
 const FOLDED_RETENTION_DAYS = 183;
 /** Свёртка на T+48 ч после закрытия — окно досылки с телефона, который был офлайн. */
 const FOLD_DELAY_HOURS = 48;
-/** Поездка без точек и подтверждения дольше 6 часов — abandoned (M0.A §3.1). */
-const ABANDON_HOURS = 6;
 /** Douglas–Peucker, eps 15 м (M0.A §2.4). В E7 на широте Малмыжа ≈ 1,35e-4 градуса. */
 const DP_EPS_E7 = 1350;
 

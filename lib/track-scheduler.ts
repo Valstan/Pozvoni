@@ -10,11 +10,10 @@ import { expireStaleClaims, marketReady, pruneRequests } from "./market.ts";
 import { entryEditsReady, expireStaleEntryEdits, pruneEntryEdits } from "./entry-edits.ts";
 import { commentsReady, pruneComments } from "./comments.ts";
 import { pruneRatings, ratingsReady } from "./ratings.ts";
-import {
-  ACCOUNT_RETENTION_MONTHS,
-  accountRetentionReady,
-  pruneVisitorAccounts,
-} from "./account-retention.ts";
+// ⚠️ Срок аккаунта — у владельца сроков (`lib/retention-limits.ts`): его называет человек
+// на странице «Ваши данные», и журнал удаления обязан писать то же число.
+import { ACCOUNT_RETENTION_MONTHS } from "./retention-limits.ts";
+import { accountRetentionReady, pruneVisitorAccounts } from "./account-retention.ts";
 
 /** Лестница «мёртвой руки» считает минуты — и проверяется раз в минуту (M0.A §5.3). */
 const ESCALATE_EVERY_MS = 60 * 1000;

@@ -14,6 +14,7 @@ import {
 } from "@/lib/track-sampling";
 import {
   IDLE,
+  IDLE_REPEAT_MIN,
   answerStillHere,
   idleClear,
   idleReset,
@@ -50,6 +51,13 @@ import { errorText, readAnswerBody } from "@/lib/answer";
 // Форма ответа `/api/track` и правила её чтения — у владельца (`lib/track-answer.ts`):
 // браузер берёт форму ОТТУДА и читает поля ЕГО правилами, а не приводит их своими руками.
 import { readTripHandle, type TrackAnswer } from "@/lib/track-answer";
+// ⚠️ Срок серверного автозакрытия — у владельца сроков (`lib/retention-limits.ts`): число
+// серверное, но человек читает его на экране, и читать надо ТО ЖЕ число, по которому
+// регламент закрывает поездку.
+import { ABANDON_HOURS } from "@/lib/retention-limits";
+// Слово рядом с числом — по числу (`lib/plural.ts`): «6 часов», а не «шесть часов» при
+// числе владельца 5.
+import { hoursText, minutesText } from "@/lib/plural";
 
 // Клиент записи поездки — M0.A §2.1 (политика записи) и §2.5 (батарея).
 //
@@ -160,7 +168,8 @@ function closeProblem(closeFailure: Failure | null, delivery: Delivery): string 
   }
   return (
     `${points}, но закрыть поездку не вышло: связь оборвалась. Поездка осталась открытой — ` +
-    "сервер закроет её через шесть часов и откроет маршрут контакту. Закройте поездку ещё раз."
+    `сервер закроет её через ${hoursText(ABANDON_HOURS)} и откроет маршрут контакту. ` +
+    "Закройте поездку ещё раз."
   );
 }
 
@@ -879,7 +888,8 @@ export default function TripRecorder({ loginHref }: { loginHref: string }) {
               </p>
               <p className="page-sub">
                 Ничего не движется уже {stillMin} мин. Если поездка кончилась — завершите её.
-                {nagCount >= IDLE.count && " Через пять минут запись завершится сама."}
+                {nagCount >= IDLE.count &&
+                  ` Через ${minutesText(IDLE_REPEAT_MIN)} запись завершится сама.`}
               </p>
               {/* Ответ не дошёл — сказано тут же, у кнопки: сервер не услышал, тревога на нём
                   не снята, и маршрут он всё равно может открыть контакту. Вопрос остаётся —

@@ -20,6 +20,10 @@
 import type { EntryCategory } from "./sites.ts";
 import { phoneKey, isRealPhone } from "./phone-key.ts";
 import { utcDay } from "./day.ts"; // общий примитив календарной даты (витрина крутится по тем же суткам)
+import { daysText } from "./plural.ts"; // общее правило «число и слово», единственный экземпляр
+// ⚠️ Окно агрегата — у владельца сроков (`lib/retention-limits.ts`): подпись под блоком
+// обещает человеку период, и агрегат считается ровно по этому числу.
+import { CROWD_WINDOW_DAYS } from "./retention-limits.ts";
 import type { EntryReach } from "./crowd-signals.ts";
 import type { EntryKarma } from "./karma.ts";
 
@@ -171,7 +175,7 @@ export function rankHot(
  */
 export function hotCaption(hasSignals: boolean): string {
   return hasSignals
-    ? "Чаще всего дозваниваются за последний месяц. Место здесь не покупается: порядок считает сайт по вашим же отметкам «дозвонились»."
+    ? `Чаще всего дозваниваются за последние ${daysText(CROWD_WINDOW_DAYS)}. Место здесь не покупается: порядок считает сайт по вашим же отметкам «дозвонились».`
     : "Пока просто из справочника — по мере ваших отметок «дозвонились» список начнёт меняться. Место здесь не покупается.";
 }
 

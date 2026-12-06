@@ -11,12 +11,11 @@ import type { Pool } from "pg";
 import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
 import { utcDay } from "./day.ts"; // общий примитив календарной даты, единственный экземпляр
-import { plural } from "./plural.ts"; // общее правило множественного числа, единственный экземпляр
-
-/** Окно агрегата — «за месяц» на карточке. */
-const WINDOW_DAYS = 30;
-/** Срок жизни строки сигнала. */
-export const RETENTION_DAYS = 90;
+import { plural, daysText } from "./plural.ts"; // общее правило множественного числа, единственный экземпляр
+// ⚠️ Сроки отметок — у владельца сроков (`lib/retention-limits.ts`): окно агрегата человек
+// читает в подписи блока «быстрого набора», а срок жизни строки — на странице «Ваши данные»,
+// и оба обязаны совпадать с числами регламента.
+import { CROWD_WINDOW_DAYS, SIGNAL_RETENTION_DAYS } from "./retention-limits.ts";
 
 export type Outcome = "unknown" | "answered" | "no_answer";
 const OUTCOME_CODE: Record<Outcome, number> = { unknown: 0, answered: 1, no_answer: 2 };
@@ -110,7 +109,7 @@ export async function entryStats(
 ): Promise<Map<number, EntryStats>> {
   const out = new Map<number, EntryStats>();
   if (entryIds.length === 0) return out;
-  const since = new Date(now.getTime() - WINDOW_DAYS * 86_400_000);
+  const since = new Date(now.getTime() - CROWD_WINDOW_DAYS * 86_400_000);
   const { rows } = await pool.query<{ entry_id: number; calls: string; no_answer: string; price: string }>(
     `SELECT entry_id,
             count(*)::text AS calls,
@@ -153,7 +152,7 @@ export async function entryReach(
 ): Promise<Map<number, EntryReach>> {
   const out = new Map<number, EntryReach>();
   if (entryIds.length === 0) return out;
-  const since = new Date(now.getTime() - WINDOW_DAYS * 86_400_000);
+  const since = new Date(now.getTime() - CROWD_WINDOW_DAYS * 86_400_000);
   const { rows } = await pool.query<{
     entry_id: number; devices: string; answered: string; no_answer: string;
   }>(
@@ -178,7 +177,7 @@ export async function entryReach(
 
 /** Регламент: строки старше срока удаляются. Возвращает число удалённых. */
 export async function pruneCrowdSignals(pool: Pool, now = new Date()): Promise<number> {
-  const before = new Date(now.getTime() - RETENTION_DAYS * 86_400_000);
+  const before = new Date(now.getTime() - SIGNAL_RETENTION_DAYS * 86_400_000);
   const r = await pool.query(`DELETE FROM crowd.signal WHERE day < $1`, [utcDay(before)]);
   return r.rowCount ?? 0;
 }
@@ -194,5 +193,8 @@ export function statsLine(s: EntryStats | undefined): string | null {
   const parts = [`${s.calls} ${plural(s.calls, "звонок", "звонка", "звонков")}`];
   if (s.noAnswer > 0) parts.push(`${s.noAnswer} без ответа`);
   if (s.priceMismatch > 0) parts.push(`цена не совпала у ${s.priceMismatch}`);
-  return `за месяц: ${parts.join(", ")}`;
+  // ⚠️ Окно агрегата — из владельца сроков (`lib/retention-limits.ts`), а не написано
+  // руками: строка на карточке обещает человеку период, и регламент считает по нему же.
+  // Раньше здесь стояло «за месяц: …» — и правка окна оставила бы карточку враньём.
+  return `за ${daysText(CROWD_WINDOW_DAYS)}: ${parts.join(", ")}`;
 }
