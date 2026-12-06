@@ -100,8 +100,15 @@ function loadIndex(): Promise<AddressIndex> {
   return cached;
 }
 
-/** Регистр и «ё» не должны мешать найти улицу. */
-export function normalize(s: string): string {
+/**
+ * Регистр и «ё» не должны мешать найти улицу.
+ *
+ * ⚠️ Экспорт снят по правилу «экспорт без читателя» (гейт `check:brain`, §5.6): импортов
+ * у `normalize` не было ни одного — функция живёт только внутри модуля (`splitQuery`,
+ * `findHouse`, `search`), а экспорт читался как часть контракта модуля. Поведение не
+ * изменилось: функция осталась той же, просто перестала быть публичной.
+ */
+function normalize(s: string): string {
   return s.toLowerCase().replace(/ё/g, "е").trim();
 }
 
