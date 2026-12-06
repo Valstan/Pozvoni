@@ -6957,6 +6957,102 @@ for (const g of LIMIT_GROUPS) {
   }
 }
 
+// ── 5.61 Запись справочника по предложению посетителя создаётся только у владельца ─────
+//
+// ⚠️ Что здесь (промт КАРМАНА #1413). Правило владельца 2026-08-29 — «предложение НИКОГДА не
+// публикуется само» — держалось на ОДНОМ литерале `status: "draft"` в роуте `/api/suggest`, и
+// больше ничем:
+//
+//   • access-правило коллекции (`access.create: superadmin`) на этом пути НЕ ИСПОЛНЯЕТСЯ:
+//     локальный API Payload обходит права по умолчанию (`overrideAccess = true` в
+//     `node_modules/payload/dist/collections/operations/local/create.js`), а правило вызывается
+//     только при `overrideAccess: false`
+//     (`node_modules/payload/dist/collections/operations/create.js`: `if (!overrideAccess) …`);
+//   • `defaultValue: "draft"` у поля статуса не срабатывает — статус передан явно;
+//   • access-правило ЧТЕНИЯ держит черновик невидимым для анонима, но публикацию не запрещает.
+//
+// Итог: правило было сказано, а исполнялось в одной строке, которую можно переписать, — и ни
+// сборка, ни CI этого не видели.
+//
+// ⚠️ Теперь. Статус черновика ставит владелец правила (`createSuggestedEntry`,
+// `lib/entry-edits.ts`), и подсунуть его нельзя: у данных предложения поля `status` нет.
+//
+// ⚠️ Почему проверка идёт по ВСЕМ файлам (тот же урок, что в §5.36, §5.38, §5.39 и §5.60):
+// список адресов закрытый — значит копия правила в другом месте прошла бы молча. Создать
+// запись справочника можно откуда угодно, и «список известных мест» ничего не гарантирует.
+{
+  // Владелец правила — единственное место, где анонимное предложение создаёт запись.
+  const OWNER = "lib/entry-edits.ts";
+  // Сид (`payload.config.ts`) — второе и последнее место: он завёл партию «ищем» с явным
+  // `status: "published"` (решение владельца 2026-10-07). Это решение владельца, а не путь
+  // посетителя, и ломать его здесь нельзя.
+  const SEED = "payload.config.ts";
+  const ALLOWED = new Set([OWNER, SEED]);
+
+  // `payload.create` с коллекцией `entries`.
+  //
+  // ⚠️ Почему не «окно в 600 символов». Окно ловило бы ЛОЖНОЕ срабатывание: у сида сначала
+  // идёт `payload.create` для `users`, а строкой ниже — для `entries`, и «в любом месте
+  // окна» нашло бы коллекцию чужого вызова. Хуже того, такое окно СЪЕДАЕТ текст: реальное
+  // создание записи следом могло бы не попасть в результат вовсе — то есть гейт молчал бы
+  // ровно там, где надо кричать. Поэтому: у каждого вызова берётся ПЕРВАЯ `collection:` после
+  // него — это и есть коллекция этого вызова.
+  const CREATE_CALL = /payload\.create\(/g;
+  const COLLECTION_OF = /collection:\s*["']([^"']+)["']/;
+
+  const problems = [];
+  let found = 0;
+  for (const [file, code] of codeByFile) {
+    // `scripts/` и `migrations/` исключены: гейт хранит ожидаемые значения как данные, а
+    // миграции — одноразовые по существу (то же, что в §5.59 и §5.60).
+    if (file.startsWith("scripts/") || file.startsWith("migrations/")) continue;
+    for (const m of code.matchAll(CREATE_CALL)) {
+      const col = COLLECTION_OF.exec(code.slice(m.index, m.index + 400));
+      if (!col || col[1] !== "entries") continue;
+      found += 1;
+      if (ALLOWED.has(file)) continue;
+      problems.push(
+        `${file}: запись справочника создаётся вне владельца (${OWNER}) — правило «предложение ` +
+          `не публикуется само» исполняется здесь в обход владельца`,
+      );
+    }
+  }
+
+  // Владелец обязан быть: иначе проверка выше проверяет пустоту.
+  const ownerCode = codeByFile.get(OWNER) ?? "";
+  if (!/payload\.create\(\{/.test(ownerCode)) {
+    problems.push(`${OWNER}: владелец не создаёт запись — правило проверять нечем`);
+  }
+  // Статус черновика — у владельца, и он черновик.
+  if (!/status:\s*SUGGESTION_STATUS/.test(ownerCode)) {
+    problems.push(`${OWNER}: владелец не ставит статус из SUGGESTION_STATUS — правило разъехалось`);
+  }
+
+  // Роут не упоминает статус записи вовсе: подсунуть его оттуда нельзя (тип не даёт, а
+  // гейт не даёт даже текстом).
+  const SUGGEST_ROUTE = "app/(app)/api/suggest/route.ts";
+  const routeCode = codeByFile.get(SUGGEST_ROUTE) ?? "";
+  if (routeCode === "") {
+    problems.push(`${SUGGEST_ROUTE}: роут не найден — правило проверять нечем`);
+  } else {
+    if (/status\s*:/.test(routeCode)) {
+      problems.push(`${SUGGEST_ROUTE}: роут упоминает статус записи — статус ставит владелец`);
+    }
+    if (!/createSuggestedEntry\(/.test(routeCode)) {
+      problems.push(`${SUGGEST_ROUTE}: роут не зовёт владельца правила`);
+    }
+  }
+
+  if (problems.length === 0) {
+    ok(
+      `правило: запись по предложению посетителя создаётся только у владельца (${OWNER}) — ` +
+        `мест создания записи: ${found}, все разрешённые`,
+    );
+  } else {
+    fail("правило: запись по предложению посетителя создаётся только у владельца — " + problems.join("; "));
+  }
+}
+
 // ── 6. Ссылки в линзе и реестре ведут в живые файлы ────────────────────────────────────
 for (const file of ["docs/PROJECT_MAP.md", "docs/EXPERTS.md", "docs/EXPERT_RUN_TEMPLATE.md"]) {
   const text = texts.get(file) ?? read(file);

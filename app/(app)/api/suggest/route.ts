@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { acceptablePhone, createEntryEdit, entryEditsReady, type SuggestAnswer } from "@/lib/entry-edits";
+import { acceptablePhone, createEntryEdit, createSuggestedEntry, entryEditsReady, type SuggestAnswer } from "@/lib/entry-edits";
 import { nameKey } from "@/lib/org-search";
 import { phoneKey } from "@/lib/phone-key";
 import { publishedEntry } from "@/lib/published-entry";
@@ -19,9 +19,21 @@ import { payloadInstance } from "@/lib/payload-instance";
 
 // Приём предложений в справочник от посетителей.
 //
-// Правило владельца 2026-08-29: предложение НИКОГДА не публикуется само. Гейт продублирован
-// дважды: здесь статус выставляется жёстко, а access-правило коллекции не отдаёт черновики
-// анониму, даже если этот код когда-нибудь сломают.
+// Правило владельца 2026-08-29: предложение НИКОГДА не публикуется само. Публикация —
+// только руками супер-админа после проверки.
+//
+// ⚠️ Чем это правило защищено теперь. Раньше оно стояло ЗДЕСЬ, одной строкой
+// `status: "draft"`, и больше ничем: access-правило коллекции (`create: superadmin`) на
+// этом пути не исполняется (локальный API Payload по умолчанию `overrideAccess = true`), а
+// `defaultValue: "draft"` не срабатывает, потому что статус передан явно. Access-правило
+// ЧТЕНИЯ держит черновик невидимым для анонима, но публикацию не запрещает. То есть
+// «гейт продублирован дважды» был на самом деле один раз — и стоял в строке, которую можно
+// переписать.
+//
+// Теперь статус черновика ставит ВЛАДЕЛЕЦ правила (`createSuggestedEntry`,
+// `lib/entry-edits.ts`), и подсунуть его нельзя: у данных предложения поля `status` нет.
+// Гейт на это — `npm run check:authz` (правило исполнимо) и `npm run check:brain` §5.61
+// (единственный путь создания записи анонимным предложением).
 //
 // С 2026-09-10 (решение владельца: «при предложении нового номера — возможность выбрать
 // организацию уже существующую») предложение бывает двух видов:
@@ -167,19 +179,15 @@ export async function POST(request: Request) {
     return done();
   }
 
-  await payload.create({
-    collection: "entries",
-    data: {
-      name,
-      category,
-      phones: phones.map((number) => ({ number })),
-      ...(address ? { address } : {}),
-      note: note || undefined,
-      status: "draft", // жёстко: публикация только руками супер-админа
-      source: rejectedTwin
-        ? `предложено посетителем; такое название уже отклонялось (#${rejectedTwin})`
-        : "предложено посетителем",
-    },
+  await createSuggestedEntry(payload, {
+    name,
+    category,
+    phones: phones.map((number) => ({ number })),
+    ...(address ? { address } : {}),
+    note: note || undefined,
+    source: rejectedTwin
+      ? `предложено посетителем; такое название уже отклонялось (#${rejectedTwin})`
+      : "предложено посетителем",
   });
 
   return done();

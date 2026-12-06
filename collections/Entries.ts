@@ -6,6 +6,21 @@ import type { CollectionConfig, Where } from "payload";
 // супер-админ проверил руками. Всё, что приходит от посетителей или из сбора по
 // открытым источникам, лежит черновиком до его решения. Неверный номер в
 // справочнике — прямой вред, поэтому гейт живёт в access-правиле, а не в дисциплине.
+//
+// ⚠️ ЧТО ИМЕННО охраняет access-правило, а что — нет. `access.create/update/delete` работают
+// на ПУТИ REST и админки: там правку делает персонал, и правило её допускает или не допускает.
+// А локальный API Payload (тот, что зовёт роут `/api/suggest`) обходит access-правила по
+// умолчанию — `overrideAccess = true`
+// (`node_modules/payload/dist/collections/operations/local/create.js`), а правило вызывается
+// только при `overrideAccess: false`
+// (`node_modules/payload/dist/collections/operations/create.js`: `if (!overrideAccess) …`).
+//
+// Значит, «пишет только персонал» НЕ охраняет путь анонимного предложения: там запись
+// создаётся анонимом, и охранять её публикацию может только статус черновика. Он ставится
+// владельцем правила — `createSuggestedEntry`, `lib/entry-edits.ts` — и гейт
+// `npm run check:authz` проверяет, что он там и что подменить его нельзя. Правка
+// `access.create` эту дыру бы не закрыла (на этом пути она не исполняется), а на REST её бы
+// сузила — то есть «починить» access-правилом здесь нельзя было.
 export const Entries: CollectionConfig = {
   slug: "entries",
   labels: { singular: "Номер справочника", plural: "Справочник номеров" },

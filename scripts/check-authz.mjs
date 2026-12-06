@@ -9,6 +9,8 @@
 // Запуск: npm run check:authz   (базы не нужно)
 
 import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { esaLinkAllowed } from "../lib/esa-link-rule.ts";
 import { Users } from "../collections/Users.ts";
 import { Entries } from "../collections/Entries.ts";
@@ -19,7 +21,7 @@ import { judgeOrigin } from "../lib/request-origin.ts";
 import { ROOT_SITE, SITES, resolveScope } from "../lib/sites.ts";
 import { safeNext, nextUrl } from "../lib/safe-next.ts";
 import { decodeFlowCookie, flowCookieOptions, parseFlow } from "../lib/oidc-flow.ts";
-import { acceptablePhone } from "../lib/entry-edits.ts";
+import { acceptablePhone, createSuggestedEntry, suggestedEntryData, SUGGESTION_STATUS } from "../lib/entry-edits.ts";
 import { parseLookup, parseVerifier, shareLimitKey } from "../lib/track-share.ts";
 import { addWorker, rate, removeWorker } from "../lib/ratings.ts";
 import {
@@ -1142,6 +1144,71 @@ eq(cleanText("номер\u200Bразрезан\u200Bневидимыми"), "н�
   "текст: символы нулевой ширины вырезаны");
 eq(cleanText("обычный текст комментария"), "обычный текст комментария",
   "текст: обычный текст не тронут");
+
+// ── 22. Предложение посетителя не публикует запись ─────────────────────────────────────
+//
+// ⚠️ Что было. Правило владельца 2026-08-29 («предложение НИКОГДА не публикуется само»)
+// держалось на ОДНОМ литерале `status: "draft"` в роуте `/api/suggest`, и больше ничем:
+//
+//   • access-правило коллекции (`access.create: superadmin`) на этом пути НЕ ИСПОЛНЯЕТСЯ:
+//     локальный API Payload обходит права по умолчанию (`overrideAccess = true` в
+//     `node_modules/payload/dist/collections/operations/local/create.js`), а правило
+//     вызывается только при `overrideAccess: false`
+//     (`node_modules/payload/dist/collections/operations/create.js`: `if (!overrideAccess) …`);
+//   • `defaultValue: "draft"` у поля статуса не срабатывает — статус передан явно;
+//   • access-правило ЧТЕНИЯ держит черновик невидимым для анонима, но публикацию не
+//     запрещает: опубликованную запись аноним прочитает.
+//
+// То есть «гейт продублирован дважды» был на самом деле один раз — и стоял в строке, которую
+// можно переписать, а ни сборка, ни CI этого не видели.
+//
+// Теперь статус черновика ставит владелец правила (`createSuggestedEntry`,
+// `lib/entry-edits.ts`), и подсунуть его нельзя: у данных предложения поля `status` нет.
+//
+// Проверяем НАСТОЯЩИМ вызовом, а не чтением текста: владельцу подставляется поддельный
+// Payload, и гейт смотрит, что уйдёт в базу. Это «правило исполняется», а не «правило
+// написано» — ровно тот смысл, ради которого гейт и написан.
+{
+  const suggestion = {
+    name: "Аптека «Проверка»",
+    category: "shop",
+    phones: [{ number: "+7 8332 00-00-00" }],
+    source: "предложено посетителем",
+  };
+
+  eq(SUGGESTION_STATUS, "draft", "предложение: владелец называет статус черновиком");
+  eq(suggestedEntryData(suggestion).status, "draft",
+    "предложение: данные предложения — черновик");
+  // ⚠️ Подсунутый статус не проходит. Тип (`SuggestedEntry` без поля `status`) проверяет
+  // компилятор, а гейт проверяет ПОВЕДЕНИЕ: даже если статус всё-таки пришёл, владелец
+  // перезаписывает его своим.
+  eq(suggestedEntryData({ ...suggestion, status: "published" }).status, "draft",
+    "предложение: подсунутый статус не проходит — остаётся черновик");
+
+  let sent = null;
+  await createSuggestedEntry(
+    { create: async (args) => { sent = args; return { id: 1 }; } },
+    suggestion,
+  );
+  eq(sent?.collection, "entries", "предложение: запись создаётся в справочнике");
+  eq(sent?.data?.status, "draft", "предложение: в базу уходит черновик");
+
+  // Роут не создаёт запись сам — он зовёт владельца. Иначе правило снова стало бы строкой
+  // в роуте, и всё, что здесь проверено, обошлось бы одним касанием.
+  const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const suggestRoute = readFileSync(
+    path.join(ROOT, "app", "(app)", "api", "suggest", "route.ts"),
+    "utf8",
+  );
+  eq(/payload\.create\(/.test(suggestRoute), false,
+    "предложение: роут не создаёт запись сам — создаёт владелец");
+  eq(/createSuggestedEntry\(/.test(suggestRoute), true,
+    "предложение: роут зовёт владельца правила");
+
+  // `defaultValue` у поля статуса — вторая линия защиты для любого другого пути создания.
+  const statusField = (Entries.fields ?? []).find((f) => f.name === "status");
+  eq(statusField?.defaultValue, "draft", "предложение: статус по умолчанию — черновик");
+}
 
 if (failed > 0) {
   console.error(`\nпроверка прав доступа: ${failed} провалов`);
