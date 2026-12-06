@@ -5,6 +5,10 @@ import type { WorkerStats } from "@/lib/ratings";
 import type { CabinetAnswer } from "@/lib/cabinet-answer";
 import { MAX_WORKER_NAME } from "@/lib/form-limits";
 import { postJson } from "@/lib/client-post";
+// ⚠️ Окно рейтинга — у владельца сроков (`lib/retention-limits.ts`): человек читает его на
+// экране («оценкам за …»), и регламент считает голоса по тому же числу.
+import { RATING_WINDOW_DAYS } from "@/lib/retention-limits";
+import { daysText } from "@/lib/plural";
 
 // Работники в кабинете (спринт 9): заводит и убирает сам бизнес. Имя — его слово и его
 // ответственность; посетители работников не создают. Убрать — не удалить: голоса остаются
@@ -64,7 +68,7 @@ export default function CabinetWorkers({ entryId, workers, avg, count }: {
   return (
     <div className="cab-workers">
       <p className="share-meta">
-        Рейтинг: {count > 0 ? `★ ${avg.toFixed(1).replace(".", ",")} из 5 по ${count} оценкам за год` : "оценок пока нет"}.
+        Рейтинг: {count > 0 ? `★ ${avg.toFixed(1).replace(".", ",")} из 5 по ${count} оценкам за ${daysText(RATING_WINDOW_DAYS)}` : "оценок пока нет"}.
         Звёзды работникам входят в общий рейтинг.
       </p>
       {list.length > 0 && (

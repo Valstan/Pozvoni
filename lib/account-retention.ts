@@ -42,12 +42,13 @@
 import type { Pool, PoolClient } from "pg";
 import { trackPool } from "./track-db.ts";
 import { relationsExist } from "./schema-ready.ts";
-import { CLAIM_GRACE_DAYS } from "./market.ts";
+// ⚠️ Сроки — у владельца сроков (`lib/retention-limits.ts`): и срок аккаунта, и дно заявки
+// «это мой бизнес» названы человеку на странице «Ваши данные», и оба обязаны совпадать с
+// числами регламента.
+import { ACCOUNT_RETENTION_MONTHS, CLAIM_GRACE_DAYS } from "./retention-limits.ts";
 import { isolateQueue } from "./queue-isolation.ts";
 
-/** Решение владельца 2026-09-03. Одно место, где живёт число. */
-export const ACCOUNT_RETENTION_MONTHS = 12;
-
+/** Итог прогона ретеншна аккаунтов. */
 export interface AccountPruneResult {
   deleted: number;
   /** Пропущено как «используемые»: владельцы карточек, заявители, успевшие войти. */

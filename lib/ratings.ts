@@ -21,8 +21,9 @@ import { deviceRef } from "./crowd-signals.ts";
 import { utcDay } from "./day.ts";
 import { isDbInt } from "./request-input.ts";
 import { MAX_WORKER_NAME, MAX_WORKERS, MAX_STARS, MIN_STARS } from "./form-limits.ts";
-
-export const RATING_WINDOW_DAYS = 365;
+// ⚠️ Окно рейтинга — у владельца сроков (`lib/retention-limits.ts`): его называет человек
+// («за 365 дней»), и число обязано совпадать с тем, по которому регламент считает голоса.
+import { RATING_WINDOW_DAYS } from "./retention-limits.ts";
 
 export type Worker = { id: number; name: string; active: boolean };
 

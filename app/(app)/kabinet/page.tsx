@@ -10,12 +10,14 @@ import CabinetComments from "@/components/CabinetComments";
 import { ratingsReady, ratingStats, type RatingStats } from "@/lib/ratings";
 import { entryEditsReady, pendingEntryEdits, type EntryEdit } from "@/lib/entry-edits";
 import {
-  HIDDEN_RETENTION_DAYS,
   commentsForOwner,
   commentsReady,
   pendingComments,
   type ModerationRow,
 } from "@/lib/comments";
+// ⚠️ Срок жизни скрытого комментария — у владельца сроков (`lib/retention-limits.ts`): его
+// называет человек в кабинете, и регламент гасит скрытое по тому же числу.
+import { HIDDEN_RETENTION_DAYS } from "@/lib/retention-limits";
 
 // Кабинет (спринт 8). Одна страница, два лица по роли:
 //  - бизнес (владелец записи): своя карточка, вызовы с адресом и (с 2026-09-10) все

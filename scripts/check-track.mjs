@@ -57,6 +57,13 @@ const { MAX_BATCH } = await import("../lib/track-limits.ts");
 // запрос. Проверка берёт его у владельца, чтобы всегда пересекать границу страницы: строк
 // должно быть БОЛЬШЕ шага, иначе постраничное чтение не проверено вовсе.
 const { SQL_STEP } = await import("../lib/sql-read.ts");
+// Сроки, которые мы называем человеку, — у владельца (`lib/retention-limits.ts`). Гейт берёт
+// их ОТТУДА, а не у модулей, где срок выводился раньше: иначе проверка «срок владельца
+// совпал с тем, что гасит регламент» проверяла бы саму себя.
+const limits = await import("../lib/retention-limits.ts");
+// Слово рядом с числом — у владельца (`lib/plural.ts`): гейт ждёт ту же строку, которую
+// видит человек на карточке.
+const { daysText } = await import("../lib/plural.ts");
 
 let failed = 0;
 const ok = (m) => console.log(`✓ ${m}`);
@@ -1181,7 +1188,10 @@ try {
       eq(st.get(1)?.priceMismatch, 1, "цена не совпала у одного");
       eq(st.get(2)?.calls, 1, "номер 2 — один звонок");
       eq(st.get(3), undefined, "по номеру 3 сигналов нет");
-      eq(crowd.statsLine(st.get(1)), "за месяц: 2 звонка, 1 без ответа, цена не совпала у 1", "строка для карточки");
+      // ⚠️ Окно агрегата — из владельца сроков (`lib/retention-limits.ts`), а не написано
+      // руками: гейт проверяет, что строка на карточке называет ТО ЖЕ окно, по которому
+      // агрегат считается.
+      eq(crowd.statsLine(st.get(1)), `за ${daysText(limits.CROWD_WINDOW_DAYS)}: 2 звонка, 1 без ответа, цена не совпала у 1`, "строка для карточки");
 
       // ⚠️ «Цена не совпала» — это УСТРОЙСТВА, а не строки. Строка уникальна по
       // (entry_id, device_ref, day), поэтому одно устройство, отметившее «цена не совпала»
@@ -1194,7 +1204,7 @@ try {
       eq(st2.get(1)?.calls, 3, "звонков по-прежнему строки: три строки от двух устройств");
       eq(st2.get(1)?.noAnswer, 2, "без ответа — тоже строки: обе от одного устройства B");
       eq(st2.get(1)?.priceMismatch, 1, "цена не совпала: одно устройство в два дня — всё равно одно устройство");
-      eq(crowd.statsLine(st2.get(1)), "за месяц: 3 звонка, 2 без ответа, цена не совпала у 1",
+      eq(crowd.statsLine(st2.get(1)), `за ${daysText(limits.CROWD_WINDOW_DAYS)}: 3 звонка, 2 без ответа, цена не совпала у 1`,
         "строка для карточки: «цена не совпала у 1», а не «у 2»");
 
       const old = new Date(day.getTime() - 100 * 86_400_000);
@@ -1373,7 +1383,7 @@ try {
       eq(await karma.vote(1, "по договору", dev, 1, pool), "bad_target",
         "поле без цифр не сливается с часовым организации");
 
-      const stale = new Date(Date.now() - (karma.KARMA_RETENTION_DAYS + 1) * 86_400_000);
+      const stale = new Date(Date.now() - (limits.KARMA_RETENTION_DAYS + 1) * 86_400_000);
       await pool.query(`UPDATE crowd.karma SET at = $1 WHERE entry_id = 2`, [stale]);
       eq(await karma.pruneKarma(pool), 1, "голос старше года удалён регламентом");
 
@@ -2662,10 +2672,10 @@ try {
         `SELECT target, basis, detail FROM track.erasure_log
           WHERE action='delete_visitor_account' ORDER BY id`);
       eq(jr.rows.map((x) => x.target).join(","), "3,6,7", "в журнале записаны именно удалённые");
-      eq(jr.rows.every((x) => x.basis === `retention_${retention.ACCOUNT_RETENTION_MONTHS}m`), true,
+      eq(jr.rows.every((x) => x.basis === `retention_${limits.ACCOUNT_RETENTION_MONTHS}m`), true,
         "основание у всех — срок владельца");
       eq(jr.rows.every((x) => x.detail?.role === "user"
-        && x.detail?.basis === `retention_${retention.ACCOUNT_RETENTION_MONTHS}m`), true,
+        && x.detail?.basis === `retention_${limits.ACCOUNT_RETENTION_MONTHS}m`), true,
         "в журнале записано основание, а не пустота");
       const { rows: [leak] } = await pool.query(
         `SELECT count(*)::int n FROM track.erasure_log
@@ -2783,7 +2793,7 @@ try {
               },
             },
             flaky,
-            retention.ACCOUNT_RETENTION_MONTHS,
+            limits.ACCOUNT_RETENTION_MONTHS,
             (m) => logged.push(m),
           );
         } catch { threw = true; }
@@ -2805,7 +2815,7 @@ try {
       // Исключение из ретеншна не может быть бессрочным, иначе оно отменяет сам срок.
       {
         const market = await import("../lib/market.ts");
-        const stale = new Date(Date.now() - (market.CLAIM_GRACE_DAYS + 5) * 86_400_000);
+        const stale = new Date(Date.now() - (limits.CLAIM_GRACE_DAYS + 5) * 86_400_000);
 
         // (а) Механика гашения — на пользователе 2, который под срок ретеншна не подпадает,
         // чтобы проверка гашения не зависела от удаления аккаунтов.

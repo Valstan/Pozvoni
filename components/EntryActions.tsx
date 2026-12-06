@@ -8,6 +8,10 @@ import type { ClaimAnswer, OrderAnswer } from "@/lib/market";
 import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE } from "@/lib/form-limits";
 import { postJson } from "@/lib/client-post";
 import { HONEYPOT_FIELD } from "@/lib/request-input";
+// ⚠️ Срок жизни вызова — у владельца сроков (`lib/retention-limits.ts`): его называет человек
+// под формой, и регламент удаляет строку по тому же числу.
+import { REQUEST_RETENTION_DAYS } from "@/lib/retention-limits";
+import { daysText } from "@/lib/plural";
 
 // Действия на карточке справочника (спринт 8): «Вызвать с адресом» (если у карточки есть
 // владелец, который вызов увидит) и «Это мой бизнес» (вошедшему, пока владельца нет).
@@ -174,7 +178,7 @@ export default function EntryActions({
             <input name="note" maxLength={MAX_NOTE} placeholder="подъезд 2, к 18:00" />
           </label>
           <HoneypotField />
-          <p className="share-meta">Адрес и телефон увидит только этот бизнес; через 30 дней вызов удалится.</p>
+          <p className="share-meta">Адрес и телефон увидит только этот бизнес; через {daysText(REQUEST_RETENTION_DAYS)} вызов удалится.</p>
           <div className="rec-row">
             <button type="submit" disabled={state === "busy"}>{state === "busy" ? "Отправляю…" : "Вызвать"}</button>
             <button type="button" className="share-revoke" onClick={() => setOpen(false)}>отмена</button>

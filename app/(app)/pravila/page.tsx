@@ -2,12 +2,16 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import PageHead from "@/components/PageHead";
 import {
-  COMMENT_RETENTION_DAYS,
-  HIDDEN_RETENTION_DAYS,
   PER_DEVICE_DAY,
   PER_DEVICE_PER_ENTRY_DAY,
   REPORTS_TO_HIDE,
 } from "@/lib/comments";
+// ⚠️ Сроки жизни комментария — у ВЛАДЕЛЬЦА сроков (`lib/retention-limits.ts`), а не у модуля
+// комментариев: их называет человек на этом экране, и число, которым считает регламент,
+// обязано быть тем же самым.
+import { COMMENT_RETENTION_DAYS, HIDDEN_RETENTION_DAYS } from "@/lib/retention-limits";
+// ⚠️ Слово рядом с числом — по числу (`lib/plural.ts`), а не написано рядом.
+import { daysText } from "@/lib/plural";
 // ⚠️ Граница длины текста — у ВЛАДЕЛЬЦА (`lib/comment-text.ts`), а не у модуля
 // комментариев. Раньше она бралась отсюда же (`@/lib/comments`), а этот модуль
 // переэкспортировал её из владельца: то есть у правила было два пути импорта, и правка
@@ -108,9 +112,9 @@ export default function PravilaPage() {
       <section>
         <h2>Сколько это хранится</h2>
         <ul>
-          <li>видимый комментарий — {COMMENT_RETENTION_DAYS} дней, затем удаляется;</li>
+          <li>видимый комментарий — {daysText(COMMENT_RETENTION_DAYS)}, затем удаляется;</li>
           <li>
-            скрытый — {HIDDEN_RETENTION_DAYS} дней, в том числе если персонал так и не успел
+            скрытый — {daysText(HIDDEN_RETENTION_DAYS)}, в том числе если персонал так и не успел
             его рассмотреть: скрытое навсегда было бы тихим удалением без решения;
           </li>
           <li>

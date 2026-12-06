@@ -5,6 +5,10 @@ import type { Metadata } from "next";
 import TripRecorderMount from "@/components/TripRecorderMount";
 import { currentUser } from "@/lib/session";
 import { recordingEnabled } from "@/lib/track-gate";
+// ⚠️ Срок сырья трассы — у владельца сроков (`lib/retention-limits.ts`): человек читает его
+// на этой странице, и регламент сворачивает сырьё по тому же числу.
+import { RAW_RETENTION_DAYS } from "@/lib/retention-limits";
+import { daysText } from "@/lib/plural";
 import { ROOT_SITE, resolveSite, siteHref } from "@/lib/sites";
 
 // Страница записи поездки — этап A, только для собственных замеров владельца.
@@ -74,8 +78,9 @@ export default async function ZapisPage() {
 
       <footer className="page-footer">
         <p>
-          Трасса шифруется на сервере и живёт около месяца в сыром виде, дальше — свёрнутой.
-          Из резервного образа хостера точку можно восстановить ещё примерно три недели.
+          Трасса шифруется на сервере и живёт около {daysText(RAW_RETENTION_DAYS)} в сыром виде,
+          дальше — свёрнутой. Из резервного образа хостера точку можно восстановить ещё примерно
+          три недели.
         </p>
       </footer>
     </main>

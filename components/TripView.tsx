@@ -12,6 +12,10 @@ import { CHAT_NO_REASON, CHAT_OFFLINE, type ChatAnswer } from "@/lib/chat-answer
 import { SHARE_NO_REASON } from "@/lib/share-answer";
 import { timeRu } from "@/lib/format";
 import { createPoller, type Poller } from "@/lib/client-poll";
+// ⚠️ Срок серверного автозакрытия — у владельца сроков (`lib/retention-limits.ts`): человек
+// читает его на экране, и регламент закрывает поездку по тому же числу.
+import { ABANDON_HOURS } from "@/lib/retention-limits";
+import { hoursText } from "@/lib/plural";
 import TripChat from "@/components/TripChat";
 
 const MapView = dynamic(() => import("@/components/MapView"), {
@@ -153,13 +157,13 @@ export default function TripView({ lookup }: { lookup: string }) {
             {view.finishReason === "idle"
               ? "Телефон долго не двигался, и на три напоминания никто не ответил."
               : view.finishReason === "abandoned"
-                ? "Записи не было шесть часов, и поездка закрыта сервером."
+                ? `Записи не было ${hoursText(ABANDON_HOURS)}, и поездка закрыта сервером.`
                 : "Данные перестали поступать, подтверждения не было."}{" "}
             Маршрут открыт с {timeRu(view.disclosedAt)}. Последняя известная точка —{" "}
             <b>{age(view.lastPointAgeS)}</b>; это не «где он сейчас», а где телефон был в последний раз.
           </>
         )}
-        {view.status === "abandoned" && <>Точек не было шесть часов; сервер закрыл запись.</>}
+        {view.status === "abandoned" && <>Точек не было {hoursText(ABANDON_HOURS)}; сервер закрыл запись.</>}
         {view.allOkAt && <> Он сообщил «всё в порядке» в {timeRu(view.allOkAt)}.</>}
       </p>
 

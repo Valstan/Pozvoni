@@ -25,9 +25,10 @@ import { relationsReady } from "./schema-ready.ts";
 import { deviceRef } from "./crowd-signals.ts";
 import { ORG_KEY, phoneKey, isRealPhone } from "./phone-key.ts";
 import { isDbInt } from "./request-input.ts";
-
-/** Голос живёт год от последнего изменения — как и звёзды. */
-export const KARMA_RETENTION_DAYS = 365;
+// ⚠️ Срок жизни голоса — у владельца сроков (`lib/retention-limits.ts`): человек читает его
+// на странице «Ваши данные», и число обязано совпадать с тем, по которому регламент гасит
+// голоса. Отдельное имя при том же числе, что и окно рейтинга: это два разных правила.
+import { KARMA_RETENTION_DAYS } from "./retention-limits.ts";
 
 export type Vote = -1 | 1;
 

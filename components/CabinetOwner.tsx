@@ -17,6 +17,10 @@ import {
   MAX_PRICE_VALUE,
   MAX_PRICES,
 } from "@/lib/form-limits";
+// ⚠️ Срок жизни вызова — у владельца сроков (`lib/retention-limits.ts`): его называет человек
+// в кабинете, и регламент удаляет строку по тому же числу.
+import { REQUEST_RETENTION_DAYS } from "@/lib/retention-limits";
+import { daysText } from "@/lib/plural";
 
 // Кабинет владельца: карточка (описание, адрес, часы, цены) и вызовы с адресом.
 //
@@ -171,8 +175,8 @@ export default function CabinetOwner({ entries, requests, ratings }: { entries: 
       <section className="cab">
         <h2>Вызовы</h2>
         <p className="page-sub">
-          Клиент нажал «Вызвать с адресом» — адрес уже подставлен, звоните ему. Вызовы хранятся
-          30 дней.
+          Клиент нажал «Вызвать с адресом» — адрес уже подставлен, звоните ему. Вызовы хранятся{" "}
+          {daysText(REQUEST_RETENTION_DAYS)}.
         </p>
         {rows.length === 0 && <p className="page-sub">Вызовов пока нет.</p>}
         <ul className="share-list">

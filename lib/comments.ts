@@ -33,6 +33,12 @@ import { checkText, cleanText, type BadText } from "./comment-text.ts";
 import { readByIds } from "./payload-read.ts";
 import { readAllRows } from "./sql-read.ts";
 import { utcDayStart } from "./day.ts";
+// ⚠️ Сроки жизни комментариев — у ВЛАДЕЛЬЦА (`lib/retention-limits.ts`): их называет человек
+// на экране, и число, которым считает регламент, обязано быть тем же самым. Раньше сроки
+// жили здесь, а страницы правил и «Ваши данные» брали их отсюда, — то есть семейство
+// сроков было разнесено по доменам и правило «срок назван из владельца» нельзя было ни
+// исполнить, ни проверить.
+import { COMMENT_RETENTION_DAYS, HIDDEN_RETENTION_DAYS } from "./retention-limits.ts";
 
 // ⚠️ Правило текста комментария — нормализация, границы длины и сама проверка — живёт в
 // `lib/comment-text.ts`, один экземпляр на сервер и клиента. Здесь оно ПРИМЕНЯЕТСЯ, но не
@@ -57,10 +63,6 @@ import { utcDayStart } from "./day.ts";
 export const REPORTS_TO_HIDE = 3;
 export const PER_DEVICE_PER_ENTRY_DAY = 3;
 export const PER_DEVICE_DAY = 10;
-/** Видимый комментарий живёт год — как окно рейтингов и кармы. */
-export const COMMENT_RETENTION_DAYS = 365;
-/** Скрытый — месяц, включая нерассмотренный: скрытое навсегда было бы тихим удалением. */
-export const HIDDEN_RETENTION_DAYS = 30;
 export const PAGE_FIRST = 3;
 export const PAGE_MORE = 10;
 
