@@ -1901,6 +1901,58 @@ try {
         await pool.query(`DELETE FROM market.comment WHERE id = ANY($1::int[])`, [made]);
       }
 
+      // ⚠️ ГЕЙТ ДЕРЖИТ ТОТ ЖЕ ЗАМОК, ЧТО И МОДУЛЬ (промт КАРМАНА #1433).
+      //
+      // Что было. Ключ замка в `lib/comments.ts` стоял прямо в запросе — псевдонимом
+      // устройства, — то есть ключа как ПРАВИЛА не было, и взять его гейту было нечем: гейт
+      // доказывал для комментариев одно — «гонка не проявилась» (окно widened), — а правило
+      // «гейт должен держать ТОТ ЖЕ ключ, что и модуль» было написано в коде четырьмя другими
+      // модулями (`workerLockKey`, `claimLockKey`, `karmaLockKey`, `entryEditLockKey`) и в
+      // ПЯТОМ (здесь) нарушено.
+      //
+      // Теперь ключ — ИМЕНОВАННАЯ функция модуля (`commentLockKey`), и гейт держит именно её.
+      // Тогда проверка доказывает главное: модуль и гейт стоят на одном замке. Возьми модуль
+      // другой ключ — и гейт поймает (замок не будет ждать), а гейт, взявший «не тот» ключ,
+      // не сможет доказать не то, что заявляет.
+      {
+        const { deviceRef } = await import("../lib/crowd-signals.ts");
+        const L = "dev-L-0123456789abcdef";
+        const key = cm.commentLockKey(deviceRef(L));
+
+        // Замок устройства взят на отдельном соединении — как его держал бы другой процесс.
+        const holder = await pool.connect();
+        let released = false;
+        try {
+          await holder.query("BEGIN");
+          await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [key]);
+          let finished = false;
+          const pending = cm
+            .addComment(4244, "", "комментарий под замком проверки гейта", L, pool)
+            .then((r) => {
+              finished = true;
+              return r;
+            });
+          await new Promise((r) => setTimeout(r, 300));
+          eq(
+            finished,
+            false,
+            "комментарий ждёт замок устройства — гейт держит тот же ключ, что и модуль",
+          );
+          await holder.query("ROLLBACK");
+          released = true;
+          holder.release();
+          const made = await pending;
+          eq(finished, true, "после освобождения замка комментарий опубликован");
+          // Свою строку убираем: дальше идут проверки сроков, считающие видимые комментарии.
+          if (made?.ok) await pool.query(`DELETE FROM market.comment WHERE id = $1`, [made.id]);
+        } finally {
+          if (!released) {
+            await holder.query("ROLLBACK").catch(() => {});
+            holder.release();
+          }
+        }
+      }
+
       // ⚠️ ПОТОЛОК ЧТЕНИЯ ИЗ СЫРОГО SQL НЕ РЕШАЕТ, ЧТО УВИДИТ ЧЕЛОВЕК: владелец видит ВСЕ
       // комментарии о своей карточке (промт КАРМАНА #1386).
       //

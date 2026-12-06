@@ -7155,6 +7155,176 @@ for (const g of LIMIT_GROUPS) {
   }
 }
 
+// ── 5.62 Advisory-замок: способ взять — один владелец, ключ — у своего модуля ───────────
+//
+// ⚠️ Что здесь (промт КАРМАНА #1433). Правило «замок берётся ПОД КЛЮЧОМ ПРАВИЛА, и гейт держит
+// ТОТ ЖЕ ключ, что и модуль» было написано в коде ЧЕТЫРЕ раза — комментарием у ключа в
+// `lib/ratings.ts` (`workerLockKey`), `lib/market.ts` (`claimLockKey`), `lib/karma.ts`
+// (`karmaLockKey`), `lib/entry-edits.ts` (`entryEditLockKey`) — а исполнено было в трёх из них
+// плюс ещё в одном, где ключа не было ВОВСЕ:
+//
+//   • `lib/comments.ts` брал замок по голому `ref.toString("hex")` прямо в запросе: ключа как
+//     ПРАВИЛА не было, и взять его гейту было нечем — он доказывал для комментариев только
+//     «гонка не проявилась» (окно widened), а не «замок тот же, что и у модуля». То есть в
+//     ПЯТОМ месте правило было нарушено, и гейт этого не видел;
+//   • сам способ взять замок (`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`) был
+//     написан в ШЕСТИ файлах, а в `lib/track-maintenance.ts` — ещё и ДРУГОЙ формой
+//     (`pg_advisory_xact_lock($1, $2)`, пара целых). То есть правка одной копии ничего не
+//     сказала бы остальным — ровно тот класс, который линза называет «правка в одном месте
+//     ничего не скажет остальным, а по diff'у это не видно». И разъезд был уже: в регламенте
+//     стоял когда-то замок уровня СЕССИИ, его отпускали вручную, — а он удерживался на
+//     соединении, которое после прогона возвращается в пул (разбор промта КАРМАНА #501).
+//
+// ⚠️ Теперь. Способ взять замок — у владельца (`lib/advisory-lock.ts`), а ключ остаётся
+// ИМЕНОВАННОЙ функцией у своего модуля: у каждого правила ключ свой (`claim:<id>`,
+// `worker:<id>`, `karma:<id>:<номер>:<устройство>`, `entry-edit:<id>`, псевдоним устройства у
+// комментариев), и именно её берёт гейт — «тот же ключ, что и модуль».
+//
+// ⚠️ Почему проверка идёт по ВСЕМ файлам (тот же урок, что в §5.36, §5.38, §5.39, §5.59,
+// §5.60 и §5.61): список адресов закрытый — значит копия правила в другом месте прошла бы
+// молча. Замок можно взять откуда угодно, и «список известных мест» ничего не гарантирует.
+{
+  const OWNER = "lib/advisory-lock.ts";
+  const problems = [];
+
+  // 1. Способ взять замок — один владелец. Копия ищется по ВСЕМ файлам продукта.
+  //
+  // ⚠️ `scripts/` и `migrations/` исключены: гейт (`scripts/check-track.mjs`) держит замок САМ,
+  // чтобы доказать правило, — это его работа, а не копия правила продукта. То же, что в §5.59
+  // и §5.60.
+  const hands = [];
+  for (const [file, code] of codeByFile) {
+    if (file.startsWith("scripts/") || file.startsWith("migrations/")) continue;
+    if (/pg_advisory/.test(withoutTailComments(code))) hands.push(file);
+  }
+  if (hands.length === 1 && hands[0] === OWNER) {
+    ok(`правило: advisory-замок — способ взять один (${OWNER}), копий нет`);
+  } else {
+    problems.push(
+      `способ взять advisory-замок написан руками в: ${hands.join(", ") || "нигде"} — ` +
+        `взять замок можно только у владельца (${OWNER})`,
+    );
+  }
+
+  // 2. Владелец обязан быть, и обе формы — у него: иначе проверка выше проверяет пустоту.
+  const ownerCode = codeByFile.get(OWNER) ?? "";
+  if (ownerCode === "") {
+    problems.push(`${OWNER}: владелец не найден — правило проверять нечем`);
+  } else {
+    if (!/pg_advisory_xact_lock\(hashtextextended/.test(ownerCode)) {
+      problems.push(`${OWNER}: у владельца нет замка по строковому ключу`);
+    }
+    if (!/pg_advisory_xact_lock\(\$1, \$2\)/.test(ownerCode)) {
+      problems.push(`${OWNER}: у владельца нет замка по паре целых (класс и номер)`);
+    }
+  }
+
+  // 3. Ключ замка — ИМЕНОВАННАЯ функция своего модуля, и она экспортирована: гейт держит
+  //    тот же ключ, что и модуль, а взять ключ можно только из самого модуля.
+  //
+  // ⚠️ Аргументы вызова режутся по скобкам, а не по запятой: запятая внутри скобок (например
+  // в вызове ключа) — это другой уровень вложенности, и наивное деление дало бы «аргумент» из
+  // середины ключа.
+  const callArgs = (code, index) => {
+    const open = code.indexOf("(", index);
+    const args = [];
+    let depth = 0;
+    let cur = "";
+    for (let i = open; i < code.length; i++) {
+      const ch = code[i];
+      if (ch === "(" || ch === "[" || ch === "{") {
+        depth += 1;
+        if (depth === 1) continue;
+      } else if (ch === ")" || ch === "]" || ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          args.push(cur);
+          return args;
+        }
+      } else if (ch === "," && depth === 1) {
+        args.push(cur);
+        cur = "";
+        continue;
+      }
+      cur += ch;
+    }
+    return args;
+  };
+
+  const LOCK_CALL = /(?<![A-Za-z0-9_$])takeAdvisoryLock(?:ById)?\s*\(/g;
+  let calls = 0;
+  for (const [file, code] of codeByFile) {
+    // Владелец — он и ДЕРЖИТ замок, а не берёт его ключ.
+    if (file === OWNER) continue;
+    if (file.startsWith("scripts/") || file.startsWith("migrations/")) continue;
+    for (const m of code.matchAll(LOCK_CALL)) {
+      calls += 1;
+      const args = callArgs(code, m.index);
+      const key = (args[1] ?? "").trim();
+      const isById = m[0].includes("ById");
+      if (isById) {
+        // Класс замка — ИМЯ, а не число руками: класс поездок один на продукт.
+        if (!/^[A-Z][A-Z0-9_]*$/.test(key)) {
+          problems.push(
+            `${file}: класс advisory-замка написан не именем (${key.replace(/\s+/g, " ").slice(0, 40)}) — ` +
+              `класс должен быть назван константой своего модуля`,
+          );
+          continue;
+        }
+        if (!new RegExp(`export\\s+const\\s+${key}\\b`).test(code)) {
+          problems.push(`${file}: константа класса замка ${key} не экспортирована — гейт не сможет её взять`);
+        }
+        continue;
+      }
+      const named = /^([A-Za-z_$][\w$]*)\s*\(/.exec(key);
+      if (!named) {
+        problems.push(
+          `${file}: ключ advisory-замка написан руками (${key.replace(/\s+/g, " ").slice(0, 40)}) — ` +
+            `ключ должен быть именованной функцией своего модуля`,
+        );
+        continue;
+      }
+      if (!named[1].endsWith("LockKey")) {
+        problems.push(`${file}: ключ advisory-замка берётся не из функции ключа (${named[1]})`);
+        continue;
+      }
+      if (!new RegExp(`export\\s+(?:async\\s+)?function\\s+${named[1]}\\b`).test(code)) {
+        problems.push(
+          `${file}: функция ключа ${named[1]} не экспортирована — гейт не сможет взять тот же ключ, ` +
+            `что и модуль`,
+        );
+      }
+    }
+  }
+
+  // 4. Потребители — модули, которые берут замок. Список закрытый, но он говорит лишь о том,
+  //    что владельца ЗАБЫТЬ НЕЛЬЗЯ: правило проверяется по ВСЕМ файлам выше, а список — о том,
+  //    что модуль, взявший замок сегодня, не перестал брать его завтра.
+  const CONSUMERS = [
+    "lib/comments.ts",
+    "lib/entry-edits.ts",
+    "lib/karma.ts",
+    "lib/market.ts",
+    "lib/ratings.ts",
+    "lib/track-maintenance.ts",
+  ];
+  for (const file of CONSUMERS) {
+    const code = codeByFile.get(file) ?? "";
+    if (!/from "\.\/advisory-lock\.ts"/.test(code)) {
+      problems.push(`${file}: не берёт канонический advisory-замок — способ взять живёт в ${OWNER}`);
+    }
+  }
+
+  if (problems.length === 0) {
+    ok(
+      `правило: advisory-замок — способ взять один (${OWNER}), ключи — именованные функции ` +
+        `своих модулей (вызовов: ${calls})`,
+    );
+  } else {
+    fail("правило: advisory-замок — " + problems.join("; "));
+  }
+}
+
 // ── 6. Ссылки в линзе и реестре ведут в живые файлы ────────────────────────────────────
 for (const file of ["docs/PROJECT_MAP.md", "docs/EXPERTS.md", "docs/EXPERT_RUN_TEMPLATE.md"]) {
   const text = texts.get(file) ?? read(file);

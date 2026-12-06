@@ -25,6 +25,7 @@ import { phoneKey, phoneAccepted, MIN_DIGITS_PUBLISH } from "./phone-key.ts";
 import { textOf } from "./request-input.ts";
 import { readByIds } from "./payload-read.ts";
 import { readEntryForStaff } from "./entry-read.ts";
+import { takeAdvisoryLock } from "./advisory-lock.ts";
 import { MAX_NOTE, MAX_PHONE } from "./form-limits.ts";
 import type { EntryCategory } from "./sites.ts";
 import type { Entry } from "../payload-types.ts";
@@ -294,9 +295,7 @@ export async function approveEntryEdit(
       await c.query("ROLLBACK");
       return "not_found";
     }
-    await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-      entryEditLockKey(edit.entry_id),
-    ]);
+    await takeAdvisoryLock(c, entryEditLockKey(edit.entry_id));
 
     const entry = await readEntryForStaff(payload, edit.entry_id);
     if (!entry) {

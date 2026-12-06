@@ -16,6 +16,7 @@ import { readAll, readByIds } from "./payload-read.ts";
 import { readAllRows } from "./sql-read.ts";
 import { payloadInstance } from "./payload-instance.ts";
 import { readEntryForStaff } from "./entry-read.ts";
+import { takeAdvisoryLock } from "./advisory-lock.ts";
 import {
   MAX_ADDRESS,
   MAX_DESCRIPTION,
@@ -286,7 +287,7 @@ export async function approveClaim(
   try {
     await c.query("BEGIN");
     // Замок ждёт только эту карточку: разные карточки и разные заявки не мешают друг другу.
-    await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [claimLockKey(claim.entry_id)]);
+    await takeAdvisoryLock(c, claimLockKey(claim.entry_id));
 
     const current = await readEntryForStaff(payload, claim.entry_id);
     // Записи нет — подтверждать нечего. Гасим заявку автоматом (3 = истекла, а не отказ
