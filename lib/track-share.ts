@@ -24,6 +24,7 @@ import { readTripPoints } from "./track-points.ts";
 import { authorizeTrip, authorizeWrite } from "./track-trips.ts";
 import { judgeShareAccess } from "./track-access.ts";
 import { listMessages, readContactPhone, type ChatMessage } from "./track-chat.ts";
+import { readAllRows } from "./sql-read.ts";
 import { textOf } from "./request-input.ts";
 
 // --- пороги «мёртвой руки» ---------------------------------------------------------
@@ -518,17 +519,53 @@ export type SharedTripSummary = {
   lastViewedAt: string | null;
 };
 
+/** Строка списка «поездки знакомых» — из базы, как она лежит. */
+type KnownTripRow = {
+  share_id: number; trip_id: number; lookup_id: Buffer; label: string | null;
+  last_viewed_at: Date | null; started_at: Date; state: number; finish_reason: string | null;
+  alarm_at: Date | null; disclosed_at: Date | null;
+};
+
+/**
+ * Список «поездки знакомых» — поездки ЧЕЛОВЕКА, и читается он ЦЕЛИКОМ.
+ *
+ * ⚠️ Потолок чтения не должен решать, какие данные увидит человек (`lib/sql-read.ts`,
+ * единственный владелец правила). Здесь стоял потолок в пятьдесят строк, и он резал список
+ * МОЛОЧА: поездка, которая привязана к аккаунту человека, просто не попадала в его список —
+ * без всякой причины, без слова на экране и без записи в журнал. А список этот и есть то,
+ * ради чего человек вошёл: «поездки знакомых» (решение владельца 2026-09-02, M0.A §8.8).
+ *
+ * Почему это молчание было опаснее молчания комментариев (промт КАРМАНА #1386): там обещание
+ * «ВСЕ комментарии о ней» стояло на экране, и потолок делал его ложью. Здесь обещания «все» на
+ * экране нет — страница списка, — но поездка всё равно ПРОПАДАЛА: человек, которому прислали
+ * ссылку, открыл её, поездка появилась в его списке, а через месяц или два она из списка исчезла
+ * молча, и ссылка осталась единственным способом её найти.
+ *
+ * ⚠️ Порядок прежний — новые сверху. Раньше это было «по времени старта поездки»
+ * (`ORDER BY t.started_at DESC`), теперь — по идентификатору поездки (`t.id DESC`). Порядок тот
+ * же: идентификатор поездки выдаётся при её старте, в тот же момент, что и `started_at`, —
+ * а курсор по дате брать нельзя (дата по дороге к потребителю теряет микросекунды, и граница
+ * страницы срезает строку — ровно тот довод, что записан у владельца чтения).
+ *
+ * ⚠️ У одной поездки может быть НЕСКОЛЬКО ссылок (пассажир выдал её «маме» и «Иване»), и все
+ * они могут оказаться привязаны к одному человеку. Поэтому курсор — ПАРА целых: «поездка, ссылка».
+ * По одной поездке курсор был бы неточен: вторая ссылка той же поездки попала бы на границу
+ * страницы и потерялась бы — то есть постраничное чтение тихо съедало бы строку.
+ */
 export async function sharedWithUser(userId: number): Promise<SharedTripSummary[]> {
-  const { rows } = await trackPool().query<{
-    lookup_id: Buffer; label: string | null; started_at: Date; last_viewed_at: Date | null;
-    state: number; finish_reason: string | null; alarm_at: Date | null; disclosed_at: Date | null;
-  }>(
-    `SELECT s.lookup_id, s.label, s.last_viewed_at, t.started_at, t.state, t.finish_reason,
-            t.alarm_at, t.disclosed_at
-       FROM track.share s JOIN track.trip t ON t.id = s.trip_id
-      WHERE s.viewer_user_id = $1 AND s.revoked_at IS NULL
-      ORDER BY t.started_at DESC LIMIT 50`,
-    [userId],
+  const rows = await readAllRows<KnownTripRow>(
+    trackPool(),
+    (cursor) => ({
+      text: `SELECT s.id AS share_id, s.lookup_id, s.label, s.last_viewed_at,
+                    t.id AS trip_id, t.started_at, t.state, t.finish_reason,
+                    t.alarm_at, t.disclosed_at
+               FROM track.share s JOIN track.trip t ON t.id = s.trip_id
+              WHERE s.viewer_user_id = $1 AND s.revoked_at IS NULL
+                AND ($2::int IS NULL OR t.id < $2 OR (t.id = $2 AND s.id < $3))
+              ORDER BY t.id DESC, s.id DESC`,
+      values: [userId, cursor ? cursor[0] : null, cursor ? cursor[1] : null],
+    }),
+    (r) => [r.trip_id, r.share_id],
   );
   return rows.map((r) => ({
     lookup: b64(r.lookup_id),

@@ -1949,6 +1949,67 @@ try {
         await pool.query(`DELETE FROM market.comment WHERE entry_id = 555`);
       }
 
+      // ⚠️ ПОТОЛОК ЧТЕНИЯ ИЗ СЫРОГО SQL НЕ РЕШАЕТ, ЧТО УВИДИТ ЧЕЛОВЕК: список «поездки
+      // знакомых» — это список поездок ЧЕЛОВЕКА (промт КАРМАНА #1418).
+      //
+      // Что было. `sharedWithUser` читал с потолком в пятьдесят строк, и поездка, привязанная к
+      // аккаунту человека, просто НЕ ПОПАДАЛА в его список: без причины, без слова на экране и
+      // без записи в журнал. Обещания «все» на экране там не было — страница списка, — но
+      // поездка всё равно ПРОПАДАЛА, а список этот и есть то, ради чего человек вошёл
+      // (решение владельца 2026-09-02, M0.A §8.8).
+      //
+      // Проверка — ПОВЕДЕНИЕМ на живой базе: поездок больше прежнего потолка, и человек получает
+      // все. Читается постранично (шаг владельца — 100), то есть проверка заодно доказывает, что
+      // постраничное чтение не теряет строку на границе страниц.
+      {
+        const share = await import("../lib/track-share.ts");
+        const VIEWER = 424242;
+        // Столько поездок, сколько шаг чтения: страница ровно одна — и вторая, с последней
+        // строкой первой. Вторая ссылка последней поездки (см. ниже) приходится ИМЕННО на эту
+        // границу: если курсор был бы «только поездка», вторая ссылка потерялась бы, и список
+        // пришёл бы коротким на одну строку. То есть проверка ловит не только потолок, но и
+        // потерю на границе страниц.
+        const MANY = SQL_STEP;
+        // Поездки нумеруются по времени старта: первая — самая старая, последняя — самая свежая.
+        // Порядок прежний (новые сверху) проверяем по дате, а не по идентификатору.
+        //
+        // ⚠️ Байты — через `decode(…, 'hex')`, а НЕ записью «\x01»: в шаблонной строке JS
+        // «\x01» — это НАСТОЯЩИЙ нулевой байт, и протокол PostgreSQL на таком тексте падает с
+        // «неверный формат сообщения». Проверено на живой базе.
+        const { rows: tripRows } = await pool.query(
+          `INSERT INTO track.trip (install_ref, lookup_id, started_at, day, trip_key_wrapped, key_epoch)
+           SELECT decode('01', 'hex'), decode(md5('trip-test-' || g::text), 'hex'),
+                  now() - (($1 - g) || ' seconds')::interval, current_date, decode('00', 'hex'), 1
+             FROM generate_series(1, $1) g
+           RETURNING id`,
+          [MANY],
+        );
+        const tripIds = tripRows.map((r) => r.id);
+        // По одной ссылке на поездку — все привязаны к одному человеку.
+        await pool.query(
+          `INSERT INTO track.share (trip_id, lookup_id, verifier_hash, label, viewer_user_id)
+           SELECT t.id, decode(md5('share-test-' || t.id::text), 'hex'), decode('02', 'hex'), 'знакомому', $1
+             FROM unnest($2::int[]) WITH ORDINALITY AS t(id, ord)`,
+          [VIEWER, tripIds],
+        );
+        // Вторая ссылка САМОЙ СТАРОЙ поездки — она и есть последняя строка списка, то есть
+        // граница страниц проходит ровно между двумя её ссылками.
+        await pool.query(
+          `INSERT INTO track.share (trip_id, lookup_id, verifier_hash, label, viewer_user_id)
+           VALUES ($1, decode(md5('share-test-extra'), 'hex'), decode('03', 'hex'), 'знакомому-2', $2)`,
+          [tripIds[0], VIEWER],
+        );
+        const list = await share.sharedWithUser(VIEWER);
+        eq(list.length, MANY + 1, "список поездок знакомых — весь, а не первые пятьдесят");
+        eq(new Set(list.map((t) => t.lookup)).size, MANY + 1,
+          "и ни одна строка не потеряна и не задвоена на границе страниц");
+        eq(list[0]?.startedAt >= list[list.length - 1]?.startedAt, true,
+          "и порядок прежний: новые сверху");
+        eq(list[list.length - 1]?.startedAt === list[list.length - 2]?.startedAt, true,
+          "и обе ссылки одной поездки на месте — граница страниц их не съела");
+        await pool.query(`DELETE FROM track.trip WHERE install_ref = decode('01', 'hex')`);
+      }
+
       // Правило текста комментария — один экземпляр на сервер и клиента: сервер берёт
       // его из общего модуля (`lib/comment-text.ts`), а не держит свою копию.
       //
