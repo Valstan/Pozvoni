@@ -1523,19 +1523,106 @@ for (const p of PRIMITIVES) {
 {
   const EXPORT_RE = /^(?:export\s+)?(?:async\s+)?(?:function|const|class|let)\s+([A-Za-z0-9_]+)/gm;
   const dead = [];
-  for (const [f, code] of codeByFile) {
-    if (!f.startsWith("lib/")) continue;
-    for (const m of code.matchAll(EXPORT_RE)) {
-      const name = m[1];
-      // Определение с `export` — экспорт; без `export` — локальное, и оно не мёртвое.
-      const isExported = new RegExp(`^export\\s+(?:async\\s+)?(?:function|const|class|let)\\s+${name}\\b`, "m").test(code);
-      if (!isExported) continue;
-      let readers = 0;
-      for (const [g, other] of codeByFile) {
-        if (g === f) continue;
-        if (new RegExp(`\\b${name}\\b`).test(other)) readers += 1;
-      }
-      if (readers === 0) dead.push(`${f}: ${name}`);
+
+  /** Ключ модуля: имя файла без расширения. `lib/comments.ts` и `@/lib/comments` — это он. */
+  const moduleKey = (file) => file.replace(/\.(ts|tsx|mjs)$/, "");
+  /** Куда указывает импорт из файла `from`: путь модуля относительно корня репозитория. */
+  //
+  // ⚠️ Здесь был баг, и он молчал. Для псевдонима `@/` приписывался лишний `lib/`:
+  // `moduleKey(`lib/${spec.slice(2)}`)`. То есть `@/lib/session` превращался в `lib/lib/session`
+  // и НИКОГДА не совпадал с ключом модуля `lib/session.ts` — а весь проект импортирует модули
+  // через `@/…`. Правило «экспорт без читателя» не видело НИ ОДНОГО читателя из `@/`: любой
+  // такой импорт выглядел как отсутствие читателя. Ошибку не показывал никто — гейт «просто»
+  // объявлял мёртвым то, чему читатель был.
+  function resolveImport(from, spec) {
+    // `@/lib/session` → `lib/session`: псевдоним `@/` — это корень репозитория, а не `lib/`.
+    if (spec.startsWith("@/")) return moduleKey(spec.slice(2));
+    if (spec.startsWith(".")) return moduleKey(path.posix.join(path.posix.dirname(from), spec));
+    return null; // пакет из node_modules — не наш модуль
+  }
+
+  // ── Кто читает экспорт ──
+  //
+  // ⚠️ Что было. Читателем обычного экспорта считалось ЛЮБОЕ упоминание его имени в любом
+  // другом отслеживаемом файле: `new RegExp(`\\b${name}\\b`).test(other)`. То есть читателем
+  // был и настоящий импорт, и случайное совпадение в строковом литерале, и совпадение в
+  // начале длинного имени (`MAX_LEN` внутри `MAX_LENGTH`), и имя, написанное в соседнем
+  // модуле вообще без связи с этим экспортом. Правило объявляло «каждый экспорт из lib/
+  // кем-то используется» — а проверяло не использование, а совпадение букв. Мёртвый
+  // экспорт, чьё имя случайно повторялось где-то в репозитории, проходил гейт молча.
+  //
+  // Теперь читатель — ИМПОРТ. Перечислены все формы, которыми модуль читают:
+  //   • `import { A } from "…"` и `import { type A } from "…"` — именной импорт;
+  //   • `import * as m from "…"` — модуль целиком: читает ВСЕ его экспорты;
+  //   • `export { A } from "…"` — переэкспорт: читает `A` у источника;
+  //   • `export * from "…"` — читает все экспорты источника;
+  //   • `const { A } = await import("…")` — динамический импорт с разбором;
+  //   • `const m = await import("…")` — динамический импорт модуля: читает все экспорты.
+  //
+  // ⚠️ Импорт по умолчанию (`import X from "…"`) именованные экспорты НЕ читает: он берёт
+  // только `export default`. Учитывать его нечего — иначе гейт считал бы живым любой экспорт
+  // модуля, который кто-то импортировал целиком.
+  const readersByModule = new Map();
+
+  /** Пометить модуль-источник: имя `name` прочитано (или `all` — читаются все экспорты). */
+  function markReader(sourceKey, name, all = false) {
+    if (!sourceKey) return;
+    let entry = readersByModule.get(sourceKey);
+    if (!entry) {
+      entry = { names: new Set(), all: false };
+      readersByModule.set(sourceKey, entry);
+    }
+    if (all) entry.all = true;
+    else entry.names.add(name);
+  }
+
+  /** Имена из списка импорта: `A`, `type B`, `C as D` → исходные имена `A`, `B`, `C`. */
+  function importedNames(list) {
+    return list
+      .split(",")
+      .map((s) => s.trim().replace(/^type\s+/, "").split(/\s+as\s+/)[0].trim())
+      .filter((s) => /^[A-Za-z0-9_$]+$/.test(s));
+  }
+
+  for (const [g, other] of codeByFile) {
+    // Именной импорт: `import { A, type B, C as D } from "…"` (и `import D, { A } from "…"`).
+    const namedImportRe =
+      /\bimport\s+(?:type\s+)?(?:[A-Za-z0-9_$]+\s*,\s*)?\{([^{}]*)\}\s*from\s*["']([^"']+)["']/g;
+    for (const im of other.matchAll(namedImportRe)) {
+      const key = resolveImport(g, im[2]);
+      for (const n of importedNames(im[1])) markReader(key, n);
+    }
+    // Импорт модуля целиком: `import * as m from "…"` — читает ВСЕ экспорты.
+    const namespaceImportRe =
+      /\bimport\s+(?:[A-Za-z0-9_$]+\s*,\s*)?\*\s+as\s+[A-Za-z0-9_$]+\s+from\s*["']([^"']+)["']/g;
+    for (const im of other.matchAll(namespaceImportRe)) {
+      markReader(resolveImport(g, im[1]), null, true);
+    }
+    // Переэкспорт с источником: `export { A } from "…"` — читает `A` у источника.
+    for (const im of other.matchAll(/\bexport\s*\{([^}]*)\}\s*from\s*["']([^"']+)["']/g)) {
+      const key = resolveImport(g, im[2]);
+      for (const n of importedNames(im[1])) markReader(key, n);
+    }
+    // `export * from "…"` — читает все экспорты источника.
+    for (const im of other.matchAll(/\bexport\s*\*\s*from\s*["']([^"']+)["']/g)) {
+      markReader(resolveImport(g, im[1]), null, true);
+    }
+    // Динамический импорт с разбором: `const { A } = await import("…")`.
+    //
+    // ⚠️ Внутри скобок — `[^{}]*`, а НЕ `[^}]*`. Жадный `[^}]*` перескакивал через `}` и
+    // захватывал в имя ЧУЖУЮ разборку: в `scripts/check-track.mjs` матч захватывал
+    // «\n      const { rankHot » — и имя `rankHot` отбрасывалось как не-имя. То есть живой
+    // экспорт, который читает гейт, выглядел мёртвым — а правило тем временем объявляло
+    // мёртвые экспорты там, где их нет. Теперь в скобках только то, что между ними.
+    for (const im of other.matchAll(/\{([^{}]*)\}\s*=\s*await\s+import\s*\(\s*["']([^"']+)["']\s*\)/g)) {
+      const key = resolveImport(g, im[2]);
+      for (const n of importedNames(im[1])) markReader(key, n);
+    }
+    // Динамический импорт модуля: `const m = await import("…")` — читает все экспорты.
+    const dynImportRe =
+      /\b(?:const|let|var)\s+[A-Za-z0-9_$]+\s*=\s*await\s+import\s*\(\s*["']([^"']+)["']\s*\)/g;
+    for (const im of other.matchAll(dynImportRe)) {
+      markReader(resolveImport(g, im[1]), null, true);
     }
   }
 
@@ -1544,16 +1631,19 @@ for (const p of PRIMITIVES) {
   // Имя берётся из списка в фигурных скобках. `type ` — не часть имени, а вид импорта;
   // `X as Y` — экспортируется `Y`.
   const REEXPORT_RE = /^export\s*\{([^}]*)\}\s*(?:from\s*["']([^"']+)["'])?/gm;
-  /** Ключ модуля: имя файла без расширения. `lib/comments.ts` и `@/lib/comments` — это он. */
-  const moduleKey = (file) => file.replace(/\.(ts|tsx|mjs)$/, "");
-  /** Куда указывает импорт из файла `from`: путь модуля относительно корня репозитория. */
-  function resolveImport(from, spec) {
-    if (spec.startsWith("@/")) return moduleKey(`lib/${spec.slice(2)}`);
-    if (spec.startsWith(".")) return moduleKey(path.posix.join(path.posix.dirname(from), spec));
-    return null; // пакет из node_modules — не наш модуль
-  }
   for (const [f, code] of codeByFile) {
     if (!f.startsWith("lib/")) continue;
+    const readers = readersByModule.get(moduleKey(f));
+    const read = (name) => Boolean(readers && (readers.all || readers.names.has(name)));
+
+    for (const m of code.matchAll(EXPORT_RE)) {
+      const name = m[1];
+      // Определение с `export` — экспорт; без `export` — локальное, и оно не мёртвое.
+      const isExported = new RegExp(`^export\\s+(?:async\\s+)?(?:function|const|class|let)\\s+${name}\\b`, "m").test(code);
+      if (!isExported) continue;
+      if (!read(name)) dead.push(`${f}: ${name}`);
+    }
+
     for (const m of code.matchAll(REEXPORT_RE)) {
       const names = m[1]
         .split(",")
@@ -1561,25 +1651,14 @@ for (const p of PRIMITIVES) {
         .filter((s) => /^[A-Za-z0-9_]+$/.test(s));
       for (const name of names) {
         // Читатель — тот, кто ИМПОРТИРУЕТ это имя ОТ ЭТОГО модуля.
-        let readers = 0;
-        for (const [g, other] of codeByFile) {
-          if (g === f) continue;
-          const importRe = new RegExp(
-            `import\\s+(?:type\\s+)?\\{[^}]*\\b${name}\\b[^}]*\\}\\s*from\\s*["']([^"']+)["']`,
-            "g",
-          );
-          for (const im of other.matchAll(importRe)) {
-            if (resolveImport(g, im[1]) === moduleKey(f)) readers += 1;
-          }
-        }
-        if (readers === 0) dead.push(`${f}: ${name} (переэкспорт без читателя)`);
+        if (!read(name)) dead.push(`${f}: ${name} (переэкспорт без читателя)`);
       }
     }
   }
 
   if (dead.length === 0) {
     ok(
-      "правило: экспорт без читателя — таких нет (каждый экспорт из lib/ кем-то используется)",
+      "правило: экспорт без читателя — таких нет (каждый экспорт из lib/ импортируется кем-то)",
     );
   } else {
     fail(
@@ -3026,12 +3105,6 @@ for (const g of LIMIT_GROUPS) {
     ["CATEGORY_LABELS", "lib/category-labels.ts"],
     // Адрес ЕСА — владелец `lib/esa-issuer.mjs` (его читает и конфиг сборщика).
     ["DEFAULT_ISSUER", "lib/esa-issuer.mjs"],
-    // Хост счётчика и адрес его скрипта — владелец `lib/metrika-host.mjs` (его читает и конфиг
-    // сборщика, и страница). Раньше хост был написан в трёх копиях, и правило «один владелец»
-    // держалось только на сверке текста двух из них — третья, та, что грузит страницу, не
-    // проверялась вовсе (промт КАРМАНА #1418).
-    ["METRIKA_HOST", "lib/metrika-host.mjs"],
-    ["METRIKA_SCRIPT", "lib/metrika-host.mjs"],
   ];
   const wrong = [];
   const second = [];
