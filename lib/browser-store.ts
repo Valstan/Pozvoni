@@ -37,7 +37,11 @@
 //     не роняет действие человека (приватный режим, запрет хранилища, серверный рендер);
 //   • значение, разделяемое между вкладками, — `sharedValue`: кэш, своя запись будит
 //     подписчиков, чужая вкладка («storage») сбрасывает кэш и будит их же — и только
-//     по СВОЕМУ ключу.
+//     по СВОЕМУ ключу;
+//   • ПРИМЕНЕНИЕ значения — тоже у владельца: и своя запись, и чужая вкладка применяют
+//     значение одним и тем же крюком (`apply`). Пока свою половину правила выполнял
+//     потребитель, правило было написано в двух местах, и любой второй писатель значения
+//     записал бы выбор и НЕ применил его.
 //
 // Модуль чист: ни базы, ни сети, ни React, ни `window` на верхнем уровне. Поэтому его
 // можно звать и из клиентского компонента, и из серверного (там `browserStore()` вернёт
@@ -124,7 +128,12 @@ export function storeRemove(store: Store | null, key: string): boolean {
 export type SharedValue<T> = {
   /** Текущее значение — из кэша, а из хранилища — при первом чтении. */
   read: () => T;
-  /** Записать значение: кэш, хранилище, подписчики. */
+  /**
+   * Записать значение: применение, кэш, хранилище, подписчики.
+   *
+   * ⚠️ Применение — здесь, а не у потребителя: правило «записал — примени» одно на все
+   * пути, и принадлежит значению (см. `SharedValueOptions.apply`).
+   */
   write: (value: T) => void;
   /** Подписаться на изменения — свои и чужие вкладки. */
   subscribe: (notify: () => void) => () => void;
@@ -147,13 +156,22 @@ export type SharedValueOptions<T> = {
   /** Как значение пишется в хранилище. `null` — ключ снимается. */
   serialize: (value: T) => string | null;
   /**
-   * Что делать, когда значение изменилось в ЧУЖОЙ вкладке.
+   * Что делать, когда значение изменилось — ЛЮБЫМ путём.
    *
    * ⚠️ Это отдельное действие, а не «побочный эффект чтения»: значение может жить не
-   * только в хранилище (тема — ещё и в атрибуте документа), и чужая вкладка обязана
-   * применить его так же, как своя.
+   * только в хранилище (тема — ещё и в атрибуте документа), и измениться оно может двумя
+   * путями — своей записью и чужой вкладкой. Значит, и применить его надо оба раза.
+   *
+   * ⚠️ Почему владелец применяет, а не потребитель. Правило «записал — примени» и его
+   * близнец «чужая вкладка — примени» — это ОДНО правило, и оно принадлежит значению, а
+   * не тому, кто его записал. Пока свою половину правила выполнял потребитель
+   * (`components/ThemeSwitch.tsx` звал `applyTheme` сам, а владелец применял только чужую
+   * вкладку), правило было написано в двух местах: правка одного из них ничего не сказала бы
+   * другому, а любой второй писатель значения (а он появится вместе с новым экраном) записал
+   * бы выбор и НЕ применил его — то есть надпись сказала бы «Тема: тёмная», а страница
+   * осталась бы светлой. Ровно тот дефект, который этот модуль уже объявлял закрытым.
    */
-  onExternal?: (value: T) => void;
+  apply?: (value: T) => void;
   /** Хранилище; по умолчанию — браузерное. */
   store?: Store | null;
   /**
@@ -206,14 +224,29 @@ function subscribeForeign(handler: (key: string) => void): () => void {
 }
 
 /**
- * Значения по ключу: один ключ — один экземпляр и один набор подписчиков.
+ * Экземпляр значения по ключу — вместе с параметрами, от которых зависит его поведение.
  *
- * ⚠️ Зачем реестр. Два виджета с ОДНИМ ключом на одной странице (например, карма одной
- * карточки в списке и в шапке) должны видеть одно и то же значение и будить друг друга.
- * Без реестра у каждого виджета был бы свой экземпляр: запись одного не дошла бы до
- * второго, и подсветка своего голоса в одном месте обновилась бы, а в другом — нет.
+ * ⚠️ Зачем хранить параметры рядом с экземпляром. Экземпляр на ключ — ОДИН, и он работает
+ * с параметрами ПЕРВОГО вызова. Если следующий вызов приходит с ДРУГИМИ параметрами, молча
+ * отдать ему этот экземпляр — значит сказать «у тебя всё как задумано», а на деле у него
+ * чужое хранилище и чужой источник «чужая вкладка»: значение читалось бы не оттуда, откуда
+ * его просят, и подмена хранилища для проверки (`lib/theme.ts`, `scripts/check-client.mjs`)
+ * не сработала бы.
+ *
+ * Параметры молча выбрасывать нельзя — это тот же класс, что линза называет «правка в одном
+ * месте ничего не скажет остальным»: расхождение невидимо, и обнаружится оно не там, где
+ * возникло. Поэтому расхождение — громкая ошибка (см. `sharedValue`).
  */
-const registry = new Map<string, SharedValue<unknown>>();
+type RegistryEntry = {
+  /** Сам экземпляр. */
+  value: SharedValue<unknown>;
+  /** Хранилище — как его видел первый вызов. */
+  store: Store | null;
+  /** Источник «изменилось в другой вкладке» — как его видел первый вызов. */
+  foreign: (handler: (key: string) => void) => () => void;
+};
+
+const registry = new Map<string, RegistryEntry>();
 
 /**
  * Разделяемое значение — у владельца.
@@ -225,19 +258,39 @@ const registry = new Map<string, SharedValue<unknown>>();
  *
  * ⚠️ Экземпляр на ключ: `sharedValue` с одним и тем же ключом отдаёт ОДИН и тот же
  * объект, сколько бы его ни звали.
+ *
+ * ⚠️ И параметры его — тоже. Экземпляр работает с параметрами ПЕРВОГО вызова, и если
+ * следующий вызов приходит с другими (другое хранилище, другой источник «чужая вкладка»),
+ * это расхождение — громкая ошибка, а не тихая подмена. Иначе подмена хранилища для
+ * проверки перестала бы работать, стоило бы где-нибудь раньше создать значение с тем же
+ * ключом, — и гейт проверял бы не то, что заявляет, а молчал бы, что проверил.
  */
 export function sharedValue<T>(options: SharedValueOptions<T>): SharedValue<T> {
-  const existing = registry.get(options.key);
-  if (existing) return existing as SharedValue<T>;
+  const { key, fallback, parse, serialize, apply } = options;
+  // Материальные параметры — те, что меняют ПОВЕДЕНИЕ экземпляра: где значение лежит и
+  // откуда приходит сигнал «изменилось в другой вкладке».
+  const store = options.store !== undefined ? options.store : browserStore();
+  const foreign = options.foreign ?? subscribeForeign;
 
-  const { key, fallback, parse, serialize, onExternal } = options;
+  const existing = registry.get(key);
+  if (existing) {
+    // ⚠️ Тот же ключ, но ДРУГИЕ параметры — это не «то же самое значение», а ошибка.
+    // Молча отдать первый экземпляр здесь означало бы: человек (или гейт) попросил одно
+    // хранилище, а получил другое — и узнал бы об этом не здесь, а там, где значение
+    // оказалось не тем.
+    if (existing.store !== store || existing.foreign !== foreign) {
+      throw new Error(
+        `browser-store: ключ «${key}» уже занят другим хранилищем или другим источником ` +
+          `«чужая вкладка» — параметры молча выбрасывать нельзя`,
+      );
+    }
+    return existing.value as SharedValue<T>;
+  }
+
   const listeners = new Set<() => void>();
   // Кэш — обёртка, а не само значение: `null` и `undefined` — законные значения.
   let cached: { value: T } | null = null;
   let offForeign: (() => void) | null = null;
-
-  const store = (): Store | null =>
-    options.store !== undefined ? options.store : browserStore();
 
   const safeParse = (raw: string | null): T => {
     try {
@@ -250,17 +303,20 @@ export function sharedValue<T>(options: SharedValueOptions<T>): SharedValue<T> {
 
   const read = (): T => {
     if (cached) return cached.value;
-    const value = safeParse(storeGet(store(), key));
+    const value = safeParse(storeGet(store, key));
     cached = { value };
     return value;
   };
 
   const write = (value: T): void => {
+    // ⚠️ Применение — ДО записи и ДО уведомления, и ПОРЯДОК тот же, что был у потребителя:
+    // он звал `applyTheme` сам, а потом писал значение. Значит, поведение прежнее.
+    apply?.(value);
     // Кэш — ДО записи и ДО уведомления: подписчик перечитывает значение уже новое.
     cached = { value };
     const raw = serialize(value);
-    if (raw === null) storeRemove(store(), key);
-    else storeSet(store(), key, raw);
+    if (raw === null) storeRemove(store, key);
+    else storeSet(store, key, raw);
     for (const notify of [...listeners]) notify();
   };
 
@@ -268,13 +324,12 @@ export function sharedValue<T>(options: SharedValueOptions<T>): SharedValue<T> {
     listeners.add(notify);
     // Обработчик чужой вкладки — один на значение, а не по одному на подписчика.
     if (!offForeign) {
-      const foreign = options.foreign ?? subscribeForeign;
       offForeign = foreign((changed) => {
         // Своё значение — только свой ключ. Пустой ключ — «очистили хранилище целиком».
         if (changed !== key && changed !== "") return;
-        const value = safeParse(storeGet(store(), key));
+        const value = safeParse(storeGet(store, key));
         cached = { value };
-        onExternal?.(value);
+        apply?.(value);
         for (const listener of [...listeners]) listener();
       });
     }
@@ -288,6 +343,6 @@ export function sharedValue<T>(options: SharedValueOptions<T>): SharedValue<T> {
   };
 
   const value: SharedValue<T> = { read, write, subscribe };
-  registry.set(key, value as SharedValue<unknown>);
+  registry.set(key, { value: value as SharedValue<unknown>, store, foreign });
   return value;
 }

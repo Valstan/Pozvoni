@@ -6154,6 +6154,23 @@ for (const g of LIMIT_GROUPS) {
     if (/["']data-theme["']/.test(code)) {
       problems.push(`${f}: атрибут темы «data-theme» назван ещё раз — он у ${THEME_OWNER}`);
     }
+    // ⚠️ Применение темы — ТОЛЬКО у владельца.
+    //
+    // Что было. Правило «записал — примени» жило в двух местах: свою половину выполнял
+    // потребитель (`components/ThemeSwitch.tsx` звал `applyTheme` сам), а владелец применял
+    // тему только когда значение приходило из чужой вкладки. То есть правка одного места
+    // ничего не говорила другому, а любой второй писатель выбора темы записал бы его и НЕ
+    // применил: надпись сказала бы «Тема: тёмная», а страница осталась бы светлой. Ровно тот
+    // дефект, который `lib/theme.ts` объявляет закрытым.
+    //
+    // Теперь применяет владелец значения (`apply` в `lib/browser-store.ts`) — оба пути, свои
+    // и чужие, одним правилом. Значит, вызов `applyTheme` вне владельца — это копия
+    // правила, и она запрещена.
+    if (/\bapplyTheme\s*\(/.test(code)) {
+      problems.push(
+        `${f}: тема применяется здесь — правило «записал — примени» живёт у ${THEME_OWNER}`,
+      );
+    }
   }
 
   // 5. Потребители берут правило у владельца.
@@ -6167,7 +6184,7 @@ for (const g of LIMIT_GROUPS) {
     if (needsStore && !/from\s+["'][^"']*browser-store(?:\.[cm]?[jt]sx?)?["']/.test(code)) {
       problems.push(`${f}: правило хранения берётся не у владельца (${STORE_OWNER})`);
     }
-    const needsTheme = /\bTHEME_KEY\b|\bparseTheme\s*\(|\bserializeTheme\s*\(|\bapplyTheme\s*\(|\bthemeBootScript\s*\(/.test(code);
+    const needsTheme = /\bTHEME_KEY\b|\bparseTheme\s*\(|\bserializeTheme\s*\(|\bapplyTheme\s*\(|\bthemeBootScript\s*\(|\bthemeValue\s*\(/.test(code);
     if (needsTheme && !/from\s+["'][^"']*lib\/theme(?:\.[cm]?[jt]sx?)?["']/.test(code)) {
       problems.push(`${f}: правило темы берётся не у владельца (${THEME_OWNER})`);
     }
