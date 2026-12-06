@@ -12,6 +12,7 @@ import { utcDay, utcDayStart, utcDayStartOf } from "./day.ts"; // общий п�
 // Изоляция очереди — общий примитив (`lib/queue-isolation.ts`): «отказ одного элемента —
 // не отказ очереди». Правило одно на все уровни регламента (процедура, поездка, аккаунт).
 import { isolateQueue, type QueueItem, type QueueResult } from "./queue-isolation.ts";
+import { takeAdvisoryLockById } from "./advisory-lock.ts";
 // ⚠️ Сроки, которые мы называем человеку, — у владельца сроков (`lib/retention-limits.ts`):
 // автозакрытие поездки («сервер закроет её через 6 часов») и срок сырья («около 30 дней»)
 // суть те же числа, по которым считает регламент. Числа прежние.
@@ -372,7 +373,7 @@ export async function foldDueTrips(pool: Pool, now: Date, limit = 50): Promise<F
             // Транзакция на поездку: замок уровня транзакции умирает вместе с ней, а проверка
             // и свёртка идут под одним и тем же замком.
             await c.query("BEGIN");
-            await c.query("SELECT pg_advisory_xact_lock($1, $2)", [TRIP_LOCK_CLASS, t.id]);
+            await takeAdvisoryLockById(c, TRIP_LOCK_CLASS, t.id);
 
             // ⚠️ Перепроверка ПОД замком. Список поездок прочитан БЕЗ замка, и между чтением
             // и нашим захватом поездку могла свернуть другой прогон: два одновременных

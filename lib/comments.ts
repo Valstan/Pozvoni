@@ -32,6 +32,9 @@ import { isRealPhone, ORG_KEY, phoneKey } from "./phone-key.ts";
 import { checkText, cleanText, type BadText } from "./comment-text.ts";
 import { readByIds } from "./payload-read.ts";
 import { readAllRows } from "./sql-read.ts";
+// Advisory-замок — у владельца (`lib/advisory-lock.ts`): способ взять замок один на продукт,
+// а ключ остаётся у своего модуля (см. `commentLockKey` ниже).
+import { takeAdvisoryLock } from "./advisory-lock.ts";
 import { utcDayStart } from "./day.ts";
 // ⚠️ Сроки жизни комментариев — у ВЛАДЕЛЬЦА (`lib/retention-limits.ts`): их называет человек
 // на экране, и число, которым считает регламент, обязано быть тем же самым. Раньше сроки
@@ -77,6 +80,27 @@ export function phoneKeysOf(phones: { number: string }[] | null | undefined): st
   // Признак «это номер» — общий (`isRealPhone`, `lib/phone-key.ts`), а не своя проверка
   // здесь: правило одно на продукт, и копия в потребителе ничем не лучше.
   return [...new Set((phones ?? []).filter((p) => isRealPhone(p.number)).map((p) => phoneKey(p.number)))];
+}
+
+/**
+ * Ключ advisory-замка комментария: псевдоним устройства.
+ *
+ * ⚠️ Зачем отдельная функция, а не строка в запросе. Замок — часть ПРАВИЛА «потолок „за сутки“
+ * не обходится», и правило проверяется гейтом (`check:track`), а гейт должен держать ТОТ ЖЕ
+ * ключ, что и модуль: иначе проверка доказывает не то, что заявляет, а просто «гонка не
+ * проявилась».
+ *
+ * ⚠️ Что было. Здесь стоял голый `ref.toString("hex")` прямо в запросе — ключа как ПРАВИЛА не
+ * было, и взять его было нечем: гейт для комментариев держал только поведение (окно widened),
+ * а «тот же ключ, что и модуль» не мог. То есть правило, записанное в коде четырьмя другими
+ * модулями («гейт должен держать тот же ключ, что и модуль»), в ПЯТОМ месте было нарушено, и
+ * гейт этого не видел. Тот же приём, что у `workerLockKey` в `lib/ratings.ts` и `claimLockKey`
+ * в `lib/market.ts`.
+ *
+ * ⚠️ Ключ прежний — псевдоним устройства: поведение не меняется, а теперь он назван.
+ */
+export function commentLockKey(deviceRefValue: Buffer): string {
+  return deviceRefValue.toString("hex");
 }
 
 export type AddResult =
@@ -129,7 +153,7 @@ export async function addComment(
   const c = await pool.connect();
   try {
     await c.query("BEGIN");
-    await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [ref.toString("hex")]);
+    await takeAdvisoryLock(c, commentLockKey(ref));
     const { rows: [cnt] } = await c.query<{ n_all: number; n_here: number }>(
       `SELECT count(*)::int AS n_all, count(*) FILTER (WHERE entry_id = $2)::int AS n_here
          FROM market.comment WHERE device_ref = $1 AND at >= $3`,

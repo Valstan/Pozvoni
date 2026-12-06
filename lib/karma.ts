@@ -25,6 +25,7 @@ import { relationsReady } from "./schema-ready.ts";
 import { deviceRef } from "./crowd-signals.ts";
 import { ORG_KEY, phoneKey, isRealPhone } from "./phone-key.ts";
 import { isDbInt } from "./request-input.ts";
+import { takeAdvisoryLock } from "./advisory-lock.ts";
 // ⚠️ Срок жизни голоса — у владельца сроков (`lib/retention-limits.ts`): человек читает его
 // на странице «Ваши данные», и число обязано совпадать с тем, по которому регламент гасит
 // голоса. Отдельное имя при том же числе, что и окно рейтинга: это два разных правила.
@@ -129,9 +130,7 @@ export async function vote(
   const c = await pool.connect();
   try {
     await c.query("BEGIN");
-    await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-      karmaLockKey(entryId, key, ref),
-    ]);
+    await takeAdvisoryLock(c, karmaLockKey(entryId, key, ref));
     const { rows } = await c.query<{ vote: number }>(
       `SELECT vote FROM crowd.karma WHERE entry_id = $1 AND phone_key = $2 AND device_ref = $3`,
       [entryId, key, ref],

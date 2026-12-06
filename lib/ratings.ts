@@ -20,6 +20,7 @@ import { relationsReady } from "./schema-ready.ts";
 import { deviceRef } from "./crowd-signals.ts";
 import { utcDay } from "./day.ts";
 import { isDbInt } from "./request-input.ts";
+import { takeAdvisoryLock } from "./advisory-lock.ts";
 import { MAX_WORKER_NAME, MAX_WORKERS, MAX_STARS, MIN_STARS } from "./form-limits.ts";
 // ⚠️ Окно рейтинга — у владельца сроков (`lib/retention-limits.ts`): его называет человек
 // («за 365 дней»), и число обязано совпадать с тем, по которому регламент считает голоса.
@@ -67,7 +68,7 @@ export async function addWorker(entryId: number, name: string): Promise<Worker |
   const c = await pool.connect();
   try {
     await c.query("BEGIN");
-    await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [workerLockKey(entryId)]);
+    await takeAdvisoryLock(c, workerLockKey(entryId));
     const { rows: [cnt] } = await c.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM market.worker WHERE entry_id = $1 AND active`, [entryId],
     );
