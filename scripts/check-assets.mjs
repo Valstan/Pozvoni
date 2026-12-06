@@ -9,7 +9,7 @@
 // зумов, непустой корпус адресов и четыре улицы приречной части — те самые,
 // что выпадали из ошибочного bbox первой редакции M0.B (§5).
 
-import { readFile, stat } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
 
 const CONTROL_STREETS = [
   "Прибрежная улица",
@@ -100,35 +100,126 @@ try {
   fail(`адресный справочник не читается: ${e.message}`);
 }
 
-// --- счётчик Метрики: две копии одной константы обязаны совпадать
+// --- счётчик Метрики: хост — у одного владельца, а не копии, которые сверяли текстом
 //
-// Хост счётчика записан ДВАЖДЫ: в `lib/metrika.ts` (его читает код страницы) и в
-// `next.config.mjs` (его читает сборщик, обычным node, и `lib/*.ts` ему недоступен — тот
-// же случай, что с DEFAULT_ISSUER). Разъедутся — CSP запретит ровно тот хост, который
-// страница грузит, счётчик умрёт молча, а «визитов нет» неотличимо от «людей нет».
+// ⚠️ Что было. Строка с хостом была написана в ТРЁХ копиях: в `next.config.mjs` (её читает
+// сборщик, обычным node), в `lib/metrika.ts` (экспорт, который НИКТО не импортировал —
+// мёртвый код, читавшийся как часть контракта) и прямо в теге скрипта на странице
+// (`components/Metrika.tsx`). Проверка сверяла ТОЛЬКО первые две — сравнением ТЕКСТА, — а
+// третья, та, что реально грузит страницу, не проверялась вовсе.
+//
+// ⚠️ Чем это грозит. Разъедутся копии — CSP запретит ровно тот хост, который страница
+// грузит: счётчик умрёт молча, а «визитов нет» неотличимо от «людей нет». То есть
+// «хост один» было сказано, а обеспечено было наполовину.
+//
+// ⚠️ Теперь проверка СТРУКТУРНАЯ, а не текстовая: копий нет нигде, кроме владельца
+// (`lib/metrika-host.mjs`), потребители берут хост оттуда, а политика разрешает именно его.
+
+/**
+ * Код без комментариев — строковые литералы при этом сохраняются.
+ *
+ * ⚠️ Зачем. Комментарий про хост — это упоминание, а не копия значения: в `next.config.mjs`
+ * хост назван словами в пояснении, и поиск по сырому тексту принимал комментарий за копию.
+ * Наивная обрезка по `//` не годится: она срезала бы и саму строку `"https://…"`, то есть
+ * нашла бы копий меньше, а не больше. Поэтому строки here пропускаются как строки.
+ */
+function codeOnly(src) {
+  let out = "";
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === "/" && next === "/") {
+      while (i < n && src[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < n && !(src[i] === "*" && src[i + 1] === "/")) i++;
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const quote = ch;
+      out += ch;
+      i++;
+      while (i < n) {
+        out += src[i];
+        if (src[i] === "\\") {
+          out += src[i + 1] ?? "";
+          i += 2;
+          continue;
+        }
+        if (src[i] === quote) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
 
 try {
-  const lib = await readFile("lib/metrika.ts", "utf8");
-  const cfg = await readFile("next.config.mjs", "utf8");
-  // Без регулярного выражения намеренно: одна константа, одно место, точное совпадение.
-  const from = (src, name) => {
-    const at = src.indexOf(name + ' = "');
-    if (at === -1) return null;
-    const from0 = at + name.length + 4;
-    const to = src.indexOf('"', from0);
-    return to === -1 ? null : src.slice(from0, to);
-  };
-  const a = from(lib, "METRIKA_HOST");
-  const b = from(cfg, "METRIKA_HOST");
+  const OWNER = "lib/metrika-host.mjs";
+  const { METRIKA_HOST } = await import("../lib/metrika-host.mjs");
 
-  if (!a || !b) {
-    fail(`METRIKA_HOST не найден: lib/metrika.ts=${a ?? "нет"}, next.config.mjs=${b ?? "нет"}`);
-  } else if (a !== b) {
-    fail(`METRIKA_HOST разъехался: lib/metrika.ts=${a}, next.config.mjs=${b}`);
-  } else if (!cfg.includes("`connect-src 'self' ${METRIKA_HOST}`")) {
-    fail("хост Метрики не попал в connect-src — счётчик не сможет отправить визит");
+  // 1. Копий хоста быть не должно НИГДЕ, кроме владельца.
+  const CODE_DIRS = ["lib", "components", "app"];
+  const copies = [];
+  const walk = async (dir) => {
+    for (const name of await readdir(dir)) {
+      const full = `${dir}/${name}`;
+      const st = await stat(full);
+      if (st.isDirectory()) await walk(full);
+      else if (/\.(ts|tsx|mjs)$/.test(name)) {
+        const src = codeOnly(await readFile(full, "utf8"));
+        if (src.includes("mc.yandex.ru")) copies.push(full);
+      }
+    }
+  };
+  for (const dir of CODE_DIRS) await walk(dir);
+  const cfg = await readFile("next.config.mjs", "utf8");
+  if (codeOnly(cfg).includes("mc.yandex.ru")) copies.push("next.config.mjs");
+
+  const problems = [];
+  if (copies.length !== 1 || copies[0] !== OWNER) {
+    problems.push(
+      `хост написан не только у владельца: ${copies.length ? copies.join(", ") : "нигде"} ` +
+        `(владелец — ${OWNER})`,
+    );
+  }
+
+  // 2. Потребители берут хост у владельца — импортом, а не своей копией.
+  if (!/import\s*\{[^}]*METRIKA_HOST[^}]*\}\s*from\s*["'][^"']*metrika-host\.mjs["']/.test(cfg)) {
+    problems.push("next.config.mjs: хост не берётся у владельца `lib/metrika-host.mjs`");
+  }
+  const lib = await readFile("lib/metrika.ts", "utf8");
+  if (!/from\s*["']\.\/metrika-host\.mjs["']/.test(lib)) {
+    problems.push("lib/metrika.ts: адрес скрипта не берётся у владельца");
+  }
+  const page = await readFile("components/Metrika.tsx", "utf8");
+  if (!/metrikaScriptUrl\(\)/.test(page)) {
+    problems.push("components/Metrika.tsx: адрес скрипта не берётся у владельца счётчика");
+  }
+
+  // 3. Политика разрешает тот самый хост.
+  if (!cfg.includes("`connect-src 'self' ${METRIKA_HOST}`")) {
+    problems.push("хост Метрики не попал в connect-src — счётчик не сможет отправить визит");
+  }
+
+  if (problems.length === 0) {
+    ok(
+      `счётчик Метрики: хост ${METRIKA_HOST} объявлен у владельца (${OWNER}), копий в коде нет, ` +
+        "политика разрешает",
+    );
   } else {
-    ok(`счётчик Метрики: хост ${a} совпадает в коде и в политике`);
+    for (const p of problems) fail(`счётчик Метрики: ${p}`);
   }
 } catch (e) {
   fail(`проверка счётчика не прошла: ${e.message}`);

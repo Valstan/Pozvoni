@@ -1,5 +1,5 @@
 import Script from "next/script";
-import { METRIKA_ID, metrikaEnabled } from "@/lib/metrika";
+import { METRIKA_ID, metrikaEnabled, metrikaScriptUrl } from "@/lib/metrika";
 
 // Счётчик Метрики. Разбор, почему он вообще здесь и почему Вебвизор выключен, — в
 // `lib/metrika.ts`; следствие для человека — на `/dannye`.
@@ -12,6 +12,11 @@ import { METRIKA_ID, metrikaEnabled } from "@/lib/metrika";
 // `noscript`-пиксель не ставим: у нас PWA, без JS страница всё равно бесполезна, а канон
 // проекта запрещает списывать разметку по памяти — точный вид пикселя берётся из кабинета,
 // когда и если он понадобится.
+//
+// ⚠️ Адрес скрипта — от владельца (`metrikaScriptUrl`, `lib/metrika.ts` → `lib/metrika-host.mjs`).
+// Раньше хост был написан здесь строкой, и гейт сверял копии конфига и `lib/metrika.ts`, а эту
+// копию — ту, что реально грузит страницу, — не проверял вовсе: разъелись бы они, и CSP
+// запретил бы ровно тот хост, который страница грузит.
 
 export default function Metrika() {
   if (!metrikaEnabled()) return null;
@@ -20,7 +25,7 @@ export default function Metrika() {
     <Script id="ym-counter" strategy="afterInteractive">
       {`(function(m,e,t,r,i,k,a){m[i]=m[i]||function(){(m[i].a=m[i].a||[]).push(arguments)};
 m[i].l=1*new Date();k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)})
-(window, document, "script", "https://mc.yandex.ru/metrika/tag.js", "ym");
+(window, document, "script", "${metrikaScriptUrl()}", "ym");
 ym(${METRIKA_ID}, "init", {clickmap:true, trackLinks:true, accurateTrackBounce:true, webvisor:false});`}
     </Script>
   );

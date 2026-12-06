@@ -1,12 +1,15 @@
 import { withPayload } from "@payloadcms/next/withPayload";
 import { DEFAULT_ISSUER } from "./lib/esa-issuer.mjs";
+import { METRIKA_HOST } from "./lib/metrika-host.mjs";
 
 // Счётчик Метрики — единственный сторонний хост, которому политика разрешает грузиться.
-// Значение продублировано строкой, а не импортом из `lib/metrika.ts`: этот конфиг читает
-// сборщик обычным node, а `lib/*.ts` собирается TypeScript'ом — тот же случай, что и с
-// `DEFAULT_ISSUER`, ради которого рядом лежит `.mjs`. Расхождение поймает CI: `metrikaHost`
-// проверяется в `scripts/check-assets.mjs`.
-const METRIKA_HOST = "https://mc.yandex.ru";
+// ⚠️ Хост берётся у ВЛАДЕЛЬЦА (`lib/metrika-host.mjs`), а не пишется строкой здесь: этот
+// конфиг читает сборщик обычным node, а `lib/*.ts` собирается TypeScript'ом — общим у них
+// может быть только `.mjs` (то же, что с `DEFAULT_ISSUER`).
+//
+// Раньше копия была здесь, в `lib/metrika.ts` и прямо в теге скрипта на странице, а гейт
+// сверял ТОЛЬКО две из них текстом. Теперь копия одна, а гейт проверяет структуру:
+// `scripts/check-assets.mjs`.
 // В режиме разработки React использует eval() для восстановления стека ошибок.
 // В сборке этого нет, поэтому послабление действует только на dev-стенде и в прод
 // не уезжает.

@@ -3026,6 +3026,12 @@ for (const g of LIMIT_GROUPS) {
     ["CATEGORY_LABELS", "lib/category-labels.ts"],
     // Адрес ЕСА — владелец `lib/esa-issuer.mjs` (его читает и конфиг сборщика).
     ["DEFAULT_ISSUER", "lib/esa-issuer.mjs"],
+    // Хост счётчика и адрес его скрипта — владелец `lib/metrika-host.mjs` (его читает и конфиг
+    // сборщика, и страница). Раньше хост был написан в трёх копиях, и правило «один владелец»
+    // держалось только на сверке текста двух из них — третья, та, что грузит страницу, не
+    // проверялась вовсе (промт КАРМАНА #1418).
+    ["METRIKA_HOST", "lib/metrika-host.mjs"],
+    ["METRIKA_SCRIPT", "lib/metrika-host.mjs"],
   ];
   const wrong = [];
   const second = [];
