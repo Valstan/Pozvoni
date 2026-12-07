@@ -3,7 +3,18 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { currentUser } from "@/lib/session";
 import { sharedWithUser } from "@/lib/track-share";
-import { dateTimeRu } from "@/lib/format";
+// ⚠️ Время на экране рисует ЧИТАТЕЛЬ (`components/ReaderTime.tsx`), а не сервер.
+//
+// Страница — серверный компонент, и время старта поездки печатала она сама, через
+// `dateTimeRu` (`lib/format.ts`). А `toLocaleString` без указания пояса берёт пояс ТОЙ
+// МАШИНЫ, на которой отрисовали: на боксе это Europe/Moscow, у человека в Малмыжском
+// районе (Europe/Samara) — Europe/Samara. То есть одна и та же поездка показывалась
+// разным временем: здесь — по Москве, на странице поездки (`components/TripView.tsx`) —
+// по часам телефона. Человек читал «поездка · 07.12.26, 00:30», открывал поездку и читал
+// «Началась в 01:30».
+//
+// Разбор — `docs/sessions/2026-12-07-maintenance-1449.md`; правило — `lib/format.ts`.
+import ReaderTime from "@/components/ReaderTime";
 
 // «Поездки знакомых» — трекер в приложении для вошедшего (решение владельца 2026-09-02,
 // M0.A §8.8): кто однажды открыл ссылку, будучи вошедшим, дальше находит поездку здесь.
@@ -54,7 +65,7 @@ export default async function PoezdkiPage() {
           {trips.map((t) => (
             <li key={t.lookup}>
               <Link href={`/t/${t.lookup}`}>
-                {t.label ?? "поездка"} · {dateTimeRu(t.startedAt)}
+                {t.label ?? "поездка"} · <ReaderTime iso={t.startedAt} kind="dateTime" />
               </Link>
               <span className="share-meta">{STATUS[t.status] ?? t.status}</span>
             </li>
