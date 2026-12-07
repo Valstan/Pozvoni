@@ -22,6 +22,10 @@ import type { Payload } from "payload";
 import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
 import { phoneKey, phoneAccepted, MIN_DIGITS_PUBLISH } from "./phone-key.ts";
+// ⚠️ Ключи номеров карточки — у ВЛАДЕЛЬЦА (`lib/entry-phones.ts`): правило «есть ли такой
+// номер у карточки» было написано здесь шестым экземпляром (своим поиском по полям), — и
+// гейт о нём не знал. Поведение прежнее: «номер уже в карточке» — то же самое.
+import { cardPhoneKeys } from "./entry-phones.ts";
 import { textOf } from "./request-input.ts";
 import { readByIds } from "./payload-read.ts";
 import { readEntryForStaff } from "./entry-read.ts";
@@ -305,7 +309,11 @@ export async function approveEntryEdit(
     }
 
     const phones = entry.phones ?? [];
-    if (phones.some((p) => phoneKey(p.number) === edit.value)) {
+    // ⚠️ «Номер уже в карточке» — общим правилом (`cardPhoneKeys`, `lib/entry-phones.ts`):
+    // раньше здесь был свой поиск по полям карточки, — а это шестая копия одного правила.
+    // Ключ в очереди (`edit.value`) — уже нормализованный, поэтому сверка ключа с ключами
+    // карточки даёт тот же ответ, что и прежний поиск по полям.
+    if (cardPhoneKeys(phones).includes(edit.value)) {
       await decide(id, 1, c);
       await c.query("COMMIT");
       return "already";

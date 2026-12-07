@@ -4,10 +4,14 @@ import { useState } from "react";
 import OrgPicker from "@/components/OrgPicker";
 import { HoneypotField, honeypotValue } from "@/components/Honeypot";
 import { CATEGORY_LABELS } from "@/lib/category-labels";
-import { phoneKey } from "@/lib/phone-key";
 import { CATEGORIES } from "@/lib/sites";
 import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE, MAX_SUGGEST_PHONES } from "@/lib/form-limits";
 import { HONEYPOT_FIELD } from "@/lib/request-input";
+// ⚠️ Правило «есть ли такой номер у карточки» — у ВЛАДЕЛЬЦА (`lib/entry-phones.ts`).
+// Здесь стояла своя копия: свой набор ключей и своя проверка «есть ли такой номер». Правка
+// правила в одном месте ничего не сказала бы этой форме, — а форма говорит человеку
+// «этот номер у неё уже есть».
+import { isPhoneOnCard } from "@/lib/entry-phones";
 // Форма выбранной подсказки — у владельца (`lib/org-search.ts`). Раньше её брали из
 // компонента подсказок: контракт «сервер ↔ браузер» жил в двух местах, и правка одного
 // не говорила бы другому.
@@ -61,8 +65,13 @@ export default function SuggestForm({
 
   // Номер, который у выбранной организации уже есть, отправлять незачем. Сверка по тому же
   // ключу, что у сервера и у кармы (`lib/phone-key.ts`): «8912…» и «+7 912 …» — один номер.
-  const known = new Set((picked?.phones ?? []).map(phoneKey));
-  const isKnown = (p: string) => picked !== null && p.trim() !== "" && known.has(phoneKey(p));
+  //
+  // ⚠️ Правило «есть ли такой номер у карточки» — у владельца (`isPhoneOnCard`,
+  // `lib/entry-phones.ts`), а здесь только подсказка: решение всё равно за персоналом.
+  // Поля подсказки приходят строками (`OrgSuggestion.phones`), а владелец ждёт поля карточки —
+  // поэтому здесь только перебор формы, а не правила.
+  const cardPhones = (picked?.phones ?? []).map((number) => ({ number }));
+  const isKnown = (p: string) => picked !== null && p.trim() !== "" && isPhoneOnCard(p, cardPhones);
 
   function reset() {
     setName("");

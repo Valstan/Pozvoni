@@ -28,7 +28,12 @@ import type { Payload } from "payload";
 import { trackPool } from "./track-db.ts";
 import { relationsExist, relationsReady } from "./schema-ready.ts";
 import { deviceRef } from "./crowd-signals.ts";
-import { isRealPhone, ORG_KEY, phoneKey } from "./phone-key.ts";
+import { ORG_KEY } from "./phone-key.ts";
+// ⚠️ Ключи номеров карточки — у ВЛАДЕЛЬЦА (`lib/entry-phones.ts`): правило «есть ли такой
+// номер у карточки» было написано здесь, в двух роутах и в двух компонентах, — то есть в
+// ПЯТИ местах, и ни одно из них не было названо. Теперь оно одно, и лента/счётчик берут его
+// оттуда. Поведение прежнее: набор ключей у карточки тот же, что был (см. владельца).
+import { cardPhoneKeys } from "./entry-phones.ts";
 import { checkText, cleanText, type BadText } from "./comment-text.ts";
 import { readByIds } from "./payload-read.ts";
 import { readAllRows } from "./sql-read.ts";
@@ -74,13 +79,7 @@ export type CommentState = 0 | 1 | 2 | 3;
 
 // (правило текста комментария — нормализация, границы длины и сама проверка —
 //  в lib/comment-text.ts, единственный экземпляр на сервер и клиента)
-
-/** Ключи номеров карточки, у которых он настоящий: «по договору» — не номер. */
-export function phoneKeysOf(phones: { number: string }[] | null | undefined): string[] {
-  // Признак «это номер» — общий (`isRealPhone`, `lib/phone-key.ts`), а не своя проверка
-  // здесь: правило одно на продукт, и копия в потребителе ничем не лучше.
-  return [...new Set((phones ?? []).filter((p) => isRealPhone(p.number)).map((p) => phoneKey(p.number)))];
-}
+// (ключи номеров карточки — в lib/entry-phones.ts, единственный экземпляр на сервер и клиента)
 
 /**
  * Ключ advisory-замка комментария: псевдоним устройства.
@@ -263,7 +262,7 @@ export async function commentCounts(
 ): Promise<Map<number, number>> {
   const out = new Map<number, number>();
   if (entries.length === 0) return out;
-  const keys = new Map(entries.map((e) => [e.id, phoneKeysOf(e.phones)]));
+  const keys = new Map(entries.map((e) => [e.id, cardPhoneKeys(e.phones)]));
   const { rows } = await pool.query<{ entry_id: number; phone_key: string; n: number }>(
     `SELECT entry_id, phone_key, count(*)::int AS n FROM market.comment
       WHERE entry_id = ANY($1) AND state IN (0, 1, 3) GROUP BY entry_id, phone_key`,

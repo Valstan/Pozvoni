@@ -4,7 +4,11 @@ import { useState } from "react";
 import Link from "next/link";
 import { HoneypotField, honeypotValue } from "@/components/Honeypot";
 import { installId } from "@/lib/install-id";
-import { isRealPhone, ORG_KEY, phoneKey } from "@/lib/phone-key";
+import { ORG_KEY, phoneKey } from "@/lib/phone-key";
+// ⚠️ Список номеров карточки — у ВЛАДЕЛЬЦА (`lib/entry-phones.ts`): правило «какие поля
+// карточки являются номерами» было написано здесь своей копией фильтра и своей копией
+// дедупа, — а правка признака в `lib/phone-key.ts` ничего не сказала бы этому месту.
+import { entryPhones } from "@/lib/entry-phones";
 import { HONEYPOT_FIELD } from "@/lib/request-input";
 // Формы ответов — у владельца (`lib/comments.ts`), а не свои копии здесь: контракт
 // «сервер ↔ браузер» должен иметь один текст. ⚠️ Импорт ТОЛЬКО типовой — модуль ходит
@@ -81,8 +85,12 @@ export default function EntryComments({
   count,
 }: {
   entryId: number;
-  /** Номера карточки как написаны — для выбора «о чём» и подписи «о номере …». */
-  phones: string[];
+  /**
+   * Поля карточки с номерами — как они записаны: и список выбора «о чём», и подпись
+   * «о номере …». Форма та же, что у карточки (`entry.phones`), — чтобы правило «какие поля
+   * являются номерами» бралось у владельца, а не собиралось заново здесь.
+   */
+  phones: { number: string }[];
   /** Сколько строк за кнопкой — серверный агрегат, по тем же правилам, что и лента. */
   count: number;
 }) {
@@ -101,13 +109,12 @@ export default function EntryComments({
   // Только настоящие номера и без повторов: «по договору» — не номер (lib/phone-key.ts), а
   // один номер, записанный в карточке дважды, дал бы два одинаковых пункта выбора.
   //
-  // Признак «поле без цифр — не номер» берётся общим правилом (`isRealPhone`), а не своим
-  // сравнением `phoneKey(...)` с пустой строкой: копия правила была здесь третьей, и гейт её
-  // не видел — правка признака в `lib/phone-key.ts` ничего не сказала бы этому месту.
-  const numbered = [
-    ...new Map(phones.filter((p) => isRealPhone(p)).map((p) => [phoneKey(p), p])).values(),
-  ];
-  const label = (key: string) => numbered.find((p) => phoneKey(p) === key) ?? null;
+  // Признак «поле без цифр — не номер» и дедуп по ключу — общим правилом (`entryPhones`,
+  // `lib/entry-phones.ts`): здесь стояла своя копия фильтра и своя копия дедупа, и гейт её не
+  // видел — правка признака в `lib/phone-key.ts` ничего не сказала бы этому месту.
+  // Поведение прежнее, один в один.
+  const numbered = entryPhones(phones);
+  const label = (key: string) => numbered.find((p) => p.key === key)?.phone ?? null;
 
   async function load(before: number | null) {
     setLoading(true);
@@ -308,8 +315,8 @@ export default function EntryComments({
                 <select value={about} onChange={(e) => setAbout(e.target.value)}>
                   <option value="">об организации целиком</option>
                   {numbered.map((p) => (
-                    <option key={p} value={p}>
-                      о номере {p}
+                    <option key={p.key} value={p.phone}>
+                      о номере {p.phone}
                     </option>
                   ))}
                 </select>

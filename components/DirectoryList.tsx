@@ -79,7 +79,7 @@ function EntryCard({
       {comments !== undefined && (
         <EntryComments
           entryId={entry.id}
-          phones={(entry.phones ?? []).map((p) => p.number)}
+          phones={entry.phones ?? []}
           count={comments}
         />
       )}
