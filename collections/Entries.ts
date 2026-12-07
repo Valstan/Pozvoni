@@ -1,4 +1,6 @@
 import type { CollectionConfig, Where } from "payload";
+import { CATEGORY_LABELS } from "../lib/category-labels.ts";
+import { CATEGORIES } from "../lib/sites.ts";
 
 // Записи справочника «ПОЗВОНИ»: такси, магазины, мастера, бригады.
 //
@@ -56,15 +58,14 @@ export const Entries: CollectionConfig = {
       label: "Категория",
       required: true,
       defaultValue: "taxi",
-      options: [
-        { label: "Такси", value: "taxi" },
-        { label: "Магазины", value: "shop" },
-        { label: "Мастера и ремонт", value: "master" },
-        { label: "Бригады и работы", value: "brigade" },
-        { label: "Доставка и грузы", value: "cargo" },
-        { label: "Госучреждения", value: "gos" },
-        { label: "Другое", value: "other" },
-      ],
+      // ⚠️ Опции — у владельцев, а не перечислением: подписи категорий живут в
+      // `lib/category-labels.ts`, порядок — в `lib/sites.ts` (`CATEGORIES`).
+      //
+      // Раньше список опций был написан здесь руками — вторая копия правила. Правка
+      // владельца до сюда бы НЕ дошла: подпись на витрине поменялась бы, а в админке у
+      // категории осталась бы старая, — и разъезд был бы молчаливым (это просто строки,
+      // ни типы, ни сборка его не видят).
+      options: CATEGORIES.map((value) => ({ label: CATEGORY_LABELS[value], value })),
     },
     {
       name: "phones",
