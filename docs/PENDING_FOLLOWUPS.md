@@ -1532,115 +1532,131 @@ ssh-алиасы к боксу починены (указывали на нес�
 - 📌 **Журналы у потолка** — `docs/COMPLETED.md` (600 КБ), `docs/SESSION_HANDOFF.md` (16 КБ): запись
   влезает только короткой; сжимать архив или поднять потолок — решение владельца.
 
+## Находки разведки (2026-12-07, промт КАРМАНА #1440)
+
+Тема PR: **«слово о том, что произошло в кабинете, — у владельца контракта ответа»**. Разбор —
+`docs/sessions/2026-12-07-maintenance-1440.md`.
+
+- ✅ **СЛОВА ОБ ИСХОДЕ ЖИЛИ У ДВУХ ПОТРЕБИТЕЛЕЙ, А НАБОРЫ ИСХОДОВ ПЕРЕСЕКАЛИСЬ В ТИПАХ.**
+  `EDIT_SAID` жил в `components/CabinetStaff.tsx`, `DEMAND_SAID` — в `components/CabinetComments.tsx`,
+  и оба были `Record<string, string>` — то есть ничем не связанные с наборами исходов: новое
+  значение у владельца исходов ломало не сборку, а тишину, и браузер рисовал запасное слово
+  («добавлено в карточку» / «принято») — то есть врал о действии персонала. **✅ Закрыто 07.12:**
+  наборы разведены (`EditResult`, `DemandOutcome`), слова — у владельца контракта
+  (`lib/cabinet-answer.ts`) и полны по типам, формы ответа с исходом — узкие (`EditAnswer`,
+  `DemandAnswer`). Гейт: `check:brain` §5.63 (структурно) и `typecheck` (сборка).
+- 📌 **«Дата по-русски» написана в двух местах** — `MONTHS_GEN` (`lib/entry-trust.ts`, месяцы в
+  родительном падеже руками) и `toLocaleDateString("ru-RU", …)` (`components/EntryComments.tsx`),
+  а владелец формата (`lib/format.ts`) прямо говорит, что «только дата (день и месяц)» — это
+  ДРУГОЕ правило. **Не чинил:** правило другое, а нитка — одна тема. Отдельная задача.
+
 ## Карта памяти (индекс кусков, ADR-0013)
 
+- `2026-12-07-maintenance-1440.md` — (#1440)
 - `2026-12-07-maintenance-1433.md` — (#1433)
-- `2026-12-06-maintenance-1428.md` — (#1428)
-- `2026-12-06-maintenance-1418-metrika-host.md` — (#1418)
-- `2026-12-06-maintenance-1418-dead-export-reader.md` — (#1418)
-- `2026-12-06-maintenance-1418.md` — (#1418)
-- `2026-12-06-maintenance-1413.md` — (#1413)
-- `2026-12-06-maintenance-1412.md` — (#1412)
-- `2026-12-05-maintenance-1394.md` — (#1394)
-- `2026-12-05-maintenance-1386.md` — (#1386)
-- `2026-12-05-maintenance-1378.md` — (#1378)
-- `2026-12-05-maintenance-1373.md` — (#1373)
-- `2026-12-05-maintenance-1362.md` — (#1362)
-- `2026-12-05-maintenance-1355.md` — (#1355)
-- `2026-12-05-maintenance-1332.md` — (#1332)
-- `2026-12-05-maintenance-1313.md` — (#1313)
-- `2026-12-05-maintenance-1305.md` — (#1305)
-- `2026-12-05-maintenance-1297.md` — (#1297)
-- `2026-12-05-maintenance-1288.md` — (#1288)
-- `2026-12-05-maintenance-1277.md` — (#1277)
-- `2026-12-05-maintenance-1237.md` — (#1237)
-- `2026-12-04-maintenance-1230.md` — (#1230)
-- `2026-12-04-maintenance-1210.md` — (#1210)
-- `2026-12-04-maintenance-1202.md` — (#1202)
-- `2026-12-04-maintenance-1195.md` — (#1195)
-- `2026-12-04-maintenance-1183.md` — (#1183)
-- `2026-12-04-maintenance-1175.md` — (#1175)
-- `2026-12-04-maintenance-1170.md` — (#1170)
-- `2026-12-04-maintenance-1163.md` — (#1163)
-- `2026-12-04-maintenance-1157.md` — (#1157)
-- `2026-12-04-maintenance-1147.md` — (#1147)
-- `2026-12-04-maintenance-1139.md` — (#1139)
-- `2026-12-04-maintenance-1131.md` — (#1131)
-- `2026-12-04-maintenance-1131-gate-flake.md` — Сессия 2026-12-04 (продолжение) — гейт проскакивал на загруженной машине (#1131)
-- `2026-12-03-maintenance-993.md` — (#993)
-- `2026-12-03-maintenance-962.md` — (#962)
-- `2026-12-03-maintenance-938.md` — (#938)
-- `2026-12-03-maintenance-930.md` — (#930)
-- `2026-12-03-maintenance-923.md` — (#923)
-- `2026-12-03-maintenance-914.md` — (#914)
-- `2026-12-03-maintenance-908.md` — (#908)
-- `2026-12-03-maintenance-1122.md` — (#1122)
-- `2026-12-03-maintenance-1113.md` — (#1113)
-- `2026-12-03-maintenance-1104.md` — (#1104)
-- `2026-12-03-maintenance-1089.md` — (#1089)
-- `2026-12-03-maintenance-1083.md` — (#1083)
-- `2026-12-03-maintenance-1041.md` — (#1041)
-- `2026-12-03-maintenance-1035.md` — (#1035)
-- `2026-12-02-maintenance-901.md` — (#901)
-- `2026-12-02-maintenance-894.md` — (#894)
-- `2026-12-02-maintenance-888.md` — (#888)
-- `2026-12-02-maintenance-878.md` — (#878)
-- `2026-12-02-maintenance-849.md` — (#849)
-- `2026-12-02-maintenance-747.md` — (#747)
-- `2026-12-02-maintenance-727.md` — (#727)
-- `2026-12-02-maintenance-668.md` — (#668)
-- `2026-12-02-maintenance-617.md` — (#617)
-- `2026-12-02-maintenance-555.md` — (#555)
-- `2026-12-02-maintenance-550.md` — (#550)
-- `2026-12-02-maintenance-547.md` — (#547)
-- `2026-12-02-maintenance-543.md` — (#543)
-- `2026-12-02-maintenance-535.md` — (#535)
-- `2026-12-01-maintenance-527.md` — (#527)
-- `2026-12-01-maintenance-520.md` — (#520)
-- `2026-12-01-maintenance-513.md` — (#513)
-- `2026-12-01-maintenance-501.md` — (#501)
-- `2026-12-01-maintenance-495.md` — (#495)
-- `2026-12-01-maintenance-484.md` — (#484)
-- `2026-12-01-maintenance-468.md` — (#468)
-- `2026-12-01-maintenance-428.md` — (#428)
-- `2026-11-30-maintenance-399.md` — (#399)
-- `2026-11-30-maintenance-391.md` — (#391)
-- `2026-11-30-maintenance-371.md` — (#371)
-- `2026-11-30-maintenance-341.md` — (#341)
-- `2026-11-30-maintenance-297.md` — (#297)
+- `2026-12-06-maintenance-1428.md`
+- `2026-12-06-maintenance-1418-metrika-host.md`
+- `2026-12-06-maintenance-1418-dead-export-reader.md`
+- `2026-12-06-maintenance-1418.md`
+- `2026-12-06-maintenance-1413.md`
+- `2026-12-06-maintenance-1412.md`
+- `2026-12-05-maintenance-1394.md`
+- `2026-12-05-maintenance-1386.md`
+- `2026-12-05-maintenance-1378.md`
+- `2026-12-05-maintenance-1373.md`
+- `2026-12-05-maintenance-1362.md`
+- `2026-12-05-maintenance-1355.md`
+- `2026-12-05-maintenance-1332.md`
+- `2026-12-05-maintenance-1313.md`
+- `2026-12-05-maintenance-1305.md`
+- `2026-12-05-maintenance-1297.md`
+- `2026-12-05-maintenance-1288.md`
+- `2026-12-05-maintenance-1277.md`
+- `2026-12-05-maintenance-1237.md`
+- `2026-12-04-maintenance-1230.md`
+- `2026-12-04-maintenance-1210.md`
+- `2026-12-04-maintenance-1202.md`
+- `2026-12-04-maintenance-1195.md`
+- `2026-12-04-maintenance-1183.md`
+- `2026-12-04-maintenance-1175.md`
+- `2026-12-04-maintenance-1170.md`
+- `2026-12-04-maintenance-1163.md`
+- `2026-12-04-maintenance-1157.md`
+- `2026-12-04-maintenance-1147.md`
+- `2026-12-04-maintenance-1139.md`
+- `2026-12-04-maintenance-1131.md`
+- `2026-12-04-maintenance-1131-gate-flake.md`
+- `2026-12-03-maintenance-993.md`
+- `2026-12-03-maintenance-962.md`
+- `2026-12-03-maintenance-938.md`
+- `2026-12-03-maintenance-930.md`
+- `2026-12-03-maintenance-923.md`
+- `2026-12-03-maintenance-914.md`
+- `2026-12-03-maintenance-908.md`
+- `2026-12-03-maintenance-1122.md`
+- `2026-12-03-maintenance-1113.md`
+- `2026-12-03-maintenance-1104.md`
+- `2026-12-03-maintenance-1089.md`
+- `2026-12-03-maintenance-1083.md`
+- `2026-12-03-maintenance-1041.md`
+- `2026-12-03-maintenance-1035.md`
+- `2026-12-02-maintenance-901.md`
+- `2026-12-02-maintenance-894.md`
+- `2026-12-02-maintenance-888.md`
+- `2026-12-02-maintenance-878.md`
+- `2026-12-02-maintenance-849.md`
+- `2026-12-02-maintenance-747.md`
+- `2026-12-02-maintenance-727.md`
+- `2026-12-02-maintenance-668.md`
+- `2026-12-02-maintenance-617.md`
+- `2026-12-02-maintenance-555.md`
+- `2026-12-02-maintenance-550.md`
+- `2026-12-02-maintenance-547.md`
+- `2026-12-02-maintenance-543.md`
+- `2026-12-02-maintenance-535.md`
+- `2026-12-01-maintenance-527.md`
+- `2026-12-01-maintenance-520.md`
+- `2026-12-01-maintenance-513.md`
+- `2026-12-01-maintenance-501.md`
+- `2026-12-01-maintenance-495.md`
+- `2026-12-01-maintenance-484.md`
+- `2026-12-01-maintenance-468.md`
+- `2026-12-01-maintenance-428.md`
+- `2026-11-30-maintenance-399.md`
+- `2026-11-30-maintenance-391.md`
+- `2026-11-30-maintenance-371.md`
+- `2026-11-30-maintenance-341.md`
+- `2026-11-30-maintenance-297.md`
 - `2026-11-19-next-16-4-6-rce.md` — RCE в `next` закрыта — `next` 16.3.5 → 16.4.6, сессия 2026-11-19
 - `2026-10-19-karman-room-passport.md` — Комната КАРМАНа: паспорт, звонок, карта портов — сессия 2026-10-19
 - `2026-10-19-journal-08-10-444-probe.md` — Журнал 08.10 и проба 444 — сессия 2026-10-19
-- `2026-10-08-box-inventory-d117.md` — 2026-10-08-box-inventory-d117.md
+- `2026-10-08-box-inventory-d117.md`
 - `2026-10-03-xff-nginx-box.md` — Сессия 2026-10-03: XFF на nginx бокса перезаписывается (мандат brain 2026-10-02)
 - `2026-10-03-owner-contacts-page.md` — Сессия 2026-10-03: страница «О нас / Контакты» опубликована (мандат brain 2026-10-01)
 - `2026-10-03-asset-headers.md` — Сессия 2026-10-03: заголовки ассетов (#250) закрыты
 - `2026-09-30-authz-hardening.md` — Сессия 2026-09-30: аудит прав записи (#015), три дыры закрыты, выкатка
-- `2026-09-29-repo-rename.md` — 2026-09-29-repo-rename.md
-- `2026-09-20-release-package.md` — 2026-09-20-release-package.md
-- `2026-09-19-next-payload-upgrade.md` — 2026-09-19-next-payload-upgrade.md
-- `2026-09-11-session-cookie-host.md` — 2026-09-11-session-cookie-host.md
-- `2026-09-11-box-maintenance.md` — 2026-09-11-box-maintenance.md
-- `2026-09-10-toolbar.md` — 2026-09-10-toolbar.md
-- `2026-09-10-shelves.md` — 2026-09-10-shelves.md
-- `2026-09-10-recording-entry.md` — 2026-09-10-recording-entry.md
-- `2026-09-10-probe-track-switch.md` — 2026-09-10-probe-track-switch.md
-- `2026-09-10-org-numbers.md` — 2026-09-10-org-numbers.md
-- `2026-09-10-metrika.md` — 2026-09-10-metrika.md
-- `2026-09-10-karma.md` — 2026-09-10-karma.md
-- `2026-09-10-hot-numbers.md` — 2026-09-10-hot-numbers.md
-- `2026-09-10-comments.md` — 2026-09-10-comments.md
-- `2026-09-04-probe-alerting.md` — 2026-09-04-probe-alerting.md
-- `2026-09-04-esa-logout-probe.md` — 2026-09-04-esa-logout-probe.md
-- `2026-09-03-stage-a-papers.md` — 2026-09-03-stage-a-papers.md
-- `2026-09-02-sprints-4-9.md` — 2026-09-02-sprints-4-9.md
-- `2026-09-02-esa-login.md` — 2026-09-02-esa-login.md
-- `2026-08-30-sprint3-track.md` — 2026-08-30-sprint3-track.md
-- `2026-08-30-map-on-prod.md` — 2026-08-30-map-on-prod.md
-- `2026-08-30-domain-matryoshka.md` — 2026-08-30-domain-matryoshka.md
-- `../expert-runs/2026-11-30-vote-modules.md` — спорное задание: карма, краудсигналы и
-  звёзды не слиты, настоящий дубль (`utcDay`) вынесен в `lib/day.ts`
-- `../expert-runs/2026-11-30-brain-system.md` — система мозга проекта (конституция, линза,
-  реестр экспертов, гейт `check:brain`): крупное задание через совет
-- `../expert-runs/2026-11-30-brain-gate.md` — гейт связности мозга: мелкое задание простым
-  путём «координатор → программист»
+- `2026-09-29-repo-rename.md`
+- `2026-09-20-release-package.md`
+- `2026-09-19-next-payload-upgrade.md`
+- `2026-09-11-session-cookie-host.md`
+- `2026-09-11-box-maintenance.md`
+- `2026-09-10-toolbar.md`
+- `2026-09-10-shelves.md`
+- `2026-09-10-recording-entry.md`
+- `2026-09-10-probe-track-switch.md`
+- `2026-09-10-org-numbers.md`
+- `2026-09-10-metrika.md`
+- `2026-09-10-karma.md`
+- `2026-09-10-hot-numbers.md`
+- `2026-09-10-comments.md`
+- `2026-09-04-probe-alerting.md`
+- `2026-09-04-esa-logout-probe.md`
+- `2026-09-03-stage-a-papers.md`
+- `2026-09-02-sprints-4-9.md`
+- `2026-09-02-esa-login.md`
+- `2026-08-30-sprint3-track.md`
+- `2026-08-30-map-on-prod.md`
+- `2026-08-30-domain-matryoshka.md`
+- `../expert-runs/2026-11-30-vote-modules.md`
+- `../expert-runs/2026-11-30-brain-system.md`
+- `../expert-runs/2026-11-30-brain-gate.md`

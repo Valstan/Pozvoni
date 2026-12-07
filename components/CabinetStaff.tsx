@@ -3,7 +3,7 @@
 import { useState } from "react";
 import type { Claim } from "@/lib/market";
 import type { EntryEdit } from "@/lib/entry-edits";
-import type { CabinetAnswer } from "@/lib/cabinet-answer";
+import { claimSaid, editSaid, type CabinetAnswer, type EditAnswer } from "@/lib/cabinet-answer";
 import { telHref } from "@/lib/phone-key";
 import { dateTimeRu } from "@/lib/format";
 import { postJson } from "@/lib/client-post";
@@ -14,13 +14,6 @@ import { postJson } from "@/lib/client-post";
 // С 2026-09-10 здесь же очередь новых номеров к организациям, которые уже есть в
 // справочнике (lib/entry-edits.ts). Правило то же: номер попадает в карточку только после
 // звонка по нему — ответили от этой организации, значит номер её.
-
-const EDIT_SAID: Record<string, string> = {
-  added: "добавлено в карточку",
-  already: "номер уже был в карточке",
-  gone: "запись удалена — правка погашена",
-  rejected: "отклонено",
-};
 
 export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits: EntryEdit[] }) {
   const [done, setDone] = useState<Record<number, "approved" | "rejected">>({});
@@ -55,17 +48,23 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
    * Теперь механизм общий (`postJson`, `lib/client-post.ts`) — а слова здесь те же, что и
    * были: «не получилось — обновите страницу» и «нет связи — попробуйте ещё раз».
    *
-   * ⚠️ ФОРМА успеха — у владельца (`CabinetAnswer`, `lib/cabinet-answer.ts`), и она названа
-   * ЗДЕСЬ, в вызове: `postJson<CabinetAnswer>` — то есть тело приходит той формой, которую
-   * сервер шлёт. Прежде здесь стояла своя копия формы (`r.body as { result?: string }`) —
-   * приведение, которое было ложью (поле могло прийти не строкой) и по которому TypeScript
-   * проверял ответ по КОПИИ, а не по той форме, что сервер шлёт на самом деле.
+   * ⚠️ ФОРМА успеха — у владельца (`lib/cabinet-answer.ts`), и она названа ЗДЕСЬ, в вызове:
+   * `post<CabinetAnswer>` для заявки на владение и `post<EditAnswer>` для приёмки правки —
+   * то есть тело приходит той формой, которую сервер шлёт. Прежде здесь стояла своя копия
+   * формы (`r.body as { result?: string }`) — приведение, которое было ложью (поле могло
+   * прийти не строкой) и по которому TypeScript проверял ответ по КОПИИ, а не по той форме,
+   * что сервер шлёт на самом деле.
+   *
+   * ⚠️ Форма у ЗАЯВКИ и у ПРАВКИ разные, и это не придирка: исход есть только у приёмки
+   * правки, и он из набора приёмки (`EditResult`). Общая форма разрешала бы положить в ответ
+   * приёмки исход требования (`hidden`, `removed`) — а браузер нарисовал бы «добавлено в
+   * карточку», то есть соврал бы о действии персонала.
    *
    * Поле отказа в форму успеха НЕ входит: причину отказа уже назвал `postJson` (по общему
    * правилу `errorText`, `lib/answer.ts`), и она лежит в `r.error`.
    */
-  async function post(body: Record<string, unknown>) {
-    const r = await postJson<CabinetAnswer>("/api/cabinet", body, {
+  async function post<T extends object>(body: Record<string, unknown>) {
+    const r = await postJson<T>("/api/cabinet", body, {
       notOk: "не получилось — обновите страницу",
     });
     const j = r.body;
@@ -74,7 +73,7 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
   }
 
   async function act(id: number, action: "approve" | "reject") {
-    const r = await post({ action, id });
+    const r = await post<CabinetAnswer>({ action, id });
     if (!r.ok) {
       setClaimNote(r.error);
       return;
@@ -84,14 +83,21 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
   }
 
   async function actEdit(id: number, action: "edit_approve" | "edit_reject") {
-    const r = await post({ action, id });
+    const r = await post<EditAnswer>({ action, id });
     if (!r.ok) {
       setEditNote(r.error);
       return;
     }
     setEditNote(null);
-    const key = action === "edit_reject" ? "rejected" : (r.j.result ?? "added");
-    setEditDone((d) => ({ ...d, [id]: EDIT_SAID[key] ?? EDIT_SAID.added }));
+    // ⚠️ Слово об исходе — у владельца контракта (`editSaid`, `lib/cabinet-answer.ts`).
+    // Прежде словарь жил здесь (`EDIT_SAID`), и слова о приёмке и о требовании жили в РАЗНЫХ
+    // файлах — то есть «слово об исходе» было написано дважды и разъехаться могло молча.
+    //
+    // ⚠️ И исход приёмки был написан тут же строкой: `action === "edit_reject" ? "rejected" : …`
+    // — то есть потребитель знал значение контракта и подставлял его САМ, минуя ответ сервера.
+    // Теперь исход называет сервер (поле `result`), а потребитель только переводит его в
+    // слово: для отклонения сервер шлёт `rejected` — то же слово, что было раньше.
+    setEditDone((d) => ({ ...d, [id]: editSaid(r.j.result) }));
   }
 
   return (
@@ -166,7 +172,7 @@ export default function CabinetStaff({ claims, edits }: { claims: Claim[]; edits
                 <span className="share-meta">заявил: {c.userLabel} · {dateTimeRu(c.at)}</span>
               </div>
               {done[c.id] ? (
-                <span className="share-meta">{done[c.id] === "approved" ? "подтверждено" : "отклонено"}</span>
+                <span className="share-meta">{claimSaid(done[c.id] === "approved")}</span>
               ) : (
                 <div className="rec-row">
                   <button className="rec-btn" onClick={() => void act(c.id, "approve")}>Позвонил, подтверждаю</button>
