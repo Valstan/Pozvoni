@@ -999,7 +999,9 @@ const PRIMITIVES = [
       ["components/CabinetStaff.tsx", /from "@\/lib\/format"/],
       ["components/CabinetComments.tsx", /from "@\/lib\/format"/],
       ["components/CabinetOwner.tsx", /from "@\/lib\/format"/],
-      ["app/(app)/poezdki/page.tsx", /from "@\/lib\/format"/],
+      // ⚠️ Потребитель — КЛИЕНТСКИЙ компонент: время на экране рисует читатель, а не машина
+      // (промт КАРМАНА #1449). Серверный потребитель печатал бы время по часам бокса.
+      ["components/ReaderTime.tsx", /from "@\/lib\/format"/],
     ],
   },
   {
@@ -1009,6 +1011,7 @@ const PRIMITIVES = [
     users: [
       ["components/TripView.tsx", /from "@\/lib\/format"/],
       ["components/TripChat.tsx", /from "@\/lib\/format"/],
+      ["components/ReaderTime.tsx", /from "@\/lib\/format"/],
     ],
   },
   {
@@ -2372,7 +2375,8 @@ for (const g of LIMIT_GROUPS) {
       ["components/CabinetStaff.tsx", "dateTimeRu"],
       ["components/CabinetComments.tsx", "dateTimeRu"],
       ["components/CabinetOwner.tsx", "dateTimeRu"],
-      ["app/(app)/poezdki/page.tsx", "dateTimeRu"],
+      ["components/ReaderTime.tsx", "dateTimeRu"],
+      ["components/ReaderTime.tsx", "timeRu"],
       ["components/TripView.tsx", "timeRu"],
       ["components/TripChat.tsx", "timeRu"],
     ];
@@ -2403,6 +2407,54 @@ for (const g of LIMIT_GROUPS) {
       fail(
         `правило: дата на экране — своя форматировка в: ${copies.join(", ")} — ` +
           `правило живёт в ${OWNER}, а копия в потребителе ничего ему не скажет`,
+      );
+    }
+
+    // ⚠️ ЧАСОВОЙ ПОЯС: время рисует ЧИТАТЕЛЬ, а не машина (промт КАРМАНА #1449).
+    //
+    // Что было. «Поездки знакомых» (`app/(app)/poezdki/page.tsx`) — серверный компонент,
+    // и время старта поездки печатал он сам, через `dateTimeRu`. А `toLocaleString` без
+    // указания пояса берёт пояс ТОЙ МАШИНЫ, на которой отрисовали: на боксе это
+    // Europe/Moscow, у человека в Малмыжском районе (Europe/Samara) — Europe/Samara, то
+    // есть разница в час. Одна и та же поездка показывалась разным временем: список — по
+    // Москве, страница поездки (`components/TripView.tsx`, клиентская) — по часам телефона.
+    //
+    // Это ТОТ ЖЕ класс, что закрыт 30.11 (промт #399): «Бейдж месяца считался по часовому
+    // поясу машины». Для времени СУТОК вывод другой: время поездки читает человек, и он
+    // ждёт свои часы — как их уже показывает страница поездки. Значит рисует время
+    // браузер, а серверный компонент его не печает.
+    //
+    // ⚠️ Почему проверка идёт по ВСЕМ файлам (тот же урок, что в §5.5, §5.7, §5.9, §5.10,
+    // §5.13, §5.36, §5.38, §5.39, §5.59–§5.63): список адресов закрытый, а правило «сервер
+    // не печатает время» нарушить можно в любом новом серверном компоненте, и такой адрес
+    // в список не попадёт.
+    //
+    // ⚠️ Клиентский компонент («use client») печатать время МОЖЕТ и должен: там пояс
+    // телефона читателя. Отличается он от серверного не файлом, а тем, что браузер рисует
+    // его в часах того, кто смотрит, — а сервер рисует в часах той машины, на которой
+    // отрисовали, и это две разные величины.
+    const serverTimePrinters = [];
+    for (const [f, code] of codeByFile) {
+      if (!(f.startsWith("app/") || f.startsWith("components/"))) continue;
+      // Клиентский компонент: правило «время рисует читатель» тут и живёт.
+      if (/^\s*["']use client["']/m.test(code)) continue;
+      if (/\bdateTimeRu\s*\(/.test(code)) {
+        serverTimePrinters.push(`${f}: печатает dateTimeRu`);
+      }
+      if (/\btimeRu\s*\(/.test(code)) {
+        serverTimePrinters.push(`${f}: печатает timeRu`);
+      }
+      if (/toLocale(?:String|DateString|TimeString)\s*\(/.test(code)) {
+        serverTimePrinters.push(`${f}: свой формат даты`);
+      }
+    }
+    if (serverTimePrinters.length === 0) {
+      ok("правило: дата на экране — серверный компонент не печатает время (рисует браузер)");
+    } else {
+      fail(
+        "правило: дата на экране — время печатает серверный компонент: " +
+          `${serverTimePrinters.join(", ")} — на боксе это Europe/Moscow, у человека ` +
+          "Europe/Samara, и одна поездка показывается с разницей в час на двух страницах",
       );
     }
   }
