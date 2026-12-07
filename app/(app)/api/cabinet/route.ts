@@ -11,7 +11,7 @@ import { commentEntryId, commentsReady, demandByOwner, hideByStaff, restoreBySta
 import { idOf, readJsonBody } from "@/lib/request-input";
 import { MAX_WORKERS } from "@/lib/form-limits";
 import { refusal } from "@/lib/refusal";
-import type { CabinetAnswer } from "@/lib/cabinet-answer";
+import type { CabinetAnswer, DemandAnswer, EditAnswer } from "@/lib/cabinet-answer";
 import { payloadInstance } from "@/lib/payload-instance";
 import { readSession } from "@/lib/session";
 
@@ -25,7 +25,7 @@ import { readSession } from "@/lib/session";
 export const dynamic = "force-dynamic";
 
 /**
- * Ответ — ФОРМОЙ владельца (`CabinetAnswer`, `lib/cabinet-answer.ts`).
+ * Ответ — ФОРМОЙ владельца (`lib/cabinet-answer.ts`).
  *
  * ⚠️ Это единственное место, где тело ответа кладётся в JSON, и раньше его не было вовсе:
  * девять тел собирались прямо в роуте (`NextResponse.json({…})`), а `json()` принимает
@@ -33,11 +33,33 @@ export const dynamic = "force-dynamic";
  * приводил их к СВОЕЙ форме (`r.body as { result?: string }`). Ровно тот класс, что закрыт
  * гейтом `check:brain` §5.45 для остальных контрактов.
  *
- * Теперь каждое тело — значение типа `CabinetAnswer`, и TypeScript проверяет его против
- * формы, которую читает браузер: сервер не может перестать слать поле или поменять его
- * тип, не сломав сборку.
+ * ⚠️ Место осталось ОДНО, а форм стало три: общая (`CabinetAnswer`), приёмки (`EditAnswer`) и
+ * требования (`DemandAnswer`). Тело кладёт в JSON `toJson`, а у каждой формы — свой
+ * ИМЕНОВАННЫЙ помощник: иначе ответ приёмки можно было бы собрать общим помощником с
+ * исходом требования — и браузер нарисовал бы «добавлено в карточку».
  */
-const answer = (a: CabinetAnswer): NextResponse => NextResponse.json(a);
+const toJson = (b: CabinetAnswer | EditAnswer | DemandAnswer): NextResponse => NextResponse.json(b);
+
+/**
+ * Ответ БЕЗ исхода — общей формой (`CabinetAnswer`).
+ */
+const answer = (a: CabinetAnswer): NextResponse => toJson(a);
+
+/**
+ * Ответ с исходом ПРИЁМКИ — формой приёмки (`EditAnswer`, `lib/cabinet-answer.ts`).
+ *
+ * ⚠️ Зачем отдельная форма, если эндпоинт один. У трёх действий с исходом наборы исходов
+ * РАЗНЫЕ, и общий ответ позволял положить в приёмку исход требования (`hidden`, `removed`) —
+ * а браузер на таком значении рисовал «добавлено в карточку», то есть врал о действии
+ * персонала. Теперь форма приёмки и форма требования разные, и сервер не может положить
+ * чужой исход: TypeScript проверяет тело против той формы, которую читает браузер.
+ */
+const editAnswer = (a: EditAnswer): NextResponse => toJson(a);
+
+/**
+ * Ответ с исходом ТРЕБОВАНИЯ — формой требования (`DemandAnswer`, `lib/cabinet-answer.ts`).
+ */
+const demandAnswer = (a: DemandAnswer): NextResponse => toJson(a);
 
 export async function POST(request: Request) {
   // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): тела нет — отказ
@@ -144,7 +166,7 @@ export async function POST(request: Request) {
       if (!(await entryEditsReady())) return refusal("Очередь правок пока недоступна.", 503);
       if (body.action === "edit_reject") {
         return (await rejectEntryEdit(id))
-          ? answer({ ok: true, result: "rejected" })
+          ? editAnswer({ ok: true, result: "rejected" })
           : refusal("Правка не найдена.", 404);
       }
       const r = await approveEntryEdit(payload, id);
@@ -152,7 +174,7 @@ export async function POST(request: Request) {
       if (r === "full") {
         return refusal(`У карточки уже ${MAX_PHONES_PER_ENTRY} номеров — поправьте её в админке.`, 409);
       }
-      return answer({ ok: true, result: r });
+      return editAnswer({ ok: true, result: r });
     }
     case "comment_hide":
     case "comment_restore": {
@@ -187,7 +209,7 @@ export async function POST(request: Request) {
       const r = await demandByOwner(entryId, id);
       return r === "not_found"
         ? refusal("Это не комментарий о вашей карточке.", 404)
-        : answer({ ok: true, result: r });
+        : demandAnswer({ ok: true, result: r });
     }
     default:
       return refusal("Неизвестное действие.");

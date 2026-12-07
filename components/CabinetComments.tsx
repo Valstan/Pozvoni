@@ -3,7 +3,7 @@
 import { useState } from "react";
 // Только тип: сам модуль тянет pg и node:crypto, клиентскому бандлу он недоступен.
 import type { ModerationRow } from "@/lib/comments";
-import type { CabinetAnswer } from "@/lib/cabinet-answer";
+import { commentSaid, demandSaid, type DemandAnswer } from "@/lib/cabinet-answer";
 import { dateTimeRu } from "@/lib/format";
 import { postJson } from "@/lib/client-post";
 
@@ -14,14 +14,6 @@ import { postJson } from "@/lib/client-post";
 //    Удалить сам он не может — справочник, где бизнес стирает критику, врёт посетителю.
 
 const STATE_SAID = ["виден", "скрыт до проверки", "скрыт персоналом", "возвращён персоналом"];
-
-const DEMAND_SAID: Record<string, string> = {
-  hidden: "скрыт до проверки — персонал решит",
-  requeued: "персонал его уже возвращал; требование передано на повторное рассмотрение",
-  already_pending: "ваше требование уже ждёт решения персонала",
-  kept: "персонал рассмотрел требование и оставил комментарий — дальше см. страницу правил",
-  removed: "комментарий уже скрыт персоналом",
-};
 
 export default function CabinetComments({
   mode,
@@ -40,24 +32,32 @@ export default function CabinetComments({
     // `lib/client-post.ts`). Слова те же, что и были: «не получилось — обновите страницу»
     // и «нет связи».
     //
-    // ⚠️ ФОРМА успеха — у владельца (`CabinetAnswer`, `lib/cabinet-answer.ts`), и она названа
-    // ЗДЕСЬ, в вызове: `postJson<CabinetAnswer>` — то есть тело приходит той формой, которую
-    // сервер шлёт. Прежде здесь стояла своя копия формы (`r.body as { result?: string }`) —
-    // приведение, по которому TypeScript проверял ответ по КОПИИ, а не по той форме, что
-    // сервер шлёт на самом деле.
-    const r = await postJson<CabinetAnswer>(
+    // ⚠️ ФОРМА успеха — у владельца (`lib/cabinet-answer.ts`), и она названа ЗДЕСЬ, в вызове:
+    // `postJson<DemandAnswer>` — то есть тело приходит той формой, которую сервер шлёт.
+    // Прежде здесь стояла своя копия формы (`r.body as { result?: string }`) — приведение, по
+    // которому TypeScript проверял ответ по КОПИИ, а не по той форме, что сервер шлёт на
+    // самом деле.
+    //
+    // ⚠️ Форма одна на все три действия с комментарием (`DemandAnswer`), а поле `result` есть
+    // только у требования: у скрытия и возврата его нет вовсе, и TypeScript проверяет ответ
+    // приёмкой исхода ТРЕБОВАНИЯ — то есть положить в ответ скрытия чужой исход нельзя.
+    const r = await postJson<DemandAnswer>(
       "/api/cabinet",
       { action, id },
       { notOk: "не получилось — обновите страницу", offline: "нет связи" },
     );
-    const j = r.body;
     const text = !r.ok
       ? (r.error ?? "не получилось — обновите страницу")
-      : action === "comment_hide"
-        ? "скрыт насовсем"
-        : action === "comment_restore"
-          ? "возвращён"
-          : (DEMAND_SAID[j.result ?? ""] ?? "принято");
+      : action === "comment_demand"
+        ? // ⚠️ Слово об исходе — у владельца контракта (`demandSaid`, `lib/cabinet-answer.ts`).
+          // Прежде словарь жил здесь (`DEMAND_SAID`), и слова о требовании жили в ОТДЕЛЬНОМ
+          // файле от слов о приёмке — то есть «слово об исходе» было написано дважды.
+          // И запасным словом был «принято» — то есть на незнакомый исход интерфейс
+          // УТВЕРЖДАЛ, что требование принято. Теперь запасное слово честное.
+          demandSaid(r.body.result)
+        : // ⚠️ Слова о скрытии и возврате — тоже у владельца (`commentSaid`): иначе слово об
+          // исходе жило бы в трёх файлах.
+          commentSaid(action);
     setSaid((d) => ({ ...d, [id]: text }));
   }
 

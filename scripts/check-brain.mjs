@@ -4988,10 +4988,27 @@ for (const g of LIMIT_GROUPS) {
       "@/lib/cabinet-answer",
       [
         "components/CabinetStaff.tsx",
-        "components/CabinetComments.tsx",
         "components/CabinetWorkers.tsx",
         "components/CabinetOwner.tsx",
       ],
+      "app/(app)/api/cabinet/route.ts",
+    ],
+    // ⚠️ ФОРМЫ С ИСХОДОМ — узкие (промт КАРМАНА #1440). У трёх действий кабинета исходы из
+    // РАЗНЫХ наборов, и общая форма разрешала положить в ответ приёмки исход требования — а
+    // браузер рисовал «добавлено в карточку», то есть врал о действии персонала. Формы стали
+    // три, и каждая живёт у владельца и проверяется отдельно.
+    [
+      "EditAnswer",
+      "lib/cabinet-answer.ts",
+      "@/lib/cabinet-answer",
+      ["components/CabinetStaff.tsx"],
+      "app/(app)/api/cabinet/route.ts",
+    ],
+    [
+      "DemandAnswer",
+      "lib/cabinet-answer.ts",
+      "@/lib/cabinet-answer",
+      ["components/CabinetComments.tsx"],
       "app/(app)/api/cabinet/route.ts",
     ],
     [
@@ -5939,6 +5956,10 @@ for (const g of LIMIT_GROUPS) {
   // [имя формы, файл-владелец, путь импорта владельца, роут]
   const SUCCESS = [
     ["CabinetAnswer", "lib/cabinet-answer.ts", "@/lib/cabinet-answer", "app/(app)/api/cabinet/route.ts"],
+    // ⚠️ Формы с исходом — узкие (промт КАРМАНА #1440): место, где тело кладётся в JSON,
+    // одно, а форм три — и каждая проверяется отдельно.
+    ["EditAnswer", "lib/cabinet-answer.ts", "@/lib/cabinet-answer", "app/(app)/api/cabinet/route.ts"],
+    ["DemandAnswer", "lib/cabinet-answer.ts", "@/lib/cabinet-answer", "app/(app)/api/cabinet/route.ts"],
     ["ClaimAnswer", "lib/market.ts", "@/lib/market", "app/(app)/api/claim/route.ts"],
     ["OrderAnswer", "lib/market.ts", "@/lib/market", "app/(app)/api/order/route.ts"],
     ["SignalAnswer", "lib/crowd-signals.ts", "@/lib/crowd-signals", "app/(app)/api/signal/route.ts"],
@@ -7322,6 +7343,185 @@ for (const g of LIMIT_GROUPS) {
     );
   } else {
     fail("правило: advisory-замок — " + problems.join("; "));
+  }
+}
+
+// ── 5.63 Слова об исходах кабинета — у владельца контракта ответа ───────────────────────
+//
+// ⚠️ Что здесь (промт КАРМАНА #1440). Форма ответа `/api/cabinet` появилась в нитке #1418
+// (она закрыла копию формы в браузере), но СЛОВА об исходе остались у двух потребителей:
+// `EDIT_SAID` — в `components/CabinetStaff.tsx`, `DEMAND_SAID` — в `components/CabinetComments.tsx`.
+// А сами исходы были объявлены как ОБЪЕДИНЕНИЕ двух РАЗНЫХ наборов (`CabinetResult`).
+//
+// ⚠️ Чем это грозит. Оба словаря были `Record<string, string>` — то есть ничем не связанные с
+// наборами исходов. Новое значение у владельца исходов (`ApproveResult`, `lib/entry-edits.ts`;
+// `DemandResult`, `lib/comments.ts`) НЕ ломало сборку — а браузер рисовал запасное слово
+// («добавлено в карточку» / «принято»), то есть УТВЕРЖДАЛ, что действие выполнено. И наборы
+// пересекались в типах: `CabinetResult` разрешал положить в ответ ПРИЁМКИ исход ТРЕБОВАНИЯ.
+// Ровно тот класс, что линза называет «правка в одном месте ничего не скажет остальным».
+//
+// ⚠️ Теперь. Наборы РАЗДЕЛЕНЫ (`EditResult`, `DemandOutcome`), слова — у владельца контракта
+// (`lib/cabinet-answer.ts`), и словари ПОЛНЫ по типам: новое значение у владельца исходов
+// ломает СБОРКУ (`typecheck` — шаг CI), а не тишину.
+//
+// ⚠️ Почему проверка идёт по ВСЕМ файлам (тот же урок, что в §5.36, §5.38, §5.39, §5.59,
+// §5.60, §5.61 и §5.62): список адресов закрытый — значит копия правила в другом месте прошла бы
+// молча. Словарь можно завести где угодно, и «список известных мест» ничего не гарантирует.
+{
+  const OWNER = "lib/cabinet-answer.ts";
+  const ROUTE = "app/(app)/api/cabinet/route.ts";
+  const problems = [];
+
+  // 1. Словари и слова — определены ровно один раз, у владельца.
+  //
+  // ⚠️ Ищутся и ЭКСПОРТИРУЕМЫЕ, и ЛОКАЛЬНЫЕ определения: локальная копия словаря в
+  // потребителе — самая частая форма копии, и «экспорт» её не спасает (то же, что в §5.4).
+  for (const name of ["EDIT_SAID", "DEMAND_SAID", "editSaid", "demandSaid"]) {
+    const defined = [...codeByFile.entries()]
+      .filter(([, code]) => defOf(name).test(code))
+      .map(([f]) => f);
+    if (defined.length !== 1 || defined[0] !== OWNER) {
+      problems.push(
+        `«${name}» определено в: ${defined.join(", ") || "нигде"} — слова об исходах живут у ${OWNER}`,
+      );
+    }
+  }
+
+  // 2. Наборы исходов объявлены один раз — у владельца.
+  //
+  // ⚠️ `defOf` ловит только функции, константы и классы, а `type` — нет: набор исходов
+  // объявляется словом `type`, и без отдельной проверки второй набор в другом файле прошёл бы
+  // молча.
+  for (const name of ["EditResult", "DemandOutcome"]) {
+    const defined = [...codeByFile.entries()]
+      .filter(([, code]) => new RegExp(`^\\s*(?:export\\s+)?type\\s+${name}\\b`, "m").test(code))
+      .map(([f]) => f);
+    if (defined.length !== 1 || defined[0] !== OWNER) {
+      problems.push(
+        `набор исходов «${name}» объявлен в: ${defined.join(", ") || "нигде"} — он у ${OWNER}`,
+      );
+    }
+  }
+
+  const ownerCode = codeByFile.get(OWNER) ?? "";
+  if (ownerCode === "") {
+    problems.push(`${OWNER}: владелец не найден — правило проверять нечем`);
+  } else {
+    // 3. Слов об исходах — нигде больше: копия словаря разъехалась бы молча.
+    //
+    // ⚠️ Слова берутся ИЗ СЛОВАРЕЙ владельца, а не списком в гейте: новое слово, добавленное
+    // владельцем, проверяется автоматически, и список в гейте не может с ним разойтись.
+    //
+    // ⚠️ Ищется КАВЫЧКАМИ, а не подстрокой: «возвращён» — часть слова «возвращён
+    // персоналом» (состояние комментария), и поиск подстрокой ругался бы на соседнее
+    // правило. Кавычка отличает «слово об исходе» от «слова, в которое это слово входит».
+    const words = [];
+    for (const m of ownerCode.matchAll(
+      /const\s+[A-Z][A-Z0-9_]*_SAID\b[^=]*=\s*(\{[\s\S]*?\n\}|"[^"]*")/g,
+    )) {
+      const chunk = m[1];
+      if (chunk.startsWith("{")) {
+        for (const w of chunk.matchAll(/:\s*"([^"]+)"/g)) words.push(w[1]);
+      } else {
+        words.push(chunk.slice(1, -1));
+      }
+    }
+    if (words.length === 0) {
+      problems.push(`${OWNER}: слова об исходах не найдены — проверять нечем`);
+    }
+    for (const word of words) {
+      const quoted = `"${word}"`;
+      for (const [file, code] of codeByFile) {
+        if (file === OWNER) continue;
+        // ⚠️ `scripts/` и `migrations/` исключены: гейт хранит ожидаемые значения как данные,
+        // и миграции — одноразовые по существу (то же, что в §5.59, §5.60 и §5.62).
+        if (file.startsWith("scripts/") || file.startsWith("migrations/")) continue;
+        if (code.includes(quoted)) {
+          problems.push(
+            `${file}: слово об исходе «${word}» написано ещё раз — слова об исходах живут у ${OWNER}`,
+          );
+        }
+      }
+    }
+
+    // 4. Общая форма ответа НЕ содержит поля `result`: иначе в неё снова вернётся объединение
+    //    двух наборов, и сервер снова сможет положить в ответ приёмки исход требования.
+    //
+    // ⚠️ Объединение типов TypeScript этого не ловит: `CabinetResult` был законным полем общей
+    // формы, пока словари у потребителей были `Record<string, string>`.
+    const common = /export type CabinetAnswer\s*=\s*\{([\s\S]*?)\n\}/.exec(ownerCode);
+    if (!common) {
+      problems.push(`${OWNER}: не найдена общая форма ответа CabinetAnswer`);
+    } else if (/\bresult\b/.test(common[1])) {
+      problems.push(
+        `${OWNER}: в общей форме ответа снова есть поле result — исходы у трёх действий РАЗНЫЕ, ` +
+          `и общая форма разрешает положить чужой исход`,
+      );
+    }
+
+    // 5. Узкие формы есть — и они у владельца.
+    for (const name of ["EditAnswer", "DemandAnswer"]) {
+      if (!new RegExp(`export type ${name}\\b`).test(ownerCode)) {
+        problems.push(`${OWNER}: нет узкой формы ${name} — исход без своего набора не выразить`);
+      }
+    }
+  }
+
+  // 6. Потребители берут слова у владельца: кто зовёт `editSaid`/`demandSaid`/`claimSaid`/
+  //    `commentSaid` — тот импортирует их из модуля-владельца.
+  //
+  // ⚠️ Список потребителей закрытый, но он говорит лишь о том, что владельца ЗАБЫТЬ НЕЛЬЗЯ:
+  // проверка идёт по ВСЕМ файлам, а список — о том, что потребитель, взявший слово сегодня, не
+  // перестал брать его завтра.
+  let users = 0;
+  for (const [file, code] of codeByFile) {
+    if (file === OWNER) continue;
+    const uses = /\b(editSaid|demandSaid|claimSaid|commentSaid)\s*\(/.test(code);
+    if (!uses) continue;
+    users += 1;
+    if (!/from\s+["'][^"']*cabinet-answer(?:\.[cm]?[jt]sx?)?["']/.test(code)) {
+      problems.push(
+        `${file}: слово об исходе берётся не у владельца — слова об исходах живут в ${OWNER}`,
+      );
+    }
+  }
+
+  // 7. Роут собирает ответы с исходом через УЗКИЕ формы: общая форма исхода не несёт.
+  //
+  // ⚠️ `answer(` проверяется с запретом буквы перед: иначе под него попали бы `editAnswer(` и
+  // `demandAnswer(` — то есть проверка прошла бы наоборот, чем должна.
+  //
+  // ⚠️ И `toJson(` — общий помощник, который кладёт тело в JSON: звать его с телом руками
+  // нельзя, иначе минует узкую форму (и гейт §5.52 требует, чтобы место, где тело кладётся
+  // в JSON, было одно).
+  const routeCode = codeByFile.get(ROUTE) ?? "";
+  if (routeCode === "") {
+    problems.push(`${ROUTE}: роут кабинета не найден — ответы с исходом проверять нечем`);
+  } else {
+    if (/(?<![A-Za-z0-9_$])answer\(\{[^}]*\bresult\b/.test(routeCode)) {
+      problems.push(
+        `${ROUTE}: ответ с исходом собран общей формой — у приёмки и у требования формы свои`,
+      );
+    }
+    if (/(?<![A-Za-z0-9_$])toJson\(\s*\{/.test(routeCode)) {
+      problems.push(
+        `${ROUTE}: тело ответа собрано мимо формы (общим помощником) — у каждой формы свой помощник`,
+      );
+    }
+    for (const builder of ["editAnswer", "demandAnswer"]) {
+      if (!new RegExp(`\\b${builder}\\(\\{`).test(routeCode)) {
+        problems.push(`${ROUTE}: нет ответа через ${builder} — исход уходит в браузер без формы`);
+      }
+    }
+  }
+
+  if (problems.length === 0) {
+    ok(
+      `правило: слова об исходах кабинета — у владельца (${OWNER}), наборы исходов разведены, ` +
+        `потребителей: ${users}`,
+    );
+  } else {
+    fail("правило: слова об исходах кабинета — " + problems.join("; "));
   }
 }
 
