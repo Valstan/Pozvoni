@@ -30,6 +30,7 @@
 // ⚠️ Модуль чист: ни базы, ни времени, ни сети, ни React. Поэтому его можно звать и из
 // серверного роута, и из браузера, и из гейта — обычным node.
 
+import type { RefusalReason } from "./answer.ts";
 import type { ShareAccess } from "./track-access.ts";
 
 /**
@@ -53,14 +54,6 @@ export type ShareRefusal = "not_found" | "no_key" | "revoked" | "rate_limited";
  */
 export type ShareRightReason = Extract<ShareAccess, { ok: false }>["reason"];
 
-/** Отказ — код ответа HTTP и слова для человека. */
-export type ShareRefusalAnswer = {
-  /** Код ответа HTTP. */
-  status: number;
-  /** Слова, которые видит человек. */
-  text: string;
-};
-
 /**
  * Ссылку отозвали — слово ОДНО на весь экран поездки.
  *
@@ -68,7 +61,7 @@ export type ShareRefusalAnswer = {
  * при попытке написать в её переписке. Поэтому слово живёт здесь, а переписка берёт его
  * отсюда (`lib/chat-answer.ts`): два владельца у двух эндпоинтов, а слово — одно.
  */
-export const SHARE_REVOKED: ShareRefusalAnswer = {
+export const SHARE_REVOKED: RefusalReason = {
   status: 410,
   text: "Доступ к этой поездке отозван.",
 };
@@ -85,7 +78,7 @@ export const SHARE_REVOKED: ShareRefusalAnswer = {
  * игнорировал и подставлял свои слова — то есть правило жило в браузере, а сервер держал
  * вторую, мёртвую копию.
  */
-const REFUSALS: Record<ShareRefusal, ShareRefusalAnswer> = {
+const REFUSALS: Record<ShareRefusal, RefusalReason> = {
   /**
    * Поездки нет (или не тот ключ) — а человек прислал ключ.
    *
@@ -126,7 +119,7 @@ const REFUSALS: Record<ShareRefusal, ShareRefusalAnswer> = {
  * ⚠️ Слова и код — ОДНО место на эндпоинт: правка формулировки или кода не разъезжается
  * с браузером, потому что браузер берёт их отсюда, а не пишет свои.
  */
-export function shareRefusal(reason: ShareRefusal): ShareRefusalAnswer {
+export function shareRefusal(reason: ShareRefusal): RefusalReason {
   return REFUSALS[reason];
 }
 
@@ -154,7 +147,7 @@ function shareKeyPresent(raw: unknown): boolean {
  * ⚠️ «Ключа нет» — отдельная причина, и она НЕ различает «поездки есть/нет»: человек
  * не прислал ключ, и поездки может не быть тоже. Слова одни и те же в обоих случаях.
  */
-export function shareRefusalFor(right: ShareRightReason, rawVerifier: unknown): ShareRefusalAnswer {
+export function shareRefusalFor(right: ShareRightReason, rawVerifier: unknown): RefusalReason {
   if (right === "revoked") return REFUSALS.revoked;
   if (!shareKeyPresent(rawVerifier)) return REFUSALS.no_key;
   return REFUSALS.not_found;

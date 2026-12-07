@@ -43,7 +43,7 @@
 
 import type { ShareInfo } from "./track-share.ts";
 import type { ChatMessage } from "./track-chat.ts";
-import type { RefusalAnswer } from "./answer.ts";
+import type { RefusalAnswer, RefusalReason } from "./answer.ts";
 import { isDbInt } from "./request-input.ts";
 
 /**
@@ -106,27 +106,22 @@ export type TrackAnswer = {
  */
 export type TrackRefusal = "trip_not_found";
 
-/** Отказ — код ответа HTTP и слова для человека. */
-export type TrackRefusalAnswer = {
-  /** Код ответа HTTP. */
-  status: number;
-  /** Слова, которые видит человек. */
-  text: string;
-};
-
 /**
  * Поездки нет — слово ОДНО на продукт.
  *
  * ⚠️ Правило «поездки нет» касается САМОЙ поездки, а не переписки, и потому слово живёт
  * здесь — у владельца формы ответа поездки, — а переписка берёт его отсюда
  * (`lib/chat-answer.ts`). Два эндпоинта, одна причина, одно слово.
+ *
+ * ⚠️ ФОРМА причины — у владельца (`RefusalReason`, `lib/answer.ts`): раньше она была
+ * объявлена здесь в третий раз (вместе с `lib/share-answer.ts` и `lib/chat-answer.ts`).
  */
-export const TRIP_NOT_FOUND: TrackRefusalAnswer = {
+export const TRIP_NOT_FOUND: RefusalReason = {
   status: 404,
   text: "Поездка не найдена.",
 };
 
-const TRACK_REFUSALS: Record<TrackRefusal, TrackRefusalAnswer> = {
+const TRACK_REFUSALS: Record<TrackRefusal, RefusalReason> = {
   trip_not_found: TRIP_NOT_FOUND,
 };
 
@@ -136,7 +131,7 @@ const TRACK_REFUSALS: Record<TrackRefusal, TrackRefusalAnswer> = {
  * ⚠️ Один экземпляр на эндпоинт: браузер берёт причину из тела ответа общим правилом
  * (`errorText`, `lib/answer.ts`), и слова отказа написаны ровно один раз.
  */
-export function trackRefusal(reason: TrackRefusal): TrackRefusalAnswer {
+export function trackRefusal(reason: TrackRefusal): RefusalReason {
   return TRACK_REFUSALS[reason];
 }
 

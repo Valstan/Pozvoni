@@ -6,7 +6,7 @@ import { sessionUserId } from "@/lib/session";
 import { limited } from "@/lib/rate-limit";
 import { chatTextProblem } from "@/lib/track-limits";
 import { chatRefusal, type ChatAnswer } from "@/lib/chat-answer";
-import { refusal } from "@/lib/refusal";
+import { refusalOf } from "@/lib/refusal";
 
 // Сообщение от контакта на странице поездки (спринт 6). Право — то же, что на просмотр:
 // verifier телом или привязанная сессия. Ответ — сообщения не возвращает: страница и так
@@ -38,7 +38,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
   // пути переписки, и слова у неё человеческие.
   if (!lookup) {
     const reason = chatRefusal("not_found");
-    return refusal(reason.text, reason.status, headers);
+    return refusalOf(reason, headers);
   }
   // Отдельное окно от просмотра: 20 сообщений в минуту на ссылку — больше человек не пишет.
   //
@@ -47,7 +47,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
   // потолок «20 сообщений в минуту на ссылку» держался в шестнадцать раз слабее обещанного.
   if (limited(shareLimitKey("chat", lookup), 20)) {
     const reason = chatRefusal("too_many");
-    return refusal(reason.text, reason.status, headers);
+    return refusalOf(reason, headers);
   }
 
   // Тело — по общему правилу (`readJsonBody`, `lib/request-input.ts`): здесь тела нет — это
@@ -56,7 +56,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
   const body = await readJsonBody(request);
   if (!body) {
     const reason = chatRefusal("too_short");
-    return refusal(reason.text, reason.status, headers);
+    return refusalOf(reason, headers);
   }
   const verifier = parseVerifier(body.verifier);
   const text = typeof body.text === "string" ? body.text : "";
@@ -66,7 +66,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
   const problem = chatTextProblem(text);
   if (problem) {
     const reason = chatRefusal(problem === "empty" ? "too_short" : "too_long");
-    return refusal(reason.text, reason.status, headers);
+    return refusalOf(reason, headers);
   }
 
   // Вошедший знакомый — по сессии; гость — по ключу из фрагмента.
@@ -79,7 +79,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
     // уходил МАШИННЫЙ код (`{ error: "closed" }`), который человек прочитать не мог, — и
     // браузер его не показывал вовсе. Теперь причина одна и на обоих пути переписки.
     const reason = chatRefusal(r.reason);
-    return refusal(reason.text, reason.status, headers);
+    return refusalOf(reason, headers);
   }
   return answer({ ok: true, seq: r.seq });
 }
