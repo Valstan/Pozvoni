@@ -8,7 +8,7 @@ import { chatRefusal } from "@/lib/chat-answer";
 import { trackRefusal, type TrackAnswer } from "@/lib/track-answer";
 import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
 import type { TrackPoint } from "@/lib/track-crypto";
-import { refusal } from "@/lib/refusal";
+import { refusal, refusalOf } from "@/lib/refusal";
 
 // Запись поездки — один эндпоинт на все действия, а не маршрут на каждое.
 //
@@ -66,7 +66,7 @@ const bad = (message: string, status = 400): NextResponse => refusal(message, st
  */
 const tripNotFound = (): NextResponse => {
   const r = trackRefusal("trip_not_found");
-  return bad(r.text, r.status);
+  return refusalOf(r);
 };
 
 /**
@@ -214,17 +214,17 @@ export async function POST(request: Request) {
     // разъезжалась бы молча.
     const problem = chatTextProblem(text);
     if (problem) {
-      const refusal = chatRefusal(problem === "empty" ? "too_short" : "too_long");
-      return bad(refusal.text, refusal.status);
+      const reason = chatRefusal(problem === "empty" ? "too_short" : "too_long");
+      return refusalOf(reason);
     }
     const r = await passengerSend(tripId, writeToken, text);
     if (!r.ok) {
       // ⚠️ Причина — по общему правилу (`chatRefusal`, `lib/chat-answer.ts`): слова и код
       // ответа. Прежде здесь стоял свой разбор причин по четырём строкам, а у контакта (роут
-      // `/api/t/<lookup]/chat`) — другой, с машинными кодами. Одно правило с одними словами
+      // `/api/t/<lookup>/chat`) — другой, с машинными кодами. Одно правило с одними словами
       // на оба пути переписки — иначе правка в одном месте разъезжалась бы с другим молча.
-      const refusal = chatRefusal(r.reason);
-      return bad(refusal.text, refusal.status);
+      const reason = chatRefusal(r.reason);
+      return refusalOf(reason);
     }
     return answer({ ok: true, seq: r.seq });
   }

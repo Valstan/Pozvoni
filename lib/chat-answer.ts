@@ -39,7 +39,7 @@
 import { MAX_TEXT } from "./track-limits.ts";
 import { TRIP_NOT_FOUND } from "./track-answer.ts";
 import { SHARE_REVOKED } from "./share-answer.ts";
-import type { RefusalAnswer } from "./answer.ts";
+import type { RefusalAnswer, RefusalReason } from "./answer.ts";
 
 /**
  * Причины отказа переписки.
@@ -65,25 +65,22 @@ export type ChatRefusal =
   /** Потолок сообщений в поездке. */
   | "too_many";
 
-/** Отказ — код ответа и слова для человека. */
-export type ChatRefusalAnswer = {
-  /** Код ответа HTTP. */
-  status: number;
-  /** Слова, которые видит человек. */
-  text: string;
-};
-
 /**
  * Причина отказа → код ответа и слова.
  *
  * ⚠️ Один экземпляр. Правило «почему не отправилось» — одно на оба пути, и слова у него
  * тоже одни: пассажир и контакт пишут в одну и ту же переписку, и отказ у них общий.
  *
+ * ⚠️ ФОРМА причины — у владельца (`RefusalReason`, `lib/answer.ts`): раньше она была
+ * объявлена здесь в третий раз (вместе с `lib/share-answer.ts` и `lib/track-answer.ts`),
+ * при том что содержимое у них уже было одно — слово «поездки нет» переписка брала оттуда.
+ * Типы совпадали структурно, и TypeScript такой разъезд не видел.
+ *
  * ⚠️ Число предела в словах берётся у владельца (`MAX_TEXT`, `lib/track-limits.ts`), а не
  * написано руками: предел один, и текст отказа должен называть тот же, что отвергает
  * сервер.
  */
-const REFUSALS: Record<ChatRefusal, ChatRefusalAnswer> = {
+const REFUSALS: Record<ChatRefusal, RefusalReason> = {
   // Поездки нет — слово ОДНО на продукт: у владельца поездки (`lib/track-answer.ts`).
   // Прежде здесь стояло своё второе, а правило «поездки нет» писали и в переписке, и в
   // действиях пассажира, — и правка одного места ничего не говорила о другом.
@@ -108,7 +105,7 @@ const REFUSALS: Record<ChatRefusal, ChatRefusalAnswer> = {
  * и браузер их выбрасывал. Теперь оба пути говорят одно и то же, и это одно говорится
  * человеку.
  */
-export function chatRefusal(reason: ChatRefusal): ChatRefusalAnswer {
+export function chatRefusal(reason: ChatRefusal): RefusalReason {
   return REFUSALS[reason];
 }
 

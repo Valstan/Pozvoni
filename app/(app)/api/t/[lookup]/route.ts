@@ -4,7 +4,7 @@ import { readJsonBody } from "@/lib/request-input";
 import { sessionUserId } from "@/lib/session";
 import { limited } from "@/lib/rate-limit";
 import { shareRefusal, shareRefusalFor } from "@/lib/share-answer";
-import { refusal } from "@/lib/refusal";
+import { refusalOf } from "@/lib/refusal";
 
 // Данные поездки для страницы просмотра по ссылке. POST, не GET: verifier приходит телом,
 // а не в адресе — адрес попадает в логи, тело нет (M0.A §6.3).
@@ -39,7 +39,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
     // Причина — у владельца (`shareRefusalFor`, `lib/share-answer.ts`): слова человеческие,
     // а «поездки нет» и «не тот ключ» неразличимы (M0.A §6.3).
     const reason = shareRefusalFor("not_found", rawVerifier);
-    return refusal(reason.text, reason.status, headers);
+    return refusalOf(reason, headers);
   }
   // ⚠️ Ключ потолка — по РАЗБИТЫМ байтам ссылки (`shareLimitKey`), а не по строке из адреса.
   // Пока здесь стояло `view:${raw}`, у одной ссылки было шестнадцать адресов (base64url
@@ -48,7 +48,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
   // ссылку» держался в шестнадцать раз слабее обещанного.
   if (limited(shareLimitKey("view", lookup), MAX_PER_WINDOW)) {
     const reason = shareRefusal("rate_limited");
-    return refusal(reason.text, reason.status, headers);
+    return refusalOf(reason, headers);
   }
 
   let verifier: string | null = null;
@@ -75,7 +75,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ lookup: st
     // ⚠️ «Поездки нет» и «не тот ключ» дают одно и то же слово и один и тот же код: иначе
     // ссылку можно перебрать перебором (M0.A §6.3).
     const reason = shareRefusalFor(r.reason, rawVerifier);
-    return refusal(reason.text, reason.status, headers);
+    return refusalOf(reason, headers);
   }
   // ⚠️ Форма ответа — у владельца (`ShareView`, `lib/track-share.ts`), и роут НАЗЫВАЕТ её:
   // иначе ответ и форма разошлись бы, а TypeScript проверил бы ответ по копии у

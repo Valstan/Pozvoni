@@ -26,7 +26,7 @@
 // ⚠️ Модуль серверный: `next/server` и только он.
 
 import { NextResponse } from "next/server";
-import { refusalBody } from "./answer.ts";
+import { refusalBody, type RefusalReason } from "./answer.ts";
 
 /**
  * Ответ-отказ — по форме владельца (`RefusalAnswer`, `lib/answer.ts`).
@@ -51,4 +51,28 @@ export function refusal(
   headers?: HeadersInit,
 ): NextResponse {
   return NextResponse.json(refusalBody(reason), headers ? { status, headers } : { status });
+}
+
+/**
+ * Ответ-отказ по ПРИЧИНЕ — код и слова берутся у неё.
+ *
+ * ⚠️ Зачем отдельный сборщик, если `refusal(reason.text, reason.status)` и так работает.
+ * Потому что ПРАВИЛО «у отказа есть код ответа, и он берётся у владельца причины» было
+ * написано в десяти местах — и ни разу не в одном: каждый роут распаковывал причину
+ * руками (`refusal(r.text, r.status, headers)`).
+ *
+ * ⚠️ Чем это грозит. Код ответа — часть договора с браузером и часть HTTP-семантики:
+ * 404 «поездки нет», 409 «переписка закрыта», 410 «отозвали», 429 «потолок». А сборщик
+ * `refusal` имеет умолчание `status = 400` — то есть код, который владелец причины
+ * назвал, можно забыть, и человек получит 400 вместо 410. Разъезд был бы тихим: слова
+ * те же, а код — другой, и по коду браузер отличает одно от другого.
+ *
+ * ⚠️ Здесь код и слова берутся ОДНИМ аргументом — то есть забыть его нельзя: компилятор
+ * не даст собрать ответ-отказ из причины мимо сборщика.
+ *
+ * ⚠️ Поведение прежнее: тело, код и заголовки — те же самые, что были у
+ * `refusal(reason.text, reason.status, headers)`.
+ */
+export function refusalOf(reason: RefusalReason, headers?: HeadersInit): NextResponse {
+  return refusal(reason.text, reason.status, headers);
 }
