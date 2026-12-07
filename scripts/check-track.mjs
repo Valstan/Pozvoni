@@ -46,6 +46,25 @@ const maint = await import("../lib/track-maintenance.ts");
 const trips = await import("../lib/track-trips.ts");
 const gate = await import("../lib/track-gate.ts");
 const sched = await import("../lib/track-scheduler.ts");
+// Замок — у ВЛАДЕЛЬЦА (`lib/advisory-lock.ts`), и гейт берёт его ОТТУДА.
+//
+// ⚠️ Почему не «как его держал бы другой процесс» — SQL руками. Гейт — единственный, кто
+// доказывает, что замок защищает операцию: он держит замок на ОТДЕЛЬНОМ соединении и проверяет,
+// что операция модуля ЖДЁТ. Но «какой именно замок» гейт знал не из владельца, а из своей
+// копии SQL — то есть доказывал не «тот же замок, что у модуля», а «какой-то замок».
+//
+// Чем это обернулось (промт КАРМАНА #1452). Свёртка поездки держалась гейтом на СЕССИОННОМ
+// замке (`pg_advisory_lock`) с ручным `pg_advisory_unlock` — то есть ровно той формой, которую
+// владелец объявляет смертельной (`lib/track-maintenance.ts`: «замок уровня сессии… утечь в
+// пул может»). И ручного отпускания в ветке отказа не было вовсе: если проверка падала
+// (ровно тогда, когда она ловит поломку), соединение возвращалось в пул с живым замком и
+// открытой транзакцией.
+//
+// Теперь гейт берёт замок у владельца: `takeAdvisoryLock` — по строковому ключу,
+// `takeAdvisoryLockById` — по паре целых (класс замка свёртки и номер поездки). Форма —
+// уровня ТРАНЗАКЦИИ, то есть умирает вместе с транзакцией и утечь в пул не может. Поведение
+// прежнее: блокирует та же пара целых в том же пространстве ключей.
+const { takeAdvisoryLock, takeAdvisoryLockById } = await import("../lib/advisory-lock.ts");
 // Календарная дата суток — общий примитив (`lib/day.ts`), а не своя копия в гейте:
 // гейт, который проверяет «один экземпляр правила», не должен держать второй.
 // Там же — начало суток: и по моменту, и по записи дня (одна форма правила, две формы входа).
@@ -807,8 +826,7 @@ try {
         let finished = false;
         try {
           await holder.query("BEGIN");
-          await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-            [market.claimLockKey(9)]);
+          await takeAdvisoryLock(holder, market.claimLockKey(9));
           const payload = {
             find: async () => ({ docs: [{ id: 9, owner: null }] }),
             update: async () => {},
@@ -1128,8 +1146,7 @@ try {
         let released = false;
         try {
           await holder.query("BEGIN");
-          await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-            [ratings.workerLockKey(3)]);
+          await takeAdvisoryLock(holder, ratings.workerLockKey(3));
           let finished = false;
           const pending = ratings.addWorker(3, "Под замком").then(() => { finished = true; });
           await new Promise((r) => setTimeout(r, 300));
@@ -1434,8 +1451,7 @@ try {
         let finished = false;
         try {
           await holder.query("BEGIN");
-          await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-            [karma.karmaLockKey(3, "", deviceRef(dev))]);
+          await takeAdvisoryLock(holder, karma.karmaLockKey(3, "", deviceRef(dev)));
           const pending = karma.vote(3, "", dev, 1, pool).then(() => { finished = true; });
           await new Promise((r) => setTimeout(r, 300));
           eq(finished, false, "голос ждёт замок карточки — гейт держит тот же ключ, что и модуль");
@@ -1711,8 +1727,7 @@ try {
         let finished = false;
         try {
           await holder.query("BEGIN");
-          await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-            [edits.entryEditLockKey(8)]);
+          await takeAdvisoryLock(holder, edits.entryEditLockKey(8));
           const payload = {
             find: async () => ({ docs: [{ id: 8, phones: [] }] }),
             update: async () => {},
@@ -1917,14 +1932,16 @@ try {
       {
         const { deviceRef } = await import("../lib/crowd-signals.ts");
         const L = "dev-L-0123456789abcdef";
-        const key = cm.commentLockKey(deviceRef(L));
 
         // Замок устройства взят на отдельном соединении — как его держал бы другой процесс.
         const holder = await pool.connect();
         let released = false;
         try {
           await holder.query("BEGIN");
-          await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [key]);
+          // Ключ — прямо здесь, а не в переменной рядом: гейт должен показывать, КАКОЙ ключ он
+          // держит (правило advisory-замока гейта `check:brain` требует видеть функцию ключа
+          // модуля в самом вызове).
+          await takeAdvisoryLock(holder, cm.commentLockKey(deviceRef(L)));
           let finished = false;
           const pending = cm
             .addComment(4244, "", "комментарий под замком проверки гейта", L, pool)
@@ -2469,17 +2486,31 @@ try {
     let finished = false;
     try {
       await holder.query("BEGIN");
-      await holder.query("SELECT pg_advisory_lock($1, $2)", [maint.TRIP_LOCK_CLASS, t.id]);
+      // Замок — у ВЛАДЕЛЬЦА (`takeAdvisoryLockById`), то есть уровня ТРАНЗАКЦИИ: он умирает
+      // вместе с транзакцией и утечь в пул не может.
+      //
+      // ⚠️ Прежде гейт держал СЕССИОННЫЙ замок (`pg_advisory_lock`) и отпускал его руками
+      // (`pg_advisory_unlock`) — то есть ровно той формой, которую владелец объявляет
+      // смертельной («замок уровня сессии… утечь в пул может», `lib/track-maintenance.ts`).
+      // И ручного отпускания в ветке отказа не было вовсе: падение проверки — ровно тогда,
+      // когда она ловит поломку, — возвращало соединение в пул с ЖИВЫМ замком. Плюс
+      // соединение уходило в пул с ОТКРЫТОЙ транзакцией, и её унаследовал бы следующий
+      // заёмщик пула.
+      await takeAdvisoryLockById(holder, maint.TRIP_LOCK_CLASS, t.id);
       const running = maint.foldDueTrips(pool, afterFold).then(() => { finished = true; });
       await new Promise((r) => setTimeout(r, 300));
       eq(finished, false, "свёртка ждёт замок поездки — значит, он взят");
 
       // «Другой прогон» успел свернуть поездку первым: отмечаем свёртку и отпускаем замок.
+      // Замок отпускает сам COMMIT — он уровня транзакции, отдельный `unlock` больше не нужен
+      // и не нужен был: ручной отпуск не срабатывал в ветке отказа.
       await pool.query(`UPDATE track.trip SET rolled_at = now() WHERE id = $1`, [t.id]);
       await holder.query("COMMIT");
-      await holder.query("SELECT pg_advisory_unlock($1, $2)", [maint.TRIP_LOCK_CLASS, t.id]);
       await running;
     } finally {
+      // Откат — ДО возврата соединения в пул: иначе следующий заёмщик получил бы чужую
+      // открытую транзакцию (так же сделано в остальных блоках гейта).
+      await holder.query("ROLLBACK").catch(() => {});
       holder.release();
     }
 
