@@ -7,7 +7,6 @@ import {
   addComment,
   commentsReady,
   listComments,
-  phoneKeysOf,
   removeOwnComment,
   reportComment,
   type CommentActionAnswer,
@@ -18,11 +17,14 @@ import {
 // брался из `@/lib/comments`, а тот модуль переэкспортировал его из владельца: у правила
 // было два пути импорта. Теперь путь один — как у `COMMENT_TEXT_MESSAGES` рядом.
 import { COMMENT_TEXT_MESSAGES, type BadText } from "@/lib/comment-text";
-import { isRealPhone, ORG_KEY, phoneKey } from "@/lib/phone-key";
+// ⚠️ Ключи номеров карточки и проверка «есть ли такой номер у карточки» — у ВЛАДЕЛЬЦА
+// (`lib/entry-phones.ts`). Раньше здесь стояла вторая копия: свой набор ключей и те же слова
+// отказа, что в `/api/karma`, — одна причина в двух местах.
+import { cardPhoneKeys, cardPhoneOf } from "@/lib/entry-phones";
 import { publishedEntry } from "@/lib/published-entry";
 import { chargeCardBudget } from "@/lib/card-limit";
 import { limited, limitedSite } from "@/lib/rate-limit";
-import { refusal } from "@/lib/refusal";
+import { refusal, refusalOf } from "@/lib/refusal";
 import { HONEYPOT_FIELD, idFromText, idOf, honeypotFilled, installIdOf, readJsonBody, textOf } from "@/lib/request-input";
 
 // Комментарии под номерами справочника (решение владельца 2026-09-10). Логика —
@@ -101,7 +103,7 @@ export async function GET(request: Request) {
   const entry = charged.card;
 
   const limit = before === null ? PAGE_FIRST : PAGE_MORE;
-  const rows: CommentItem[] = await listComments(entryId, phoneKeysOf(entry.phones), before, limit + 1);
+  const rows: CommentItem[] = await listComments(entryId, cardPhoneKeys(entry.phones), before, limit + 1);
   // ⚠️ Форма ответа — у владельца (`CommentFeedAnswer`, `lib/comments.ts`), и роут НАЗЫВАЕТ
   // её: иначе ответ и форма разошлись бы, а TypeScript проверил бы ответ по копии у
   // потребителя, а не по той, которую сервер шлёт на самом деле.
@@ -184,16 +186,14 @@ export async function POST(request: Request) {
   if (!charged.card) return bad("Карточка не найдена.", 404);
   const entry = charged.card;
 
-  let key = ORG_KEY;
+  // ⚠️ Ключ номера — и проверка «есть ли такой номер у карточки» — общим правилом
+  // (`cardPhoneOf`, `lib/entry-phones.ts`): слова отказа и код ответа живут у владельца
+  // причины, а не здесь. Поведение прежнее: номер без цифр — отзыв об организации целиком
+  // (ключ организации), а не карточный — отказ с одними словами и одним кодом.
   const phoneRaw = typeof body.phone === "string" ? body.phone : "";
-  if (phoneRaw.trim()) {
-    key = phoneKey(phoneRaw);
-    // Признак «поле без цифр — не номер» — общий (`isRealPhone`), а не сравнение ключа с
-    // `ORG_KEY`: копия правила стояла здесь, и гейт её не видел.
-    if (!isRealPhone(phoneRaw) || !phoneKeysOf(entry.phones).includes(key)) {
-      return bad("У этой карточки нет такого номера.", 409);
-    }
-  }
+  const card = cardPhoneOf(phoneRaw, entry.phones);
+  if (card.refusal) return refusalOf(card.refusal, HEADERS);
+  const key = card.key;
 
   // Чтение текста из тела — общим правилом `textOf` (`lib/request-input.ts`), а не своей
   // копией: правило одно на продукт, и «не строка — пустая строка» должно говориться

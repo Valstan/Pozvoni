@@ -3,10 +3,13 @@ import { karmaReady, karmaTally, vote, type KarmaAnswer, type Vote } from "@/lib
 import { publishedEntry } from "@/lib/published-entry";
 import { chargeCardBudget } from "@/lib/card-limit";
 import { limitedSite } from "@/lib/rate-limit";
-import { isRealPhone, phoneKey } from "@/lib/phone-key";
-import { phoneKeysOf } from "@/lib/comments";
+// ⚠️ Правило «есть ли такой номер у карточки» — у ВЛАДЕЛЬЦА (`lib/entry-phones.ts`).
+// Раньше оно стояло здесь вторым экземпляром: ключ сверялся с ключами карточки, а слова
+// отказа и код ответа были написаны руками — и точно теми же словами, что в `/api/comment`.
+// Теперь ключ, слова и код берутся у владельца (см. `cardPhoneOf`).
+import { cardPhoneOf } from "@/lib/entry-phones";
 import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
-import { refusal } from "@/lib/refusal";
+import { refusal, refusalOf } from "@/lib/refusal";
 
 // Карма: { entryId, phone?, value: 1 | -1, installId }.
 //
@@ -64,18 +67,16 @@ export async function POST(request: Request) {
   // Ключ номера приходит из тела, а раньше только нормализовался: любую строку с цифрой
   // можно было записать в `crowd.karma` как `phone_key`, которого на карточке нет. На
   // отображение это не влияло (виджет рисуется по номерам карточки), но таблица получала
-  // мусор на год — ретеншн кармы 365 дней. Теперь ключ сверяется с номерами карточки,
-  // ровно как это уже сделано для комментариев (`phoneKeysOf`).
-  if (phone.trim()) {
-    const key = phoneKey(phone);
-    // Признак «поле без цифр — не номер» — общий (`isRealPhone`), а не сравнение ключа с
-    // `ORG_KEY`: копия правила стояла здесь, и гейт её не видел.
-    if (!isRealPhone(phone) || !phoneKeysOf(entry.phones ?? []).includes(key)) {
-      return refusal("У этой карточки нет такого номера.", 409);
-    }
-  }
+  // мусор на год — ретеншн кармы 365 дней. Теперь ключ сверяется с номерами карточки.
+  //
+  // ⚠️ Проверка «есть ли такой номер у карточки» — общим правилом (`cardPhoneOf`,
+  // `lib/entry-phones.ts`): и слова отказа, и код ответа живут там же, а не здесь.
+  // Раньше слова «У этой карточки нет такого номера.» и код 409 были написаны здесь и в
+  // `/api/comment` — одинаково, — то есть одна причина жила в двух местах.
+  const card = cardPhoneOf(phone, entry.phones ?? []);
+  if (card.refusal) return refusalOf(card.refusal);
 
-  const r = await vote(entryId, phone, installId, value);
+  const r = await vote(entryId, card.raw, installId, value);
   if (r === "bad_target") return refusal("У этого поля нет номера — оценивать нечего.");
   // ⚠️ Итог на карточке знает только сервер: он один считает строки `crowd.karma`.
   //
@@ -83,7 +84,7 @@ export async function POST(request: Request) {
   // сам — и считал по памяти о своём голосе, которая стоило один раз разойтись с базой
   // (обрыв связи в момент голосования, недоступное хранилище), как на карточке оставался
   // «+1», которого в базе нет. Разбор — `lib/karma-client.ts`.
-  const tally = await karmaTally(entryId, phoneKey(phone));
+  const tally = await karmaTally(entryId, card.key);
   // ⚠️ Форма ответа — у владельца (`KarmaAnswer`, `lib/karma.ts`), и роут НАЗЫВАЕТ её:
   // иначе ответ и форма разошлись бы, а TypeScript проверил бы ответ по копии у
   // потребителя, а не по той, которую сервер шлёт на самом деле.
