@@ -9,6 +9,10 @@ import { trackRefusal, type TrackAnswer } from "@/lib/track-answer";
 import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
 import type { TrackPoint } from "@/lib/track-crypto";
 import { refusal, refusalOf } from "@/lib/refusal";
+// ⚠️ Причины отказа, которые повторяются в роутах, — у ВЛАДЕЛЬЦА
+// (`lib/refusal-reasons.ts`): слова и код ответа названы там, а здесь роут берёт причину
+// целиком (`refusalOf`) — и забыть код уже нельзя.
+import { BAD_REQUEST, UNKNOWN_ACTION } from "@/lib/refusal-reasons";
 
 // Запись поездки — один эндпоинт на все действия, а не маршрут на каждое.
 //
@@ -100,7 +104,7 @@ export async function POST(request: Request) {
   // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
   // валидный JSON, и `body.action` бросал `TypeError` наружу пятисоткой.
   const body = await readJsonBody(request);
-  if (!body) return bad("Неверный запрос.");
+  if (!body) return refusalOf(BAD_REQUEST);
 
   const action = body.action;
 
@@ -240,5 +244,5 @@ export async function POST(request: Request) {
     return done ? answer({ ok: true }) : tripNotFound();
   }
 
-  return bad("Неизвестное действие.");
+  return refusalOf(UNKNOWN_ACTION);
 }

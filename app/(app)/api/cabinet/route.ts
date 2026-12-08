@@ -10,7 +10,26 @@ import {
 import { commentEntryId, commentsReady, demandByOwner, hideByStaff, restoreByStaff } from "@/lib/comments";
 import { idOf, readJsonBody } from "@/lib/request-input";
 import { MAX_WORKERS } from "@/lib/form-limits";
-import { refusal } from "@/lib/refusal";
+import { refusal, refusalOf } from "@/lib/refusal";
+// ⚠️ Причины отказа, которые повторяются в роутах, — у ВЛАДЕЛЬЦА
+// (`lib/refusal-reasons.ts`): слова и код ответа названы там, а здесь роут берёт причину
+// целиком (`refusalOf`) — и забыть код уже нельзя.
+import {
+  BAD_REQUEST,
+  CABINET_UNAVAILABLE,
+  CLAIM_NOT_FOUND,
+  COMMENT_NOT_FOUND,
+  COMMENTS_UNAVAILABLE,
+  EDIT_NOT_FOUND,
+  LOGIN_REQUIRED,
+  NEED_CARD_ID,
+  NEED_COMMENT_ID,
+  NOT_YOUR_CARD,
+  NOT_YOUR_COMMENT,
+  STAFF_ONLY,
+  UNKNOWN_ACTION,
+  WORKER_NOT_FOUND,
+} from "@/lib/refusal-reasons";
 import type { CabinetAnswer, DemandAnswer, EditAnswer } from "@/lib/cabinet-answer";
 import { payloadInstance } from "@/lib/payload-instance";
 import { readSession } from "@/lib/session";
@@ -66,8 +85,8 @@ export async function POST(request: Request) {
   // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
   // валидный JSON, и `body.id` бросал `TypeError` наружу пятисоткой.
   const body = await readJsonBody(request);
-  if (!body) return refusal("Неверный запрос.");
-  if (!(await marketReady())) return refusal("Кабинеты пока недоступны.", 503);
+  if (!body) return refusalOf(BAD_REQUEST);
+  if (!(await marketReady())) return refusalOf(CABINET_UNAVAILABLE);
 
   // ⚠️ Экземпляр Payload — у владельца (`payloadInstance`, `lib/payload-instance.ts`): правило
   // было написано в семнадцати местах, и здесь оно было своим.
@@ -76,13 +95,13 @@ export async function POST(request: Request) {
   // в десяти местах. Политика СТРОГАЯ: ошибка чтения сессии уходит наверх (пятисотка), а не
   // «нужно войти» — как и раньше в этом роуте.
   const user = await readSession(payload, request.headers);
-  if (!user) return refusal("Нужно войти.", 401);
+  if (!user) return refusalOf(LOGIN_REQUIRED);
   const userId = Number(user.id);
   const id = idOf(body.id);
 
   switch (body.action) {
     case "card": {
-      if (id === null) return refusal("Нужен id карточки.");
+      if (id === null) return refusalOf(NEED_CARD_ID);
       const patch: CardPatch = {
         description: typeof body.description === "string" ? body.description : undefined,
         address: typeof body.address === "string" ? body.address : undefined,
@@ -95,7 +114,7 @@ export async function POST(request: Request) {
           : undefined,
       };
       const r = await updateOwnCard(payload, userId, id, patch);
-      if (!r.ok) return refusal("Это не ваша карточка.", 403);
+      if (!r.ok) return refusalOf(NOT_YOUR_CARD);
       // ⚠️ Ответ говорит, что СОХРАНИЛОСЬ: правило «какая строка считается ценой» отбрасывает
       // строку без заполненной части (у карточки оба поля обязательны), и прежде владелец
       // видел «Сохранено» при пропавших ценах. Теперь сервер возвращает, что сохранил и
@@ -110,12 +129,12 @@ export async function POST(request: Request) {
     }
     case "worker_add":
     case "worker_remove": {
-      if (id === null) return refusal("Нужен id карточки.");
+      if (id === null) return refusalOf(NEED_CARD_ID);
       // ⚠️ «Моя ли карточка?» решает ПРАВИЛО владельца (`ownsEntry` → `isOwnCard`,
       // `lib/entry-owner.ts`), а не список. Раньше здесь читался весь список «моих
       // карточек» (`ownedEntries`) и сравнивался он сам: то есть один вопрос получал два
       // ответа, а вопрос про ОДНУ карточку стоил чтения ВСЕХ карточек владельца.
-      if (!(await ownsEntry(payload, userId, id))) return refusal("Это не ваша карточка.", 403);
+      if (!(await ownsEntry(payload, userId, id))) return refusalOf(NOT_YOUR_CARD);
       if (body.action === "worker_add") {
         const w = await addWorker(id, typeof body.name === "string" ? body.name : "");
         // ⚠️ Потолок работников — общим правилом (`MAX_WORKERS`, `lib/form-limits.ts`).
@@ -130,25 +149,25 @@ export async function POST(request: Request) {
       // любого не-числа, и запрос падал необработанно: вместо 404 человек получал 500.
       const workerId = idOf(body.workerId);
       if (workerId === null) {
-        return refusal("Работник не найден.", 404);
+        return refusalOf(WORKER_NOT_FOUND);
       }
       const ok = await removeWorker(id, workerId);
-      return ok ? answer({ ok: true }) : refusal("Работник не найден.", 404);
+      return ok ? answer({ ok: true }) : refusalOf(WORKER_NOT_FOUND);
     }
     case "approve":
     case "reject": {
-      if (user.role !== "superadmin") return refusal("Только персонал.", 403);
+      if (user.role !== "superadmin") return refusalOf(STAFF_ONLY);
       if (id === null) return refusal("Нужен id заявки.");
       if (body.action === "reject") {
         const done = await rejectClaim(id);
-        return done ? answer({ ok: true }) : refusal("Заявка не найдена.", 404);
+        return done ? answer({ ok: true }) : refusalOf(CLAIM_NOT_FOUND);
       }
       // Четыре исхода, и их нельзя сливать в один: «не найдена» — это пустая очередь,
       // «у карточки уже есть владелец» — это отказ по существу, и сказать «заявка не
       // найдена» значило бы отправить персонала искать несуществующее, а «запись удалена»
       // — это запись справочника, которой больше нет.
       const r = await approveClaim(payload, id);
-      if (r === "no_claim") return refusal("Заявка не найдена.", 404);
+      if (r === "no_claim") return refusalOf(CLAIM_NOT_FOUND);
       if (r === "taken") {
         return refusal("У этой карточки уже есть владелец — заявку подтвердить нельзя.", 409);
       }
@@ -161,16 +180,16 @@ export async function POST(request: Request) {
     }
     case "edit_approve":
     case "edit_reject": {
-      if (user.role !== "superadmin") return refusal("Только персонал.", 403);
+      if (user.role !== "superadmin") return refusalOf(STAFF_ONLY);
       if (id === null) return refusal("Нужен id правки.");
       if (!(await entryEditsReady())) return refusal("Очередь правок пока недоступна.", 503);
       if (body.action === "edit_reject") {
         return (await rejectEntryEdit(id))
           ? editAnswer({ ok: true, result: "rejected" })
-          : refusal("Правка не найдена.", 404);
+          : refusalOf(EDIT_NOT_FOUND);
       }
       const r = await approveEntryEdit(payload, id);
-      if (r === "not_found") return refusal("Правка не найдена.", 404);
+      if (r === "not_found") return refusalOf(EDIT_NOT_FOUND);
       if (r === "full") {
         return refusal(`У карточки уже ${MAX_PHONES_PER_ENTRY} номеров — поправьте её в админке.`, 409);
       }
@@ -178,17 +197,17 @@ export async function POST(request: Request) {
     }
     case "comment_hide":
     case "comment_restore": {
-      if (user.role !== "superadmin") return refusal("Только персонал.", 403);
-      if (id === null) return refusal("Нужен id комментария.");
-      if (!(await commentsReady())) return refusal("Комментарии пока недоступны.", 503);
+      if (user.role !== "superadmin") return refusalOf(STAFF_ONLY);
+      if (id === null) return refusalOf(NEED_COMMENT_ID);
+      if (!(await commentsReady())) return refusalOf(COMMENTS_UNAVAILABLE);
       const ok = body.action === "comment_hide" ? await hideByStaff(id) : await restoreByStaff(id);
-      return ok ? answer({ ok: true }) : refusal("Комментарий не найден.", 404);
+      return ok ? answer({ ok: true }) : refusalOf(COMMENT_NOT_FOUND);
     }
     case "comment_demand": {
       // Требование — владельцу карточки, и только о своей: сверка по owner_id, как у
       // остальных действий владельца. Исход возвращается всегда, а не молчаливое ok.
-      if (id === null) return refusal("Нужен id комментария.");
-      if (!(await commentsReady())) return refusal("Комментарии пока недоступны.", 503);
+      if (id === null) return refusalOf(NEED_COMMENT_ID);
+      if (!(await commentsReady())) return refusalOf(COMMENTS_UNAVAILABLE);
       // ⚠️ Вопрос «моя ли карточка?» решает ПРАВИЛО владельца (`ownsEntry` →
       // `isOwnCard`, `lib/entry-owner.ts`). Раньше кабинет отвечал на него СПИСКОМ своих
       // карточек и сравнивал сам, а правило имело два ответа: список здесь и сравнение
@@ -201,17 +220,17 @@ export async function POST(request: Request) {
         const mine = await ownedEntries(payload, userId);
         return mine.length === 0
           ? refusal("У вас нет карточек.", 403)
-          : refusal("Это не комментарий о вашей карточке.", 404);
+          : refusalOf(NOT_YOUR_COMMENT);
       };
       const entryId = await commentEntryId(id);
       if (entryId === null) return refuse();
       if (!(await ownsEntry(payload, userId, entryId))) return refuse();
       const r = await demandByOwner(entryId, id);
       return r === "not_found"
-        ? refusal("Это не комментарий о вашей карточке.", 404)
+        ? refusalOf(NOT_YOUR_COMMENT)
         : demandAnswer({ ok: true, result: r });
     }
     default:
-      return refusal("Неизвестное действие.");
+      return refusalOf(UNKNOWN_ACTION);
   }
 }

@@ -7,7 +7,17 @@ import { isOwnCard } from "@/lib/entry-owner";
 import { sessionUserId } from "@/lib/session";
 import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
 import { MAX_STARS, MIN_STARS } from "@/lib/form-limits";
-import { refusal } from "@/lib/refusal";
+import { refusal, refusalOf } from "@/lib/refusal";
+// ⚠️ Причины отказа, которые повторяются в роутах, — у ВЛАДЕЛЬЦА
+// (`lib/refusal-reasons.ts`): слова и код ответа названы там, а здесь роут берёт причину
+// целиком (`refusalOf`) — и забыть код уже нельзя.
+import {
+  BAD_REQUEST,
+  CARD_NOT_FOUND,
+  NEED_ENTRY_AND_INSTALL,
+  RATE_LIMITED,
+  RATINGS_UNAVAILABLE,
+} from "@/lib/refusal-reasons";
 
 // Звёзды бизнесу или его работнику (спринт 9). Тело: { entryId, workerId?, stars, installId }.
 // Анонимно — решение владельца 2026-09-10; один голос на устройство в день — первичный ключ.
@@ -21,7 +31,7 @@ export async function POST(request: Request) {
   // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
   // валидный JSON, и `body.entryId` бросал `TypeError` наружу пятисоткой.
   const body = await readJsonBody(request);
-  if (!body) return refusal("Неверный запрос.");
+  if (!body) return refusalOf(BAD_REQUEST);
   const entryId = idOf(body.entryId);
   // Работник: любое НЕПРИГОДНОЕ значение — как «работника нет» (0 = голос за фирму).
   // Значение вне диапазона int4 раньше доходило до базы и роняло запрос.
@@ -29,7 +39,7 @@ export async function POST(request: Request) {
   const workerId = rawWorkerId !== null && rawWorkerId > 0 ? rawWorkerId : 0;
   const stars = typeof body.stars === "number" ? body.stars : NaN;
   const installId = installIdOf(body.installId);
-  if (entryId === null || installId === null) return refusal("Нужны entryId и installId.");
+  if (entryId === null || installId === null) return refusalOf(NEED_ENTRY_AND_INSTALL);
 
   // Потолка не было: каждый POST идёт в пул соединений, общий с приёмом трасс. Ключ —
   // ресурс, а не клиент (адресов посетителей приложение намеренно не читает).
@@ -39,14 +49,14 @@ export async function POST(request: Request) {
   // 30 запросов в минуту к произвольному целому числу выжигали лимит чужой карточки, а
   // её посетитель получал 429. Общий (сайтовый) потолок стоит раньше и списывается всегда.
   if (limitedSite("rate:all", 300, 60 * 60_000)) {
-    return refusal("Слишком часто — попробуйте позже.", 429);
+    return refusalOf(RATE_LIMITED);
   }
 
-  if (!(await ratingsReady())) return refusal("Оценки пока недоступны.", 503);
+  if (!(await ratingsReady())) return refusalOf(RATINGS_UNAVAILABLE);
 
   const charged = await chargeCardBudget("rate", entryId, 30, () => publishedEntry(entryId));
-  if (charged.over) return refusal("Слишком часто — попробуйте позже.", 429);
-  if (!charged.card) return refusal("Номер не найден.", 404);
+  if (charged.over) return refusalOf(RATE_LIMITED);
+  if (!charged.card) return refusalOf(CARD_NOT_FOUND);
   const entry = charged.card;
   if (!entry.owner) return refusal("Оценивать можно только бизнес с кабинетом.", 409);
 
