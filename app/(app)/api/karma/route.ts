@@ -10,6 +10,16 @@ import { limitedSite } from "@/lib/rate-limit";
 import { cardPhoneOf } from "@/lib/entry-phones";
 import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
 import { refusal, refusalOf } from "@/lib/refusal";
+// ⚠️ Причины отказа, которые повторяются в роутах, — у ВЛАДЕЛЬЦА
+// (`lib/refusal-reasons.ts`): слова и код ответа названы там, а здесь роут берёт причину
+// целиком (`refusalOf`) — и забыть код уже нельзя.
+import {
+  BAD_REQUEST,
+  CARD_NOT_FOUND,
+  NEED_ENTRY_AND_INSTALL,
+  RATE_LIMITED,
+  RATINGS_UNAVAILABLE,
+} from "@/lib/refusal-reasons";
 
 // Карма: { entryId, phone?, value: 1 | -1, installId }.
 //
@@ -34,7 +44,7 @@ export async function POST(request: Request) {
   // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
   // валидный JSON, и `body.entryId` бросал `TypeError` наружу пятисоткой.
   const body = await readJsonBody(request);
-  if (!body) return refusal("Неверный запрос.");
+  if (!body) return refusalOf(BAD_REQUEST);
 
   const entryId = idOf(body.entryId);
   const installId = installIdOf(body.installId);
@@ -42,7 +52,7 @@ export async function POST(request: Request) {
   const value: Vote | null = body.value === 1 ? 1 : body.value === -1 ? -1 : null;
 
   if (entryId === null || installId === null) {
-    return refusal("Нужны entryId и installId.");
+    return refusalOf(NEED_ENTRY_AND_INSTALL);
   }
   if (value === null) return refusal("Голос — только +1 или −1.");
   // ⚠️ Потолок карточки — ПОСЛЕ того, как карточка подтверждена (общее правило —
@@ -55,13 +65,13 @@ export async function POST(request: Request) {
   // сайт от нагрузки, а не карточку от чужих запросов. Раньше он стоял в одной строке с
   // карточным, и короткое замыкание съедало его при превышении карточного.
   if (limitedSite("karma:all", 900, 60 * 60_000)) {
-    return refusal("Слишком часто — попробуйте позже.", 429);
+    return refusalOf(RATE_LIMITED);
   }
-  if (!(await karmaReady())) return refusal("Оценки пока недоступны.", 503);
+  if (!(await karmaReady())) return refusalOf(RATINGS_UNAVAILABLE);
 
   const charged = await chargeCardBudget("karma", entryId, 120, () => publishedEntry(entryId));
-  if (charged.over) return refusal("Слишком часто — попробуйте позже.", 429);
-  if (!charged.card) return refusal("Номер не найден.", 404);
+  if (charged.over) return refusalOf(RATE_LIMITED);
+  if (!charged.card) return refusalOf(CARD_NOT_FOUND);
   const entry = charged.card;
 
   // Ключ номера приходит из тела, а раньше только нормализовался: любую строку с цифрой

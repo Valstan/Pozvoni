@@ -51,10 +51,37 @@ import { addressToSend } from "../lib/address-pick.ts";
 // карточки» было написано в шести местах, и каждая копия отвечала по-своему.
 import { cardPhoneKeys, cardPhoneOf, entryPhones, isPhoneOnCard } from "../lib/entry-phones.ts";
 import { readJsonBody } from "../lib/request-input.ts";
-import { errorText, readAnswerBody } from "../lib/answer.ts";
+import { errorText, readAnswerBody, refusalBody } from "../lib/answer.ts";
 import { readMessages, readShare, readShares, readTripHandle, trackRefusal, TRIP_NOT_FOUND } from "../lib/track-answer.ts";
 import { SHARE_NO_REASON, SHARE_REVOKED, shareRefusal, shareRefusalFor } from "../lib/share-answer.ts";
 import { chatRefusal } from "../lib/chat-answer.ts";
+// ⚠️ Причины отказа, которые повторялись в роутах, — у ВЛАДЕЛЬЦА
+// (`lib/refusal-reasons.ts`): раньше слова и код каждой причины были написаны в семидесяти
+// местах, и код ответа стоял вторым аргументом — его можно было забыть.
+import {
+  BAD_REQUEST,
+  CABINET_UNAVAILABLE,
+  CARD_NOT_FOUND,
+  CARD_NOT_FOUND_IN_COMMENTS,
+  CLAIM_NOT_FOUND,
+  COMMENT_NOT_FOUND,
+  COMMENTS_LIMITED,
+  COMMENTS_UNAVAILABLE,
+  EDIT_NOT_FOUND,
+  LOGIN_REQUIRED,
+  NEED_CARD_ID,
+  NEED_COMMENT_ID,
+  NEED_ENTRY_AND_INSTALL,
+  NEED_ENTRY_ID,
+  NOT_YOUR_CARD,
+  NOT_YOUR_COMMENT,
+  ORDER_LIMITED,
+  RATE_LIMITED,
+  RATINGS_UNAVAILABLE,
+  STAFF_ONLY,
+  UNKNOWN_ACTION,
+  WORKER_NOT_FOUND,
+} from "../lib/refusal-reasons.ts";
 
 let failed = 0;
 const ok = (m) => console.log(`✓ ${m}`);
@@ -1985,6 +2012,75 @@ function foreignBus() {
   eq(isPhoneOnCard("+7 999 000-00-00", card), false, "чужого номера у неё нет");
   eq(isPhoneOnCard("", card), false, "пустая строка — не «номер у неё уже есть»");
   eq(isPhoneOnCard("   ", card), false, "пробелы — тоже не номер");
+}
+
+// ── Причины отказа: прежние слова и прежние коды ────────────────────────────────────────
+//
+// ⚠️ Что здесь (промт КАРМАНА #1480). Причины отказа, которые ПОВТОРЯЛИСЬ в роутах, названы
+// у владельца (`lib/refusal-reasons.ts`): раньше одно и то же было написано в семидесяти
+// местах, а код ответа стоял рядом со словами вторым аргументом — и его можно было забыть
+// (у сборщика `refusal` умолчание 400, то есть причина «карточки нет» тихо стала бы «плохим
+// запросом»).
+//
+// ⚠️ Проверка — НАСТЯЩИМИ причинами владельца, а не разбором исходника: и слова, и код —
+// это то самое, что уходит человеку. Ожидания ниже — то, что отвечали ПРЕЖДНИЕ копии
+// правила: функциональность не убыла.
+//
+// ⚠️ Ожидания лежат здесь как ДАННЫЕ (тот же приём, что в §5.51 гейта `check:brain`): правая
+// сторона — «как было», левая — «как стало». Слова здесь и у владельца дублируются намеренно:
+// иначе проверка была бы «владелец равен владельцу», а не «человек читает то же, что раньше».
+{
+  const reasons = [
+    { r: BAD_REQUEST, status: 400, text: "Неверный запрос." },
+    { r: RATE_LIMITED, status: 429, text: "Слишком часто — попробуйте позже." },
+    { r: CARD_NOT_FOUND, status: 404, text: "Номер не найден." },
+    { r: NEED_ENTRY_AND_INSTALL, status: 400, text: "Нужны entryId и installId." },
+    { r: NEED_ENTRY_ID, status: 400, text: "Нужен entryId." },
+    { r: UNKNOWN_ACTION, status: 400, text: "Неизвестное действие." },
+    { r: COMMENTS_UNAVAILABLE, status: 503, text: "Комментарии пока недоступны." },
+    { r: CABINET_UNAVAILABLE, status: 503, text: "Кабинеты пока недоступны." },
+    { r: RATINGS_UNAVAILABLE, status: 503, text: "Оценки пока недоступны." },
+    { r: LOGIN_REQUIRED, status: 401, text: "Нужно войти." },
+    { r: ORDER_LIMITED, status: 429, text: "Слишком много вызовов подряд — позвоните по номеру." },
+    { r: STAFF_ONLY, status: 403, text: "Только персонал." },
+    { r: NEED_CARD_ID, status: 400, text: "Нужен id карточки." },
+    { r: NOT_YOUR_CARD, status: 403, text: "Это не ваша карточка." },
+    { r: WORKER_NOT_FOUND, status: 404, text: "Работник не найден." },
+    { r: CLAIM_NOT_FOUND, status: 404, text: "Заявка не найдена." },
+    { r: EDIT_NOT_FOUND, status: 404, text: "Правка не найдена." },
+    { r: NEED_COMMENT_ID, status: 400, text: "Нужен id комментария." },
+    { r: NOT_YOUR_COMMENT, status: 404, text: "Это не комментарий о вашей карточке." },
+    { r: COMMENT_NOT_FOUND, status: 404, text: "Комментарий не найден." },
+    { r: CARD_NOT_FOUND_IN_COMMENTS, status: 404, text: "Карточка не найдена." },
+    { r: COMMENTS_LIMITED, status: 429, text: "Слишком много комментариев подряд — попробуйте позже." },
+  ];
+
+  // 1. Прежние слова и прежние коды — у каждой причины.
+  for (const { r, status, text } of reasons) {
+    eq(r.status, status, `код ответа прежний: «${text}»`);
+    eq(r.text, text, `слова прежние: «${text}»`);
+  }
+
+  // 2. Тело отказа — прежнее: одно поле `error`, строкой.
+  //
+  // ⚠️ Раньше роут слал `NextResponse.json({ error: m })` — тело собиралось руками. Теперь его
+  // собирает форма владельца (`refusalBody`, `lib/answer.ts`), и человек читает ровно то же.
+  for (const { r, text } of reasons) {
+    eq(JSON.stringify(refusalBody(r.text)), JSON.stringify({ error: text }), `тело отказа прежнее: «${text}»`);
+  }
+
+  // 3. Одна причина — один набор слов: две причины с одними словами — это одна причина под
+  //    двумя именами, и правка одной ничего не сказала бы другой.
+  const texts = reasons.map((x) => x.text);
+  eq(new Set(texts).size, texts.length, "слова у причин разные — ни одна причина не сказана дважды");
+
+  // 4. Расхождения, которые мы НЕ трогали, — остались расхождениями: слова прежние, и решение
+  //    за владельцем.
+  //
+  // ⚠️ Это УДЕРЖАНИЕ состояния, а не проверка правила: пока владелец не выбрал слово, человек
+  // читает то, что читал раньше. Проверка падает, если кто-то подменит слово молча.
+  eq(CARD_NOT_FOUND.text === CARD_NOT_FOUND_IN_COMMENTS.text, false, "«карточки нет»: слова прежние, расхождение ждёт владельца");
+  eq(RATE_LIMITED.text === COMMENTS_LIMITED.text, false, "«потолок исчерпан»: слова прежние, расхождение ждёт владельца");
 }
 
 if (failed > 0) {

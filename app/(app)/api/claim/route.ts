@@ -3,7 +3,17 @@ import { createClaim, marketReady, type ClaimAnswer } from "@/lib/market";
 import { limited } from "@/lib/rate-limit";
 import { publishedEntry } from "@/lib/published-entry";
 import { idOf, readJsonBody } from "@/lib/request-input";
-import { refusal } from "@/lib/refusal";
+import { refusal, refusalOf } from "@/lib/refusal";
+// ⚠️ Причины отказа, которые повторяются в роутах, — у ВЛАДЕЛЬЦА
+// (`lib/refusal-reasons.ts`): слова и код ответа названы там, а здесь роут берёт причину
+// целиком (`refusalOf`) — и забыть код уже нельзя.
+import {
+  BAD_REQUEST,
+  CABINET_UNAVAILABLE,
+  CARD_NOT_FOUND,
+  LOGIN_REQUIRED,
+  NEED_ENTRY_ID,
+} from "@/lib/refusal-reasons";
 import { sessionUser } from "@/lib/session";
 // «Это мой бизнес»: заявка от вошедшего посетителя на опубликованную запись.
 // Подтверждает персонал звонком (см. lib/market-ddl.ts). Тело: { entryId }.
@@ -29,16 +39,16 @@ export async function POST(request: Request) {
   // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
   // валидный JSON, и `body.entryId` бросал `TypeError` наружу пятисоткой.
   const body = await readJsonBody(request);
-  if (!body) return refusal("Неверный запрос.");
+  if (!body) return refusalOf(BAD_REQUEST);
   const entryId = idOf(body.entryId);
-  if (entryId === null) return refusal("Нужен entryId.");
-  if (!(await marketReady())) return refusal("Кабинеты пока недоступны.", 503);
+  if (entryId === null) return refusalOf(NEED_ENTRY_ID);
+  if (!(await marketReady())) return refusalOf(CABINET_UNAVAILABLE);
 
   // ⚠️ «Кто пришёл» — у владельца (`sessionUser`, `lib/session.ts`): правило было написано в
   // десяти местах, и здесь оно было своим. Политика СТРОГАЯ: ошибка чтения сессии уходит
   // наверх (пятисотка), а не «нужно войти» — как и раньше в этом роуте.
   const user = await sessionUser(request.headers);
-  if (!user) return refusal("Нужно войти.", 401);
+  if (!user) return refusalOf(LOGIN_REQUIRED);
 
   // Потолок: заявка подаётся сессией без роли, а сессия бесплатна и заводится автоматически.
   // Без него один человек оставлял заявку на каждую опубликованную карточку без владельца,
@@ -54,7 +64,7 @@ export async function POST(request: Request) {
   // копия была одна: правило «опубликовано» живёт в access-правиле коллекции, и вторая
   // его копия опаснее всего там, где её никто не видит.
   const entry = await publishedEntry(entryId);
-  if (!entry) return refusal("Номер не найден.", 404);
+  if (!entry) return refusalOf(CARD_NOT_FOUND);
   if (entry.owner) return refusal("У этой карточки уже есть владелец.", 409);
 
   const r = await createClaim(entryId, Number(user.id));

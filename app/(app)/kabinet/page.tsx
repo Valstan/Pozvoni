@@ -18,6 +18,11 @@ import {
 // ⚠️ Срок жизни скрытого комментария — у владельца сроков (`lib/retention-limits.ts`): его
 // называет человек в кабинете, и регламент гасит скрытое по тому же числу.
 import { HIDDEN_RETENTION_DAYS } from "@/lib/retention-limits";
+// ⚠️ Слова причины отказа — у ВЛАДЕЛЬЦА (`lib/refusal-reasons.ts`). Здесь они были второй
+// копией: страница показывала «Кабинеты пока недоступны.», и сервер отвечал теми же
+// словами, — то есть одна причина жила в двух местах, и правка одного места ничего не
+// говорила другому.
+import { CABINET_UNAVAILABLE } from "@/lib/refusal-reasons";
 
 // Кабинет (спринт 8). Одна страница, два лица по роли:
 //  - бизнес (владелец записи): своя карточка, вызовы с адресом и (с 2026-09-10) все
@@ -76,7 +81,7 @@ export default async function KabinetPage() {
         </p>
       )}
 
-      {user && !ready && <p className="page-sub">Кабинеты пока недоступны.</p>}
+      {user && !ready && <p className="page-sub">{CABINET_UNAVAILABLE.text}</p>}
 
       {user && ready && user.role === "superadmin" && (
         <>

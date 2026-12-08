@@ -14,7 +14,11 @@ import {
   MAX_PHONE,
   MAX_SUGGEST_PHONES,
 } from "@/lib/form-limits";
-import { refusal } from "@/lib/refusal";
+import { refusal, refusalOf } from "@/lib/refusal";
+// ⚠️ Причины отказа, которые повторяются в роутах, — у ВЛАДЕЛЬЦА
+// (`lib/refusal-reasons.ts`): слова и код ответа названы там, а здесь роут берёт причину
+// целиком (`refusalOf`) — и забыть код уже нельзя.
+import { BAD_REQUEST } from "@/lib/refusal-reasons";
 import { payloadInstance } from "@/lib/payload-instance";
 
 // Приём предложений в справочник от посетителей.
@@ -83,7 +87,7 @@ export async function POST(request: Request) {
   // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
   // валидный JSON, и `body.name` бросал `TypeError` наружу пятисоткой.
   const body = await readJsonBody(request);
-  if (!body) return refusal("Неверный запрос.");
+  if (!body) return refusalOf(BAD_REQUEST);
 
   // Honeypot: поле, которое человек не видит и не заполняет. Боты заполняют. Правило одно
   // на продукт — `honeypotFilled` (`lib/request-input.ts`); здесь оно было второй копией.

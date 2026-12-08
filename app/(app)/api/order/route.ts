@@ -7,7 +7,16 @@ import { HONEYPOT_FIELD, idOf, honeypotFilled, readJsonBody, textOf } from "@/li
 import { phoneAccepted, MIN_DIGITS_CALLBACK } from "@/lib/phone-key";
 import { callLat, callLng } from "@/lib/region";
 import { MAX_ADDRESS, MAX_NOTE, MAX_PHONE } from "@/lib/form-limits";
-import { refusal } from "@/lib/refusal";
+import { refusal, refusalOf } from "@/lib/refusal";
+// ⚠️ Причины отказа, которые повторяются в роутах, — у ВЛАДЕЛЬЦА
+// (`lib/refusal-reasons.ts`): слова и код ответа названы там, а здесь роут берёт причину
+// целиком (`refusalOf`) — и забыть код уже нельзя.
+import {
+  BAD_REQUEST,
+  CARD_NOT_FOUND,
+  NEED_ENTRY_ID,
+  ORDER_LIMITED,
+} from "@/lib/refusal-reasons";
 import { sessionUserId } from "@/lib/session";
 
 // Вызов из приложения с адресом (спринт 8, п.3): «звонит и сразу свой адрес вводил».
@@ -38,7 +47,7 @@ export async function POST(request: Request) {
   // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
   // валидный JSON, и `body.entryId` бросал `TypeError` наружу пятисоткой.
   const body = await readJsonBody(request);
-  if (!body) return refusal("Неверный запрос.");
+  if (!body) return refusalOf(BAD_REQUEST);
   // Honeypot: поле, которое человек не видит. Правило одно на продукт — `honeypotFilled`
   // (`lib/request-input.ts`); здесь оно было второй копией. Имя поля — тоже у владельца
   // (`HONEYPOT_FIELD`): форма рисует поле под тем же именем, и разойтись они могут только
@@ -56,7 +65,7 @@ export async function POST(request: Request) {
   // и своя копия чисел в роуте разошлась бы с ним молча.
   const lat = callLat(body.lat);
   const lng = callLng(body.lng);
-  if (entryId === null) return refusal("Нужен entryId.");
+  if (entryId === null) return refusalOf(NEED_ENTRY_ID);
   if (address.length < 3) return refusal("Нужен адрес.");
   // ⚠️ «Телефон ли это» — общее правило (`phoneAccepted`, `lib/phone-key.ts`): и форма, и
   // длина в одном месте. Проверка была «есть ли цифры и хватает ли их», а вопрос был
@@ -80,7 +89,7 @@ export async function POST(request: Request) {
   // полок того же назначения (`sig:all`, 600 в час): потолок должен быть выше любого живого
   // потока и ниже, чтобы флуд не прошёл.
   if (limitedSite("order:all", 600, 60 * 60_000)) {
-    return refusal("Слишком много вызовов подряд — позвоните по номеру.", 429);
+    return refusalOf(ORDER_LIMITED);
   }
   if (!(await marketReady())) return refusal("Вызовы пока недоступны.", 503);
 
@@ -93,8 +102,8 @@ export async function POST(request: Request) {
   // 20 запросов подряд к произвольному целому числу выжигали лимит чужой карточки — а её
   // посетитель получал 429 и не мог вызвать бизнес.
   const charged = await chargeCardBudget("order", entryId, 20, () => publishedEntry(entryId));
-  if (charged.over) return refusal("Слишком много вызовов подряд — позвоните по номеру.", 429);
-  if (!charged.card) return refusal("Номер не найден.", 404);
+  if (charged.over) return refusalOf(ORDER_LIMITED);
+  if (!charged.card) return refusalOf(CARD_NOT_FOUND);
   const entry = charged.card;
   // Вызов имеет смысл только туда, где его увидят: у карточки должен быть владелец.
   if (!entry.owner) return refusal("Этот бизнес пока не принимает вызовы из приложения — позвоните.", 409);

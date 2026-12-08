@@ -4,7 +4,17 @@ import { publishedEntry } from "@/lib/published-entry";
 import { chargeCardBudget } from "@/lib/card-limit";
 import { limitedSite } from "@/lib/rate-limit";
 import { idOf, installIdOf, readJsonBody } from "@/lib/request-input";
-import { refusal } from "@/lib/refusal";
+import { refusal, refusalOf } from "@/lib/refusal";
+// ⚠️ Причины отказа, которые повторяются в роутах, — у ВЛАДЕЛЬЦА
+// (`lib/refusal-reasons.ts`): слова и код ответа названы там, а здесь роут берёт причину
+// целиком (`refusalOf`) — и забыть код уже нельзя.
+import {
+  BAD_REQUEST,
+  CARD_NOT_FOUND,
+  NEED_ENTRY_AND_INSTALL,
+  RATE_LIMITED,
+  UNKNOWN_ACTION,
+} from "@/lib/refusal-reasons";
 
 // Краудсигналы: { action: "call" | "answer", entryId, installId, outcome?, priceMismatch? }
 //
@@ -28,12 +38,12 @@ export async function POST(request: Request) {
   // («Неверный запрос.»), а не падение. Приведение `as` было ложью: тело `null` —
   // валидный JSON, и `body.entryId` бросал `TypeError` наружу пятисоткой.
   const body = await readJsonBody(request);
-  if (!body) return refusal("Неверный запрос.");
+  if (!body) return refusalOf(BAD_REQUEST);
 
   const entryId = idOf(body.entryId);
   const installId = installIdOf(body.installId);
   if (entryId === null || installId === null) {
-    return refusal("Нужны entryId и installId.");
+    return refusalOf(NEED_ENTRY_AND_INSTALL);
   }
 
   // ⚠️ Потолка не было вовсе, и это стоило дороже, чем кажется: каждый POST идёт в пул
@@ -47,15 +57,15 @@ export async function POST(request: Request) {
   // её посетитель получал 429. Общий потолок стоит раньше и списывается всегда — он
   // защищает сайт от нагрузки.
   if (limitedSite("sig:all", 600, 60 * 60_000)) {
-    return refusal("Слишком часто — попробуйте позже.", 429);
+    return refusalOf(RATE_LIMITED);
   }
 
   if (!(await crowdReady())) return refusal("Сигналы пока недоступны.", 503);
 
   // Опубликованность проверяется теми же access-правилами, что и для всего мира.
   const charged = await chargeCardBudget("sig", entryId, 30, () => publishedEntry(entryId));
-  if (charged.over) return refusal("Слишком часто — попробуйте позже.", 429);
-  if (!charged.card) return refusal("Номер не найден.", 404);
+  if (charged.over) return refusalOf(RATE_LIMITED);
+  if (!charged.card) return refusalOf(CARD_NOT_FOUND);
 
   if (body.action === "call") {
     await recordCall(entryId, installId);
@@ -69,5 +79,5 @@ export async function POST(request: Request) {
     return answer({ ok: true });
   }
 
-  return refusal("Неизвестное действие.");
+  return refusalOf(UNKNOWN_ACTION);
 }
