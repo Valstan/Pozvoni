@@ -23,6 +23,10 @@ import { ratingsReady, ratingStats } from "@/lib/ratings";
 import { karmaReady, karmaStats } from "@/lib/karma";
 import { commentCounts, commentsReady } from "@/lib/comments";
 import { payloadInstance } from "@/lib/payload-instance";
+// ⚠️ Метаданные страницы с её каноническим адресом — у ВЛАДЕЛЬЦА (`pageMeta`,
+// `lib/page-meta.ts`): преже канонический адрес размазывался в метаданные руками в
+// четырёх страницах, и правка одной копии ничего не сказала бы остальным.
+import { pageMeta } from "@/lib/page-meta";
 
 // Главная зависит от домена (матрёшка, `lib/sites.ts`) и ходит в базу — пререндерить
 // нельзя ни то, ни другое.
@@ -33,14 +37,16 @@ export const dynamic = "force-dynamic";
 
 // Главная канонизирует сама себя (`siteCanonical`): общий canonical из layout
 // убран — он отправлял все страницы в дубликат главной (вскрытие 2026-10-07).
+//
+// ⚠️ Сборка метаданных — у владельца (`pageMeta`, `lib/page-meta.ts`): правило
+// «canonical — свой адрес страницы, и только на живом домене» было написано руками в
+// четырёх страницах одинаково.
 export async function generateMetadata(): Promise<Metadata> {
   const site = resolveSite((await headers()).get("host"));
-  const canonical = siteCanonical(site, "/");
-  return {
+  return pageMeta(site, "/", {
     title: site.metaTitle,
     description: site.tagline,
-    ...(canonical ? { alternates: { canonical } } : null),
-  };
+  });
 }
 
 export default async function Home() {
@@ -105,12 +111,17 @@ export default async function Home() {
   // Сущность сайта для поиска и нейроответов (C2, вето D-088 снято владельцем
   // 2026-10-03). Только то, что правда: имя лица, tagline, канонический адрес живого
   // домена, район покрытия. Соцсетей и sameAs нет — выдумывать ссылки нельзя.
+  //
+  // ⚠️ Адрес — у ВЛАДЕЛЬЦА (`siteCanonical`, `lib/sites.ts`): преже он собирался здесь
+  // руками вместе с собственной проверкой «домен живой», то есть правило «канонический
+  // адрес собирается руками» жило в трёх копиях.
+  const orgUrl = siteCanonical(site, "/");
   const orgLd = JSON.stringify({
     "@context": "https://schema.org",
     "@type": "Organization",
     name: site.title,
     description: site.tagline,
-    ...(site.live ? { url: `https://${site.host}/` } : {}),
+    ...(orgUrl ? { url: orgUrl } : {}),
     areaServed: "Малмыжский район",
   }).replace(/<\//g, "<\\/");
 

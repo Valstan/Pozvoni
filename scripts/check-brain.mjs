@@ -8251,6 +8251,298 @@ for (const g of LIMIT_GROUPS) {
   }
 }
 
+// ── 5.68 Канонический адрес страницы — у одного владельца ──────────────────────────────
+//
+// Что это за правило. «Канонический адрес страницы» — абсолютный адрес этой страницы на
+// этом лице матрёшки, и ТОЛЬКО на живом домене: незаведённому домену адрес не ставится
+// («ссылка на несуществующий хост хуже, чем её отсутствие»). Адрес живёт у владельца
+// (`siteCanonical`, `lib/sites.ts`), а размазывание его в метаданные — у второго владельца
+// (`pageMeta`, `lib/page-meta.ts`).
+//
+// ⚠️ Что было. Правило «канонический адрес собирается руками» жило в ТРЁХ копиях:
+// `app/sitemap.ts` (адрес страницы в карте сайта), `app/robots.ts` (адрес самой карты
+// сайта) и `app/(app)/page.tsx` (адрес организации в JSON-LD) — а размазывание его в
+// метаданные (`alternates: { canonical }`) — ещё в ЧЕТЫРЄХ страницах (`/`, `/nomera`,
+// `/kontakty`, `/dannye`). Итого семь мест, и ни одного гейта: правило «канонический адрес
+// страницы» не было названо ни в линзе, ни в списке примитивов, — то есть «правка в одном
+// месте ничего не скажет остальным» здесь было не гипотезой, а фактом.
+//
+// ⚠️ Чем это грозит. Канонический адрес — ответ на вопрос «какая страница настоящая».
+// Общий корневой canonical из layout отправлял `/nomera` и остальные страницы в дубликат
+// главной и душил их индексацию (вскрытие 2026-10-07). Правило стало важным само по
+// себе: стоило одному из семи мест взять чужой путь (или забыть правило вовсе) — и
+// страница снова сказала бы «я — главная».
+//
+// ⚠️ Проверка идёт по ВСЕМ файлам (тот же урок, что в §5.36, §5.38, §5.39 и §5.67): список
+// адресов закрытый — значит копия в восьмом месте прошла бы молча.
+//
+// 1. `alternates: { canonical }` встречается РОВНО ОДИН РАЗ — у владельца сборки
+//    метаданных (`lib/page-meta.ts`).
+// 2. В дереве `app/` нет НИ ОДНОГО `https://${` — ни страница, ни роут не собирают
+//    абсолютный адрес сами.
+// 3. `siteCanonical` определена один раз — в `lib/sites.ts`; `pageMeta` — один раз, в
+//    `lib/page-meta.ts`.
+// 4. Поведение прежнее: для каждого лица и каждого пути новая сборка даёт РОВНО то же
+//    тело, что давала прежняя сборка руками. Проверяется вызовом, а не чтением текста:
+//    гейт, который верил бы глазами, проверял бы сам себя.
+{
+  const CANON_OWNER = "lib/sites.ts";
+  const META_OWNER = "lib/page-meta.ts";
+  const problems = [];
+
+  // 1. Размазывание канонического адреса в метаданные — только у владельца.
+  {
+    const NEEDLE = "alternates: { canonical }";
+    let total = 0;
+    const where = [];
+    for (const [f, code] of codeByFile) {
+      const n = withoutTailComments(code).split(NEEDLE).length - 1;
+      if (n > 0) {
+        total += n;
+        where.push(`${f}×${n}`);
+      }
+    }
+    if (total === 1 && where[0].startsWith(`${META_OWNER}×`)) {
+      ok(`правило: канонический адрес в метаданных — размазывается один раз (${META_OWNER})`);
+    } else {
+      fail(
+        `правило: канонический адрес в метаданных — вхождений ${total} ` +
+          `(${where.join(", ") || "ни одного"}), ожидалось одно в ${META_OWNER}`,
+      );
+    }
+  }
+
+  // 2. В `app/` абсолютный адрес руками не собирается.
+  //
+  // ⚠️ Именно дерево `app/`, а не весь репозиторий: в `lib/` та же строка собирается
+  // ВЛАДЕЛЬЦАМИ ДРУГИХ правил — `siteHref` (ссылка на другое лицо матрёшки, с запасным
+  // адресом), `lib/request-origin.ts` (происхождение запроса) и `lib/oidc.ts` (адрес
+  // единого входа и redirect URI). Это разные правила, и у каждого свой владелец.
+  {
+    const NEEDLE = "https://${";
+    const where = [];
+    for (const [f, code] of codeByFile) {
+      if (!f.startsWith("app/")) continue;
+      const n = withoutTailComments(code).split(NEEDLE).length - 1;
+      if (n > 0) where.push(`${f}×${n}`);
+    }
+    if (where.length === 0) {
+      ok("правило: канонический адрес — в app/ ни одного адреса, собранного руками");
+    } else {
+      fail(`правило: канонический адрес — в app/ адрес собран руками: ${where.join(", ")}`);
+    }
+  }
+
+  // 3. Владельцы определены по одному разу.
+  for (const [name, owner] of [
+    ["siteCanonical", CANON_OWNER],
+    ["pageMeta", META_OWNER],
+  ]) {
+    const defined = [...codeByFile.entries()]
+      .filter(([, code]) => defOf(name).test(code))
+      .map(([f]) => f);
+    if (defined.length === 1 && defined[0] === owner) {
+      ok(`правило: канонический адрес — ${name} определён один раз (${owner})`);
+    } else {
+      fail(
+        `правило: канонический адрес — ${name} определён в ` +
+          `${defined.join(", ") || "нигде"}, ожидался только ${owner}`,
+      );
+    }
+  }
+
+  // 4. Поведение прежнее — проверкой вызова, а не чтением текста.
+  //
+  // ⚠️ Здесь гейт сравнивает НОВОЕ с ПРЕЖНИМ: прежние формы записаны ниже как есть, — и
+  // он требует, чтобы результат совпал ПОБАЙТОВО. Это и есть «функциональность не убыла»
+  // для этого правила, выраженная кодом, а не обещанием.
+  {
+    const sites = await import(pathToFileURL(path.join(ROOT, CANON_OWNER)).href);
+    const meta = await import(pathToFileURL(path.join(ROOT, META_OWNER)).href);
+    const { siteCanonical, siteHref, SITES, ROOT_SITE } = sites;
+    const { pageMeta } = meta;
+
+    const PATHS = ["/", "/nomera", "/kontakty", "/dannye"];
+    for (const site of SITES) {
+      for (const path of PATHS) {
+        const canonical = siteCanonical(site, path);
+        // Прежняя сборка руками — как было в страницах.
+        const before = JSON.stringify({
+          title: "T",
+          description: "D",
+          ...(canonical ? { alternates: { canonical } } : null),
+        });
+        // Новая сборка — у владельца.
+        const after = JSON.stringify(pageMeta(site, path, { title: "T", description: "D" }));
+        if (before !== after) {
+          problems.push(
+            `метаданные ${site.id}${path}: прежняя сборка ${before} и новая ${after} разошлись`,
+          );
+        }
+      }
+    }
+
+    // Карта сайта: прежний набор адресов и новый должны совпасть до адреса.
+    const PUBLIC_PATHS = ["/", "/nomera", "/dannye", "/pravila", "/kontakty"];
+    const beforeUrls = [];
+    for (const site of SITES) {
+      if (!site.live) continue;
+      for (const path of PUBLIC_PATHS) beforeUrls.push(`https://${site.host}${path}`);
+    }
+    const afterUrls = [];
+    for (const site of SITES) {
+      for (const path of PUBLIC_PATHS) {
+        const url = siteCanonical(site, path);
+        if (!url) continue;
+        afterUrls.push(url);
+      }
+    }
+    if (JSON.stringify(beforeUrls) !== JSON.stringify(afterUrls)) {
+      problems.push(
+        `карта сайта: прежний набор (${beforeUrls.length}) и новый (${afterUrls.length}) разошлись`,
+      );
+    }
+
+    // Адрес карты сайта в robots.txt.
+    const robotsBefore = `https://${ROOT_SITE.host}/sitemap.xml`;
+    const robotsAfter = siteCanonical(ROOT_SITE, "/sitemap.xml");
+    if (robotsBefore !== robotsAfter) {
+      problems.push(`robots.txt: прежний адрес карты ${robotsBefore} и новый ${robotsAfter} разошлись`);
+    }
+
+    // Адрес организации в JSON-LD главной.
+    for (const site of SITES) {
+      const ldBefore = JSON.stringify({
+        ...(site.live ? { url: `https://${site.host}/` } : {}),
+      });
+      const orgUrl = siteCanonical(site, "/");
+      const ldAfter = JSON.stringify({ ...(orgUrl ? { url: orgUrl } : {}) });
+      if (ldBefore !== ldAfter) {
+        problems.push(`JSON-LD ${site.id}: прежний ${ldBefore} и новый ${ldAfter} разошлись`);
+      }
+    }
+
+    // Ссылка на другое лицо матрёшки — ДРУГОЕ правило, и её владелец прежний.
+    if (siteHref(SITES[0], SITES[0], "/nomera", "/nomera?scope=all") !== "/nomera") {
+      problems.push("siteHref: ссылка на своё лицо перестала быть относительной");
+    }
+
+    if (problems.length === 0) {
+      ok(
+        `правило: канонический адрес — поведение прежнее ` +
+          `(лиц: ${SITES.length}, путей: ${PATHS.length}, адресов карты сайта: ${beforeUrls.length})`,
+      );
+    } else {
+      fail("правило: канонический адрес — поведение изменилось: " + problems.join("; "));
+    }
+  }
+}
+
+// ── 5.69 Ответ тени над эндпоинтом Payload — у одного владельца ─────────────────────────
+//
+// ⚠️ Что это. Payload вешает `/api/users/first-register` и `/api/users/unlock` на любую
+// коллекцию с `auth` безусловно, и оба эндпоинта опасны: первый создаёт учётку
+// `superadmin`, если таблица `users` пуста, второй обнуляет счётчик неудачных входов.
+// Закрывают их ТЕНИ — статические сегменты, которые побеждают catch-all `[...slug]`.
+//
+// ⚠️ Что было. Тело ответа тени было написано в двух файлах одинаково. И это были две
+// копии ОДНОГО: «такого адреса нет», голым текстом и без тела-причины. Разъезд здесь стоил
+// бы не «разных слов», а ДЫРЫ: тень, переставшая отвечать 404, просто перестаёт закрывать
+// эндпоинт Payload'а.
+//
+// ⚠️ Форма ответа — ровно прежняя: 404, тело `Not Found`, `content-type: text/plain;
+// charset=utf-8`. Ответ `new NextResponse("Not Found", { status: 404 })`, который отдают
+// четыре других места (выключенный этап записи и ненастроенный ЕСА), — ДРУГОЙ ответ:
+// он несёт `text/plain;charset=UTF-8`, и свести их — значит поменять байты заголовка.
+// Правило «404 без тела-причины» у них общее, а ФОРМА разная, — и потому владельца два.
+//
+// Проверка идёт по ВСЕМ файлам (тот же урок, что в §5.36, §5.38, §5.39, §5.67 и §5.68):
+// список адресов закрытый — значит копия в третьем месте прошла бы молча.
+{
+  const OWNER = "lib/shadow-404.ts";
+  const SHADOWS = [
+    "app/(app)/api/users/first-register/route.ts",
+    "app/(app)/api/users/unlock/route.ts",
+  ];
+  const problems = [];
+
+  // 1. Владелец определён один раз.
+  {
+    const defined = [...codeByFile.entries()]
+      .filter(([, code]) => defOf("notFoundShadow").test(code))
+      .map(([f]) => f);
+    if (defined.length === 1 && defined[0] === OWNER) {
+      ok(`правило: ответ тени — владелец определён один раз (${OWNER})`);
+    } else {
+      fail(
+        `правило: ответ тени — владелец определён в ${defined.join(", ") || "нигде"}, ` +
+          `ожидался только ${OWNER}`,
+      );
+    }
+  }
+
+  // 2. Тело тени написано один раз — по ВСЕМ файлам.
+  {
+    const NEEDLE = 'new Response("Not Found"';
+    let total = 0;
+    const where = [];
+    for (const [f, code] of codeByFile) {
+      const n = withoutTailComments(code).split(NEEDLE).length - 1;
+      if (n > 0) {
+        total += n;
+        where.push(`${f}×${n}`);
+      }
+    }
+    if (total === 1 && where[0].startsWith(`${OWNER}×`)) {
+      ok("правило: ответ тени — тело написано один раз, у владельца");
+    } else {
+      fail(
+        `правило: ответ тени — тело написано ${total} раз (${where.join(", ") || "ни одного"}), ` +
+          `ожидалось одно в ${OWNER}`,
+      );
+    }
+  }
+
+  // 3. Обе тени берут владельца и не пишут тело сами.
+  for (const file of SHADOWS) {
+    const code = codeByFile.get(file) ?? "";
+    if (/notFoundShadow/.test(code) && !/new Response\(/.test(code)) {
+      ok(`правило: ответ тени — ${file} берёт владельца`);
+    } else {
+      fail(`правило: ответ тени — ${file} не берёт владельца (или пишет тело сам)`);
+    }
+  }
+
+  // 4. Поведение прежнее — вызовом, а не чтением текста.
+  //
+  // ⚠️ Тени читает гейт `check:authz` обычным node, — значит и здесь ответ должен быть
+  // ровно тот же: 404, `Not Found`, `text/plain; charset=utf-8`.
+  {
+    let mod;
+    try {
+      mod = await import(pathToFileURL(path.join(ROOT, OWNER)).href);
+    } catch (e) {
+      fail(`правило: ответ тени — владелец ${OWNER} не читается: ${e.message}`);
+      mod = null;
+    }
+    if (mod) {
+      const res = mod.notFoundShadow();
+      const body = await res.text();
+      if (res.status !== 404) problems.push(`статус ${res.status}, а не 404`);
+      if (body !== "Not Found") problems.push(`тело ${JSON.stringify(body)}, а не "Not Found"`);
+      const ct = res.headers.get("content-type");
+      if (ct !== "text/plain; charset=utf-8") {
+        problems.push(`content-type ${JSON.stringify(ct)}, а не "text/plain; charset=utf-8"`);
+      }
+      if (problems.length === 0) {
+        ok("правило: ответ тени — поведение прежнее (404, «Not Found», text/plain; charset=utf-8)");
+      } else {
+        fail("правило: ответ тени — поведение изменилось: " + problems.join("; "));
+      }
+    }
+  }
+}
+
 // ── 6. Ссылки в линзе и реестре ведут в живые файлы ────────────────────────────────────
 for (const file of ["docs/PROJECT_MAP.md", "docs/EXPERTS.md", "docs/EXPERT_RUN_TEMPLATE.md"]) {
   const text = texts.get(file) ?? read(file);

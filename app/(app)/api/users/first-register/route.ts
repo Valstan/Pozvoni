@@ -19,12 +19,18 @@
 //
 // Отвечаем голым `Response`, а не `NextResponse`: так модуль импортируется обычным node, и
 // `npm run check:authz` проверяет заглушку настоящим вызовом, а не чтением её текста.
+//
+// ⚠️ Тело ответа — у ВЛАДЕЛЬЦА (`notFoundShadow`, `lib/shadow-404.ts`): преже оно было
+// написано в двух тенях одинаково, и разъезд здесь стоил бы не «разных слов», а дыры —
+// тень, переставшая отвечать 404, перестаёт закрывать эндпоинт.
+//
+// ⚠️ Импорт ОТНОСИТЕЛЬНЫЙ и с расширением `.ts`, а не `@/lib/…`: этот роут читает гейт
+// `check:authz` обычным node (проверка живой тени настоящим вызовом), а node не знает
+// алиаса `@/` — он знает только TypeScript. Расширение `.ts` нужно и ему (см. tsconfig).
+import { notFoundShadow } from "../../../../../lib/shadow-404.ts";
 
 export const dynamic = "force-dynamic";
 
 export async function POST() {
-  return new Response("Not Found", {
-    status: 404,
-    headers: { "content-type": "text/plain; charset=utf-8" },
-  });
+  return notFoundShadow();
 }

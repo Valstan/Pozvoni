@@ -17,7 +17,11 @@ import { METRIKA_ID } from "@/lib/metrika";
 // названный человеку, — это обещание, и слово в нём часть обещания.
 import { daysText, monthsText } from "@/lib/plural";
 import { currentUser } from "@/lib/session";
-import { ECOSYSTEM_SERVICES_URL, resolveSite, siteCanonical } from "@/lib/sites";
+import { ECOSYSTEM_SERVICES_URL, resolveSite } from "@/lib/sites";
+// ⚠️ Метаданные страницы с её каноническим адресом — у ВЛАДЕЛЬЦА (`pageMeta`,
+// `lib/page-meta.ts`): преже канонический адрес размазывался в метаданные руками в
+// четырёх страницах, и правка одной копии ничего не сказала бы остальным.
+import { pageMeta } from "@/lib/page-meta";
 import { textOf } from "@/lib/request-input";
 
 // Уведомление о данных — первая бумага этапа A (решение владельца 2026-09-03, разбор brain
@@ -33,14 +37,16 @@ import { textOf } from "@/lib/request-input";
 
 export async function generateMetadata(): Promise<Metadata> {
   // Canonical — свой адрес, а не корень (вскрытие 2026-10-07).
+  //
+  // ⚠️ Сборка метаданных — у владельца (`pageMeta`, `lib/page-meta.ts`): правило
+  // «canonical — свой адрес страницы, и только на живом домене» было написано руками в
+  // четырёх страницах одинаково.
   const site = resolveSite((await headers()).get("host"));
-  const canonical = siteCanonical(site, "/dannye");
-  return {
+  return pageMeta(site, "/dannye", {
     title: "Ваши данные — ПОЗВОНИ",
     description:
       "Что ПОЗВОНИ хранит о посетителе, зачем, сколько и что не собирает вовсе.",
-    ...(canonical ? { alternates: { canonical } } : null),
-  };
+  });
 };
 
 const ESA_HREF = "https://вход.вмалмыже.рф";

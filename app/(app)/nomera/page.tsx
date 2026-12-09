@@ -11,10 +11,14 @@ import {
   WHOLE_SERVICE_FALLBACK,
   resolveScope,
   resolveSite,
-  siteCanonical,
+  siteCategories,
   siteHref,
   type EntryCategory,
 } from "@/lib/sites";
+// ⚠️ Метаданные страницы с её каноническим адресом — у ВЛАДЕЛЬЦА (`pageMeta`,
+// `lib/page-meta.ts`): преже канонический адрес размазывался в метаданные руками в
+// четырёх страницах, и правка одной копии ничего не сказала бы остальным.
+import { pageMeta } from "@/lib/page-meta";
 import { DIRECTORY_SLICE, shelfByKey } from "@/lib/shelves";
 // ⚠️ Подписи категорий — у ВЛАДЕЛЬЦА (`lib/category-labels.ts`). Раньше они брались из
 // `@/lib/shelves`, который переэкспортировал их из владельца: у правила было два пути
@@ -64,12 +68,13 @@ export async function generateMetadata({
 
   // Canonical — всегда чистый /nomera без ?scope=/?cat=/?q=: варианты адреса —
   // тот же список другим срезом, в индекс им не надо (вскрытие 2026-10-07).
-  const canonical = siteCanonical(site, "/nomera");
-
-  return {
+  //
+  // ⚠️ Сборка метаданных — у владельца (`pageMeta`, `lib/page-meta.ts`): правило
+  // «canonical — свой адрес страницы, и только на живом домене» было написано руками в
+  // четырёх страницах одинаково.
+  return pageMeta(site, "/nomera", {
     title,
     description: site.tagline,
-    ...(canonical ? { alternates: { canonical } } : null),
     openGraph: {
       title,
       description: site.tagline,
@@ -78,7 +83,7 @@ export async function generateMetadata({
       siteName: site.title,
     },
     twitter: { card: "summary", title, description: site.tagline },
-  };
+  });
 }
 
 export default async function NomeraPage({
