@@ -80,6 +80,10 @@ const { SQL_STEP } = await import("../lib/sql-read.ts");
 // их ОТТУДА, а не у модулей, где срок выводился раньше: иначе проверка «срок владельца
 // совпал с тем, что гасит регламент» проверяла бы саму себя.
 const limits = await import("../lib/retention-limits.ts");
+// Граница по сроку — у ВЛАДЕЛЬЦА (`lib/retention-cut.ts`): и «N суток назад», и «N суток
+// спустя», и «сколько суток прошло». Гейт, который проверяет «один экземпляр правила», не
+// должен держать второй: проверочные даты строятся тем же правилом, что и продукт.
+const { daysAfter, daysBefore, daysSince, hoursAfter } = await import("../lib/retention-cut.ts");
 // Слово рядом с числом — у владельца (`lib/plural.ts`): гейт ждёт ту же строку, которую
 // видит человек на карточке.
 const { daysText } = await import("../lib/plural.ts");
@@ -661,7 +665,7 @@ try {
       eq((await market.myClaims(7)).get(1), 2, "статус — отклонена");
       const rid = await market.createRequest({ entryId: 1, customerUserId: null, address: "ул. Прибрежная, 5", lat: 56.51, lng: 50.68, phone: "+79120000000", note: "" });
       eq(typeof rid, "number", "вызов создан");
-      const old = new Date(Date.now() - 40 * 86_400_000);
+      const old = daysBefore(new Date(), 40);
       await pool.query(`UPDATE market.request SET at = $2 WHERE id = $1`, [rid, old]);
       eq(await market.pruneRequests(pool), 1, "вызов старше 30 суток удалён");
       eq(await market.marketReady(pool), true, "схема market на месте");
@@ -1215,7 +1219,7 @@ try {
       // в два разных дня, даёт две строки — а подпись обещает людям двух разных
       // посетителей («цена не совпала у 2»). Правда была «у 1»: один человек с одним
       // телефоном. Считать надо по устройствам, как это уже сделано рядом в `entryReach`.
-      const day2 = new Date(day.getTime() + 86_400_000);
+      const day2 = daysAfter(day, 1);
       await crowd.recordAnswer(1, "device-B-0123456789abcdef", "no_answer", true, day2);
       const st2 = await crowd.entryStats([1], day2, pool);
       eq(st2.get(1)?.calls, 3, "звонков по-прежнему строки: три строки от двух устройств");
@@ -1224,10 +1228,10 @@ try {
       eq(crowd.statsLine(st2.get(1)), `за ${daysText(limits.CROWD_WINDOW_DAYS)}: 3 звонка, 2 без ответа, цена не совпала у 1`,
         "строка для карточки: «цена не совпала у 1», а не «у 2»");
 
-      const old = new Date(day.getTime() - 100 * 86_400_000);
+      const old = daysBefore(day, 100);
       await crowd.recordCall(1, "device-C-0123456789abcdef", old);
       eq(await crowd.pruneCrowdSignals(pool, day), 1, "строка старше 90 суток удалена");
-      eq((await crowd.entryStats([1], new Date(day.getTime() + 40 * 86_400_000), pool)).get(1), undefined,
+      eq((await crowd.entryStats([1], daysAfter(day, 40), pool)).get(1), undefined,
         "через 40 дней агрегат «за месяц» пуст");
       const refA = crowd.deviceRef("device-A-0123456789abcdef");
       eq(refA.equals(crowd.deviceRef("device-A-0123456789abcdef")), true, "псевдоним устройства стабилен");
@@ -1400,7 +1404,7 @@ try {
       eq(await karma.vote(1, "по договору", dev, 1, pool), "bad_target",
         "поле без цифр не сливается с часовым организации");
 
-      const stale = new Date(Date.now() - (limits.KARMA_RETENTION_DAYS + 1) * 86_400_000);
+      const stale = daysBefore(new Date(), limits.KARMA_RETENTION_DAYS + 1);
       await pool.query(`UPDATE crowd.karma SET at = $1 WHERE entry_id = 2`, [stale]);
       eq(await karma.pruneKarma(pool), 1, "голос старше года удалён регламентом");
 
@@ -1744,12 +1748,12 @@ try {
         await pool.query(`DELETE FROM market.entry_edit WHERE entry_id = 8`);
       }
 
-      const old = new Date(Date.now() - (edits.EDIT_GRACE_DAYS + 1) * 86_400_000);
+      const old = daysBefore(new Date(), edits.EDIT_GRACE_DAYS + 1);
       await pool.query(`UPDATE market.entry_edit SET at = $1 WHERE status = 0`, [old]);
       eq(await edits.expireStaleEntryEdits(pool), 1, "не дошли руки за срок — погашена");
       eq(await edits.expireStaleEntryEdits(pool), 0, "повторное гашение идемпотентно");
 
-      const ancient = new Date(Date.now() - (edits.EDIT_RETENTION_DAYS + 1) * 86_400_000);
+      const ancient = daysBefore(new Date(), edits.EDIT_RETENTION_DAYS + 1);
       await pool.query(`UPDATE market.entry_edit SET decided_at = $1 WHERE status <> 0`, [ancient]);
       const { rows: [all] } = await pool.query(`SELECT count(*)::int n FROM market.entry_edit`);
       eq(await edits.pruneEntryEdits(pool), all.n, "решённые правки старше срока удалены");
@@ -2373,7 +2377,7 @@ try {
   // --- автозакрытие
   await pool.query(`UPDATE track.trip SET last_point_at = $2 WHERE id = $1`,
     [trip.id, new Date(startedAt.getTime() + N * 3000)]);
-  const later = new Date(startedAt.getTime() + 10 * 3600000);
+  const later = hoursAfter(startedAt, 10);
   const closed = await maint.closeAbandoned(pool, later);
   eq(closed.abandoned, 1, "оборванных поездок закрыто");
 
@@ -2388,7 +2392,7 @@ try {
   empty.n === 1 ? ok("удаление пустой поездки записано в журнал") : fail("пустая поездка удалена без записи в журнал");
 
   // --- свёртка на T+48 ч
-  const afterFold = new Date(startedAt.getTime() + 60 * 3600000);
+  const afterFold = hoursAfter(startedAt, 60);
   eq((await maint.foldDueTrips(pool, afterFold)).folded, 1, "свёрнуто поездок");
   const { rows: [f] } = await pool.query(
     `SELECT folded_vertices, folded_track, rolled_at FROM track.trip WHERE id=$1`, [trip.id]);
@@ -2527,7 +2531,7 @@ try {
 
   // --- удаление по возрасту: инвариант «не уносить несвёрнутое»
   await pool.query(`UPDATE track.trip SET rolled_at = NULL WHERE id = $1`, [trip.id]);
-  const wayLater = new Date(startedAt.getTime() + 60 * 86400000);
+  const wayLater = daysAfter(startedAt, 60);
 
   // Пустые партиции соседних недель уходят законно — инвариант защищает не «все партиции»,
   // а ту, в которой лежат точки несвёрнутой поездки. Проверяем именно её.
@@ -2553,7 +2557,7 @@ try {
   jr.n > 0 ? ok("удаление записано в журнал уничтожения") : fail("журнал уничтожения пуст");
 
   // --- холодный слой по сроку
-  eq(await maint.pruneFolded(pool, new Date(startedAt.getTime() + 200 * 86400000)), 1, "свёрнутых трасс погашено по сроку");
+  eq(await maint.pruneFolded(pool, daysAfter(startedAt, 200)), 1, "свёрнутых трасс погашено по сроку");
 
   // --- холодный слой: свёрнутая поездка БЕЗ точек тоже уходит по сроку
   //
@@ -2598,7 +2602,7 @@ try {
     // без ключа сырьё не прочитать, а сырьё ещё не отслужило срок.
     const unfoldedId = await mkEmpty("install-несвёрнутая");
 
-    const cold = new Date(startedAt.getTime() + 200 * 86400000);
+    const cold = daysAfter(startedAt, 200);
     eq(await maint.pruneFolded(pool, cold), 1, "поездка без точек погашена по сроку холодного слоя");
     const { rows: [ce] } = await pool.query(
       `SELECT octet_length(trip_key_wrapped) AS keylen, rolled_at FROM track.trip WHERE id = $1`, [emptyId]);
@@ -2659,7 +2663,7 @@ try {
       .map((b) => (b.upper === null ? null : utcDayStartOf(b.upper)))
       .filter((d) => d !== null);
     const last = starts.length ? Math.max(...starts.map((d) => d.getTime())) : null;
-    const expected = last === null ? 0 : Math.floor((last - startedAt.getTime()) / 86400000);
+    const expected = last === null ? 0 : daysSince(startedAt, new Date(last));
     eq(await maint.partitionRunwayDays(pool, startedAt), expected,
       "запас партиций и каталог границ — одно и то же правило");
     eq(bounds.every((b) => b.name.startsWith("point_")), true, "в каталоге только партиции точек");
@@ -2775,8 +2779,8 @@ try {
       await pool.query(`ALTER TABLE track.share_tmp RENAME TO share`);
       eq(await retention.accountRetentionReady(pool), true, "ретеншн: track.share на месте — готовы");
 
-      const long = new Date(Date.now() - 400 * 86_400_000);  // заведомо больше 12 месяцев
-      const near = new Date(Date.now() - 45 * 86_400_000);   // больше месяца, меньше года
+      const long = daysBefore(new Date(), 400);  // заведомо больше 12 месяцев
+      const near = daysBefore(new Date(), 45);   // больше месяца, меньше года
       await shadow.query(
         `INSERT INTO users (id, role, oidc_sub, last_login_at, created_at) VALUES
            (1,'superadmin',NULL,$1,$1), (2,'user','sub-2',$2,$1), (3,'user','sub-3',$1,$1),
@@ -2959,7 +2963,7 @@ try {
       // Исключение из ретеншна не может быть бессрочным, иначе оно отменяет сам срок.
       {
         const market = await import("../lib/market.ts");
-        const stale = new Date(Date.now() - (limits.CLAIM_GRACE_DAYS + 5) * 86_400_000);
+        const stale = daysBefore(new Date(), limits.CLAIM_GRACE_DAYS + 5);
 
         // (а) Механика гашения — на пользователе 2, который под срок ретеншна не подпадает,
         // чтобы проверка гашения не зависела от удаления аккаунтов.

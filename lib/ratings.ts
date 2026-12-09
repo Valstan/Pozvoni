@@ -25,6 +25,9 @@ import { MAX_WORKER_NAME, MAX_WORKERS, MAX_STARS, MIN_STARS } from "./form-limit
 // ⚠️ Окно рейтинга — у владельца сроков (`lib/retention-limits.ts`): его называет человек
 // («за 365 дней»), и число обязано совпадать с тем, по которому регламент считает голоса.
 import { RATING_WINDOW_DAYS } from "./retention-limits.ts";
+// ⚠️ Граница по сроку — у ВЛАДЕЛЬЦА (`lib/retention-cut.ts`): и где проходит срок, и форма
+// удаления строки за ним. Раньше и то и другое было написано руками в каждом модуле отдельно.
+import { dayBefore, deleteOlderThan } from "./retention-cut.ts";
 
 export type Worker = { id: number; name: string; active: boolean };
 
@@ -175,7 +178,7 @@ export async function ratingStats(
 ): Promise<Map<number, RatingStats>> {
   const out = new Map<number, RatingStats>();
   if (entryIds.length === 0) return out;
-  const since = utcDay(new Date(now.getTime() - RATING_WINDOW_DAYS * 86_400_000));
+  const since = dayBefore(now, RATING_WINDOW_DAYS);
   const { rows } = await pool.query<{ entry_id: number; avg: string; n: string }>(
     `SELECT entry_id, avg(stars)::text AS avg, count(*)::text AS n
        FROM market.rating WHERE entry_id = ANY($1) AND day >= $2 GROUP BY entry_id`,
@@ -199,9 +202,12 @@ export async function ratingStats(
 }
 
 export async function pruneRatings(pool: Pool, now = new Date()): Promise<number> {
-  const before = utcDay(new Date(now.getTime() - RATING_WINDOW_DAYS * 86_400_000));
-  const r = await pool.query(`DELETE FROM market.rating WHERE day < $1`, [before]);
-  return r.rowCount ?? 0;
+  const { count } = await deleteOlderThan(
+    pool,
+    { table: "market.rating", olderThan: "day" },
+    dayBefore(now, RATING_WINDOW_DAYS),
+  );
+  return count;
 }
 
 export async function ratingsReady(pool: Pool = trackPool()): Promise<boolean> {

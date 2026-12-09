@@ -11,6 +11,9 @@ import type { Pool } from "pg";
 import { trackPool } from "./track-db.ts";
 import { relationsReady } from "./schema-ready.ts";
 import { utcDay } from "./day.ts"; // общий примитив календарной даты, единственный экземпляр
+// ⚠️ Граница по сроку — у ВЛАДЕЛЬЦА (`lib/retention-cut.ts`): и где проходит срок, и форма
+// удаления строки за ним. Раньше и то и другое было написано руками в каждом модуле отдельно.
+import { dayBefore, daysBefore, deleteOlderThan } from "./retention-cut.ts";
 import { plural, daysText } from "./plural.ts"; // общее правило множественного числа, единственный экземпляр
 // ⚠️ Сроки отметок — у владельца сроков (`lib/retention-limits.ts`): окно агрегата человек
 // читает в подписи блока «быстрого набора», а срок жизни строки — на странице «Ваши данные»,
@@ -109,7 +112,7 @@ export async function entryStats(
 ): Promise<Map<number, EntryStats>> {
   const out = new Map<number, EntryStats>();
   if (entryIds.length === 0) return out;
-  const since = new Date(now.getTime() - CROWD_WINDOW_DAYS * 86_400_000);
+  const since = dayBefore(now, CROWD_WINDOW_DAYS);
   const { rows } = await pool.query<{ entry_id: number; calls: string; no_answer: string; price: string }>(
     `SELECT entry_id,
             count(*)::text AS calls,
@@ -118,7 +121,7 @@ export async function entryStats(
        FROM crowd.signal
       WHERE entry_id = ANY($1) AND day >= $2
       GROUP BY entry_id`,
-    [entryIds, utcDay(since)],
+    [entryIds, since],
   );
   for (const r of rows) {
     out.set(r.entry_id, { calls: Number(r.calls), noAnswer: Number(r.no_answer), priceMismatch: Number(r.price) });
@@ -152,7 +155,7 @@ export async function entryReach(
 ): Promise<Map<number, EntryReach>> {
   const out = new Map<number, EntryReach>();
   if (entryIds.length === 0) return out;
-  const since = new Date(now.getTime() - CROWD_WINDOW_DAYS * 86_400_000);
+  const since = dayBefore(now, CROWD_WINDOW_DAYS);
   const { rows } = await pool.query<{
     entry_id: number; devices: string; answered: string; no_answer: string;
   }>(
@@ -163,7 +166,7 @@ export async function entryReach(
        FROM crowd.signal
       WHERE entry_id = ANY($1) AND day >= $2
       GROUP BY entry_id`,
-    [entryIds, utcDay(since)],
+    [entryIds, since],
   );
   for (const r of rows) {
     out.set(r.entry_id, {
@@ -177,9 +180,14 @@ export async function entryReach(
 
 /** Регламент: строки старше срока удаляются. Возвращает число удалённых. */
 export async function pruneCrowdSignals(pool: Pool, now = new Date()): Promise<number> {
-  const before = new Date(now.getTime() - SIGNAL_RETENTION_DAYS * 86_400_000);
-  const r = await pool.query(`DELETE FROM crowd.signal WHERE day < $1`, [utcDay(before)]);
-  return r.rowCount ?? 0;
+  // ⚠️ Форма удаления — у владельца (`deleteOlderThan`, `lib/retention-cut.ts`): прежде этот
+  // `DELETE` был написан здесь руками, а граница считалась руками же.
+  const { count } = await deleteOlderThan(
+    pool,
+    { table: "crowd.signal", olderThan: "day" },
+    dayBefore(now, SIGNAL_RETENTION_DAYS),
+  );
+  return count;
 }
 
 /** Есть ли схема (миграция могла ещё не примениться, страница не должна падать). */

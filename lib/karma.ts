@@ -30,6 +30,9 @@ import { takeAdvisoryLock } from "./advisory-lock.ts";
 // на странице «Ваши данные», и число обязано совпадать с тем, по которому регламент гасит
 // голоса. Отдельное имя при том же числе, что и окно рейтинга: это два разных правила.
 import { KARMA_RETENTION_DAYS } from "./retention-limits.ts";
+// ⚠️ Граница по сроку — у ВЛАДЕЛЬЦА (`lib/retention-cut.ts`): и где проходит срок, и форма
+// удаления строки за ним. Раньше и то и другое было написано руками в каждом модуле отдельно.
+import { daysBefore, deleteOlderThan } from "./retention-cut.ts";
 
 export type Vote = -1 | 1;
 
@@ -233,9 +236,12 @@ export async function karmaStats(
 }
 
 export async function pruneKarma(pool: Pool, now = new Date()): Promise<number> {
-  const before = new Date(now.getTime() - KARMA_RETENTION_DAYS * 86_400_000);
-  const r = await pool.query(`DELETE FROM crowd.karma WHERE at < $1`, [before]);
-  return r.rowCount ?? 0;
+  const { count } = await deleteOlderThan(
+    pool,
+    { table: "crowd.karma", olderThan: "at" },
+    daysBefore(now, KARMA_RETENTION_DAYS),
+  );
+  return count;
 }
 
 export async function karmaReady(pool: Pool = trackPool()): Promise<boolean> {

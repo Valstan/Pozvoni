@@ -31,6 +31,9 @@ import { readByIds } from "./payload-read.ts";
 import { readEntryForStaff } from "./entry-read.ts";
 import { takeAdvisoryLock } from "./advisory-lock.ts";
 import { MAX_NOTE, MAX_PHONE } from "./form-limits.ts";
+// ⚠️ Граница по сроку — у ВЛАДЕЛЬЦА (`lib/retention-cut.ts`): и где проходит срок, и форма
+// удаления строки за ним. Раньше и то и другое было написано руками в каждом модуле отдельно.
+import { daysBefore, deleteOlderThan } from "./retention-cut.ts";
 import type { EntryCategory } from "./sites.ts";
 import type { Entry } from "../payload-types.ts";
 
@@ -412,7 +415,7 @@ export async function expireStaleEntryEdits(
   now: Date = new Date(),
   days: number = EDIT_GRACE_DAYS,
 ): Promise<number> {
-  const before = new Date(now.getTime() - days * 86_400_000);
+  const before = daysBefore(now, days);
   const r = await pool.query(
     `UPDATE market.entry_edit SET status = 3, decided_at = $2 WHERE status = 0 AND at < $1`,
     [before, now],
@@ -430,12 +433,12 @@ export async function pruneEntryEdits(
   now: Date = new Date(),
   days: number = EDIT_RETENTION_DAYS,
 ): Promise<number> {
-  const before = new Date(now.getTime() - days * 86_400_000);
-  const r = await pool.query(
-    `DELETE FROM market.entry_edit WHERE status <> 0 AND decided_at < $1`,
-    [before],
+  const { count } = await deleteOlderThan(
+    pool,
+    { table: "market.entry_edit", olderThan: "decided_at", where: "status <> 0" },
+    daysBefore(now, days),
   );
-  return r.rowCount ?? 0;
+  return count;
 }
 
 export async function entryEditsReady(pool: Pool = trackPool()): Promise<boolean> {

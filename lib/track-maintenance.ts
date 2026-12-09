@@ -17,6 +17,15 @@ import { takeAdvisoryLockById } from "./advisory-lock.ts";
 // автозакрытие поездки («сервер закроет её через 6 часов») и срок сырья («около 30 дней»)
 // суть те же числа, по которым считает регламент. Числа прежние.
 import { ABANDON_HOURS, RAW_RETENTION_DAYS } from "./retention-limits.ts";
+// ⚠️ Граница по сроку — у ВЛАДЕЛЬЦА (`lib/retention-cut.ts`): и где проходит срок, и форма
+// удаления строки за ним. Раньше и то и другое было написано руками в каждом модуле отдельно.
+import {
+  daysAfter,
+  daysBefore,
+  daysSince,
+  deleteOlderThan,
+  hoursBefore,
+} from "./retention-cut.ts";
 
 // Регламент горячего и холодного слоёв: партиции вперёд, свёртка, автозакрытие, удаление
 // по возрасту. Разбор решений — docs/TRIP_SCHEMA.md, требования — M0.A §3.
@@ -106,9 +115,9 @@ export async function ensurePartitions(
   const made: string[] = [];
   try {
     let from = partitionStart(now);
-    const until = new Date(now.getTime() + AHEAD_DAYS * 86400000);
+    const until = daysAfter(now, AHEAD_DAYS);
     while (from <= until) {
-      const to = new Date(from.getTime() + PARTITION_DAYS * 86400000);
+      const to = daysAfter(from, PARTITION_DAYS);
       const name = partName(from);
       await c.query(
         `CREATE TABLE IF NOT EXISTS track.${name}
@@ -208,7 +217,10 @@ export async function partitionRunwayDays(
   }
   let last = -Infinity;
   for (const s of starts) last = Math.max(last, s.getTime());
-  return Math.floor((last - now.getTime()) / 86400000);
+  // ⚠️ «Сколько суток осталось» — у владельца границы (`daysSince`, `lib/retention-cut.ts`).
+  // `last` здесь — миллисекунды (границу партиции даёт примитив `utcDayStartOf`), и путь этот
+  // достижим только с конечным `last`: пустые границы и непрочитанные отсекаются выше.
+  return daysSince(now, new Date(last));
 }
 
 /**
@@ -219,7 +231,7 @@ export async function partitionRunwayDays(
 export async function closeAbandoned(pool: Pool, now: Date): Promise<{ abandoned: number; voided: number }> {
   const c = await pool.connect();
   try {
-    const cutoff = new Date(now.getTime() - ABANDON_HOURS * 3600000);
+    const cutoff = hoursBefore(now, ABANDON_HOURS);
     const ab = await c.query(
       `UPDATE track.trip SET state = 2, ended_at = last_point_at, finish_reason = 'abandoned'
         WHERE state = 0 AND last_point_at IS NOT NULL AND last_point_at < $1
@@ -230,11 +242,15 @@ export async function closeAbandoned(pool: Pool, now: Date): Promise<{ abandoned
     // Данных в ней нет, сворачивать нечего, гасить по сроку холодного слоя тоже нечего —
     // оставленная строка стала бы хранилищем без срока, а M0.A §3.6 требует срок для
     // каждого хранилища, которое документ создаёт. Проверка это и поймала.
-    const vo = await c.query(
-      `DELETE FROM track.trip
-        WHERE state = 0 AND last_point_at IS NULL AND started_at < $1
-        RETURNING id`,
-      [cutoff],
+    const vo = await deleteOlderThan<{ id: number }>(
+      c,
+      {
+        table: "track.trip",
+        olderThan: "started_at",
+        where: "state = 0 AND last_point_at IS NULL",
+        returning: "id",
+      },
+      cutoff,
     );
     for (const r of ab.rows) {
       await c.query(
@@ -250,8 +266,8 @@ export async function closeAbandoned(pool: Pool, now: Date): Promise<{ abandoned
         [String(r.id), JSON.stringify({ hours: ABANDON_HOURS, reason: "ни одной точки" })],
       );
     }
-    await logRun(c, "close_abandoned", true, { abandoned: ab.rowCount, voided: vo.rowCount });
-    return { abandoned: ab.rowCount ?? 0, voided: vo.rowCount ?? 0 };
+    await logRun(c, "close_abandoned", true, { abandoned: ab.rowCount ?? 0, voided: vo.count });
+    return { abandoned: ab.rowCount ?? 0, voided: vo.count };
   } finally {
     c.release();
   }
@@ -359,7 +375,7 @@ export async function foldDueTrips(pool: Pool, now: Date, limit = 50): Promise<F
          FROM track.trip
         WHERE rolled_at IS NULL AND state IN (1, 2) AND ended_at < $1
         ORDER BY ended_at LIMIT $2`,
-      [new Date(now.getTime() - FOLD_DELAY_HOURS * 3600000), limit],
+      [hoursBefore(now, FOLD_DELAY_HOURS), limit],
     );
 
     // ⚠️ Поездки свёртываются ПО ОДНОЙ, и отказ одной не отменяет остальные: изоляция —
@@ -484,7 +500,7 @@ export function partitionAged(upper: string | null, cutoff: Date): boolean {
  * блока (проверено), поэтому журнал пишется отдельно, затем отцепление, затем DROP.
  */
 export async function dropAgedPartitions(pool: Pool, now: Date): Promise<string[]> {
-  const cutoff = new Date(now.getTime() - RAW_RETENTION_DAYS * 86400000);
+  const cutoff = daysBefore(now, RAW_RETENTION_DAYS);
   const dropped: string[] = [];
   const c = await pool.connect();
   try {
@@ -550,7 +566,7 @@ export async function dropAgedPartitions(pool: Pool, now: Date): Promise<string[
 export async function pruneFolded(pool: Pool, now: Date): Promise<number> {
   const c = await pool.connect();
   try {
-    const cutoff = new Date(now.getTime() - FOLDED_RETENTION_DAYS * 86400000);
+    const cutoff = daysBefore(now, FOLDED_RETENTION_DAYS);
     // ⚠️ Холодный слой узнаётся по `rolled_at` — той же отметке, которую ставит свёртка, —
     // а НЕ по наличию свёрнутой трассы.
     //
