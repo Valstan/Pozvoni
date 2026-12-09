@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { authorizeUrl, oidcConfig, pkceChallenge, randomToken } from "@/lib/oidc";
+import { authorizeUrl, oidcConfig, pkceChallenge } from "@/lib/oidc";
 import { esaLinkAllowed } from "@/lib/esa-link-rule";
-import { FLOW_COOKIE, flowCookieOptions, type FlowState } from "@/lib/oidc-flow";
+import { flowCookieOptions, newFlow, type FlowState } from "@/lib/oidc-flow";
 import { safeNext } from "@/lib/safe-next";
 import { sessionUserAsGuest } from "@/lib/session";
 
@@ -36,22 +36,26 @@ export async function GET(request: Request) {
     userId = Number(user.id);
   }
 
-  const verifier = randomToken(48);
-  const flow: FlowState = {
-    state: randomToken(),
-    nonce: randomToken(),
-    verifier,
+  // ⚠️ Проход входа (state, nonce, PKCE-верификатор) порождает ВЛАДЕЛЕЦ прохода
+  // (`newFlow`, `lib/oidc-flow.ts`) — вместе с именем куки. Раньше проход собирался здесь,
+  // а кука была ОДНА на весь браузер: второй `/start` затирал `state` первого, и оба
+  // входа падали (см. `lib/oidc-flow.ts`).
+  //
+  // ⚠️ Адрес возврата — по правилу владельца (`safeNext`, `lib/safe-next.ts`): и здесь, и
+  // у владельца прохода (правило одно, применение идемпотентное — адрес проверяется
+  // дважды, и уйти с нашего хоста нельзя ни через одну из проверок).
+  const { flow, cookieName } = newFlow({
     mode,
     userId,
     next: safeNext(new URL(request.url).searchParams.get("next")),
-  };
+  });
 
   let target: string;
   try {
     target = await authorizeUrl(cfg, {
       state: flow.state,
       nonce: flow.nonce,
-      codeChallenge: await pkceChallenge(verifier),
+      codeChallenge: await pkceChallenge(flow.verifier),
     });
   } catch {
     return new NextResponse("Единый вход сейчас недоступен. Попробуйте позже.", {
@@ -61,6 +65,8 @@ export async function GET(request: Request) {
   }
 
   const res = NextResponse.redirect(target, 302);
-  res.cookies.set(FLOW_COOKIE, JSON.stringify(flow), flowCookieOptions(request));
+  // ⚠️ Кука — СВОЯ у этого прохода, названная по его `state`: вторая вкладка пишет другую
+  // и первый проход от этого не страдает.
+  res.cookies.set(cookieName, JSON.stringify(flow), flowCookieOptions(request));
   return res;
 }

@@ -1,11 +1,11 @@
 import { NextResponse } from "next/server";
-import { exchangeCode, oidcConfig, publicOrigin, randomToken, type Identity } from "@/lib/oidc";
+import { exchangeCode, oidcConfig, publicOrigin, type Identity } from "@/lib/oidc";
 import { esaLinkAllowed } from "@/lib/esa-link-rule";
-import { FLOW_COOKIE, decodeFlowCookie, flowCookieOptions, parseFlow } from "@/lib/oidc-flow";
+import { flowCookieName, flowCookieOptions, readFlowCookie } from "@/lib/oidc-flow";
+import { findBySub, findOrCreateVisitor } from "@/lib/esa-user";
 import { issuePayloadSession } from "@/lib/oidc-session";
 import { nextUrl } from "@/lib/safe-next";
 import { SESSION_COOKIE_OPTIONS } from "@/lib/session-cookie";
-import type { User } from "@/payload-types";
 import { payloadInstance } from "@/lib/payload-instance";
 import { readSession } from "@/lib/session";
 
@@ -25,16 +25,6 @@ function page(text: string, status: number) {
   });
 }
 
-/**
- * Логин для автосозданного посетителя. Логин обязателен у коллекции, а человеку он не
- * нужен — он входит через ЕСА. Берём хэш `sub`, а не сам `sub`: логин виден персоналу
- * в списке пользователей, а идентификатор чужой системы там ни к чему.
- */
-async function usernameFor(sub: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sub));
-  return `esa_${Buffer.from(digest).toString("hex").slice(0, 16)}`;
-}
-
 export async function GET(request: Request) {
   const cfg = oidcConfig();
   if (!cfg) return new NextResponse("Not Found", { status: 404 });
@@ -43,17 +33,16 @@ export async function GET(request: Request) {
   const { origin } = publicOrigin(request);
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
-  const cookieHeader = request.headers.get("cookie") ?? "";
-  const rawFlow = cookieHeader
-    .split(";")
-    .map((c) => c.trim())
-    .find((c) => c.startsWith(`${FLOW_COOKIE}=`))
-    ?.slice(FLOW_COOKIE.length + 1);
-  const flow = parseFlow(decodeFlowCookie(rawFlow));
+  // ⚠️ Проход — СВОЙ, по его `state`: у каждого прохода входа своя кука, иначе две
+  // одновременные попытки входа затирали бы друг другу состояние (см. `lib/oidc-flow.ts`).
+  const flow = readFlowCookie(request.headers.get("cookie"), state);
 
   // Кука прохода одноразовая: что бы ни случилось дальше, второй раз она не сработает.
+  // ⚠️ Гасится ТОЛЬКО своя кука — та, что названа этим `state`. Раньше кука была одна на
+  // браузер, и гашение её сносило чужой проход тоже (вторая вкладка не входила).
   const clear = (res: NextResponse) => {
-    res.cookies.set(FLOW_COOKIE, "", { ...flowCookieOptions(request), maxAge: 0 });
+    const name = flowCookieName(state);
+    if (name) res.cookies.set(name, "", { ...flowCookieOptions(request), maxAge: 0 });
     return res;
   };
 
@@ -76,15 +65,11 @@ export async function GET(request: Request) {
     return clear(page("Единый вход не подтвердил личность. Начните вход заново.", 400));
   }
 
-  const bySub = await payload.find({
-    collection: "users",
-    where: { oidcSub: { equals: identity.sub } },
-    limit: 1,
-    overrideAccess: true,
-  });
-  let linked = bySub.docs[0] as User | undefined;
-
   if (flow.mode === "link") {
+    // Учётка с этим `sub` — если она есть. Правило «где искать учётку человека» — у
+    // владельца (`findBySub`, `lib/esa-user.ts`), и ветка `login` спрашивает то же самое.
+    let linked = await findBySub(payload, identity.sub);
+
     // Привязка: живая сессия обязана быть и совпадать с тем, кто её начинал.
     //
     // ⚠️ «Кто пришёл» — у владельца (`readSession`, `lib/session.ts`): правило было написано
@@ -127,7 +112,7 @@ export async function GET(request: Request) {
       ]);
       await payload.delete({ collection: "users", id: linked.id, overrideAccess: true });
       payload.logger.info(`oidc: посетитель ${linked.id} слит в сотрудника ${user.id}`);
-      linked = undefined;
+      linked = null;
     }
     if (!linked) {
       await payload.update({
@@ -144,41 +129,23 @@ export async function GET(request: Request) {
     return clear(NextResponse.redirect(nextUrl(origin, flow.next, "/admin"), 302));
   }
 
-  if (!linked) {
-    // Первый вход — аккаунт создаётся сам (решение владельца 2026-09-02). Роль —
-    // посетитель; в админку такой пользователь не попадает, поездки не пишет.
-    // Пароль обязателен у коллекции, но никому не известен и нигде не показывается:
-    // единственный способ входа для этого аккаунта — единый вход.
-    linked = (await payload.create({
-      collection: "users",
-      data: {
-        username: await usernameFor(identity.sub),
-        password: randomToken(48),
-        role: "user",
-        name: identity.name ?? undefined,
-        oidcSub: identity.sub,
-      },
-      overrideAccess: true,
-    })) as User;
-    payload.logger.info(`oidc: создан посетитель ${linked.id}`);
-  } else if (identity.name && identity.name !== linked.name) {
-    // Имя в ЕСА могло смениться — шапка должна показывать актуальное.
-    await payload.update({
-      collection: "users",
-      id: linked.id,
-      data: { name: identity.name },
-      overrideAccess: true,
-    });
-    linked = { ...linked, name: identity.name };
-  }
+  // Ветка `login`: учётка посетителя — найти или создать. Правило — у владельца
+  // (`findOrCreateVisitor`, `lib/esa-user.ts`).
+  //
+  // ⚠️ Первый вход — аккаунт создаётся сам (решение владельца 2026-09-02). Роль —
+  // посетитель; в админку такой пользователь не попадает, поездки не пишет.
+  //
+  // ⚠️ Имя в ЕСА могло смениться — шапка должна показывать актуальное; это тоже делает
+  // владелец правила, чтобы обе причины (смена имени, гонка создания) жили в одном месте.
+  const visitor = await findOrCreateVisitor(payload, identity);
 
-  const session = await issuePayloadSession(payload, linked);
-  const fallback = linked.role === "superadmin" ? "/admin" : "/";
+  const session = await issuePayloadSession(payload, visitor);
+  const fallback = visitor.role === "superadmin" ? "/admin" : "/";
   const res = NextResponse.redirect(nextUrl(origin, flow.next, fallback), 302);
   res.cookies.set(session.cookieName, session.token, {
     ...SESSION_COOKIE_OPTIONS,
     expires: session.expiresAt,
   });
-  payload.logger.info(`oidc: пользователь ${linked.id} вошёл через единый вход`);
+  payload.logger.info(`oidc: пользователь ${visitor.id} вошёл через единый вход`);
   return clear(res);
 }
