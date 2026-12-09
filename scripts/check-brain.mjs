@@ -8543,6 +8543,277 @@ for (const g of LIMIT_GROUPS) {
   }
 }
 
+// ── 5.70 Граница по сроку — у одного владельца ──────────────────────────────
+//
+// ⚠️ Что это. «Где проходит срок» — одно и то же правило в ВОСЕМНАДЦАТИ местах продукта:
+// граница «N суток назад», сдвиг «на N суток вперёд», «сколько суток прошло» и «сколько часов
+// назад». Писали его руками: `new Date(now.getTime() - N * 86_400_000)`, а число миллисекунд в
+// сутках было написано в проекте ДВУМЯ способами (`86_400_000` и `86400000`). Гейта о нём не было вовсе: ни в
+// линзе, ни в списке примитивов.
+//
+// ⚠️ Чем это грозит. Правило стоит на границе между СКОЛЬЗЯЩИМИ сутками (24 часа × N) и
+// КАЛЕНДАРНЫМИ сутками (`utcDay`, `lib/day.ts` — §5.36). Смешались — и человек получит
+// обещание, которое сервер считает иначе: прецедент — `docs/GOTCHAS.md` («За сутки — это
+// календарь, а не 24 часа»: лимит комментариев однажды считался скользящим окном, и «за сутки»
+// обнулялось не в полночь, а через сутки после первого комментария). Теперь оба ответа
+// названы РАЗНЫМИ функциями — `daysBefore` (скользящие) и `dayBefore` (календарные) — и взять
+// их наугад нельзя.
+//
+// ⚠️ Форма удаления за границей — тоже одно правило: `DELETE … WHERE … < $1` была написана
+// руками в ВОСЬМИ местах, а счётчик удалённых строк — в каждом из них отдельно.
+//
+// ⚠️ Проверка идёт по ВСЕМ файлам (тот же урок, что в §5.36, §5.67, §5.68 и §5.69): список
+// адресов закрытый — значит копия в шестнадцатом месте прошла бы молча.
+//
+// Проверяет пять вещей:
+//   1. число миллисекунд в сутках и в часе написано один раз — у владельца;
+//   2. граница не пишется руками: шага «минус N суток/часов» вне владельца нет;
+//   3. владелец определён один раз, и каждая его функция — по одному разу;
+//   4. удаление за границей не написано руками: форма `DELETE … < $1` — только у владельца;
+//   5. поведение прежнее — ПРОВЕРКОЙ ВЫЗОВА: и формулы границы совпадают с прежними, и
+//      потребители дают ровно тот же ТЕКСТ удаления и ту же границу, что и прежде.
+{
+  const OWNER = "lib/retention-cut.ts";
+  const MS = ["86_400_000", "86400000", "3_600_000", "3600000"];
+
+  // 1. Миллисекунда суток (и часа) — в одном месте.
+  //
+  // ⚠️ По ВСЕМ файлам, а не по списку модулей: список закрытый — копия правила в другом месте
+  // прошла бы молча (тот же урок, что в §5.36 и §5.67).
+  {
+    const where = [];
+    for (const [f, code] of codeByFile) {
+      const hits = MS.filter((n) => withoutTailComments(code).includes(n));
+      if (hits.length > 0) where.push(`${f} (${hits.join(", ")})`);
+    }
+    if (where.length === 1 && where[0].startsWith(`${OWNER} (`)) {
+      ok("правило: граница по сроку — число миллисекунд написано один раз, у владельца");
+    } else {
+      fail(
+        `правило: граница по сроку — число миллисекунд в сутках/часах написано в: ` +
+          `${where.join("; ") || "нигде"}, ожидалось одно в ${OWNER}`,
+      );
+    }
+  }
+
+  // 2. Граница не пишется руками.
+  //
+  // ⚠️ Ловится не число миллисекунд, а САМА операция «минус N суток/часов»: копия могла
+  // сослаться на константу (`now.getTime() - days * DAY_MS`) и потому первая проверка её бы не
+  // увидела. Знак «+» не ловится намеренно: сдвиг вперёд — это не граница срока, и в стенде
+  // таких мест много (например, «через 3 секунды на точку»).
+  {
+    const HAND = /getTime\(\)\s*-\s*[A-Za-z_$][\w$]*\s*\*/;
+    const where = [];
+    for (const [f, code] of codeByFile) {
+      if (f === OWNER) continue;
+      if (HAND.test(code)) where.push(f);
+    }
+    if (where.length === 0) {
+      ok("правило: граница по сроку — руками не считается нигде (кроме владельца)");
+    } else {
+      fail(`правило: граница по сроку — своя копия правила в: ${where.join("; ")}`);
+    }
+  }
+
+  // 3. Владелец определён один раз — и каждая его функция по одному разу.
+  for (const name of [
+    "daysBefore",
+    "hoursBefore",
+    "dayBefore",
+    "daysAfter",
+    "hoursAfter",
+    "daysSince",
+    "deleteOlderThan",
+  ]) {
+    const defined = [...codeByFile.entries()]
+      .filter(([, code]) => defOf(name).test(code))
+      .map(([f]) => f);
+    if (defined.length === 1 && defined[0] === OWNER) {
+      ok(`правило: граница по сроку — ${name} определён один раз (${OWNER})`);
+    } else {
+      fail(
+        `правило: граница по сроку — ${name} определён в ${defined.join(", ") || "нигде"}, ` +
+          `ожидался только ${OWNER}`,
+      );
+    }
+  }
+
+  // 4. Удаление за границей не написано руками.
+  {
+    const AGE_DELETE = /DELETE FROM [^`]*<\s*\$1/;
+    const where = [];
+    for (const [f, code] of codeByFile) {
+      if (f === OWNER) continue;
+      if (AGE_DELETE.test(code)) where.push(f);
+    }
+    if (where.length === 0) {
+      ok("правило: граница по сроку — удаление за границей не написано руками (только у владельца)");
+    } else {
+      fail(
+        `правило: граница по сроку — своя форма удаления за срок в: ${where.join("; ")} — ` +
+          `форма одна, у владельца (${OWNER})`,
+      );
+    }
+  }
+
+  // 5. Поведение прежнее — проверкой вызова, а не чтением текста.
+  //
+  // ⚠️ Здесь гейт сравнивает НОВОЕ с ПРЕЖНИМ: прежние формы записаны ниже как есть, — и он
+  // требует, чтобы результат совпал. Это и есть «функциональность не убыла» для этого
+  // правила, выраженная кодом, а не обещанием.
+  {
+    let mod;
+    try {
+      mod = await import(pathToFileURL(path.join(ROOT, OWNER)).href);
+    } catch (e) {
+      fail(`правило: граница по сроку — владелец ${OWNER} не читается: ${e.message}`);
+      mod = null;
+    }
+    if (mod) {
+      const { daysBefore, hoursBefore, dayBefore, daysAfter, hoursAfter, daysSince } = mod;
+      const NOW = new Date("2026-12-09T12:00:00.000Z");
+      const DAY = 86_400_000;
+      const HOUR = 3_600_000;
+      const bad = [];
+      for (const n of [0, 1, 6, 30, 48, 90, 365, 400]) {
+        if (daysBefore(NOW, n).getTime() !== NOW.getTime() - n * DAY) bad.push(`daysBefore(${n})`);
+        if (hoursBefore(NOW, n).getTime() !== NOW.getTime() - n * HOUR) bad.push(`hoursBefore(${n})`);
+        if (daysAfter(NOW, n).getTime() !== NOW.getTime() + n * DAY) bad.push(`daysAfter(${n})`);
+        if (hoursAfter(NOW, n).getTime() !== NOW.getTime() + n * HOUR) bad.push(`hoursAfter(${n})`);
+        if (dayBefore(NOW, n) !== new Date(NOW.getTime() - n * DAY).toISOString().slice(0, 10)) {
+          bad.push(`dayBefore(${n})`);
+        }
+      }
+      for (const [from, to] of [
+        [NOW, new Date(NOW.getTime() + 40 * DAY)],
+        [new Date(NOW.getTime() + 400 * DAY), NOW],
+        [NOW, NOW],
+      ]) {
+        if (daysSince(from, to) !== Math.floor((to.getTime() - from.getTime()) / DAY)) {
+          bad.push("daysSince");
+        }
+      }
+      if (bad.length === 0) {
+        ok("правило: граница по сроку — формулы прежние (границы, сдвиги и «сколько суток прошло»)");
+      } else {
+        fail("правило: граница по сроку — формула изменилась: " + bad.join(", "));
+      }
+
+      // 5.2. Потребители: тот же ТЕКСТ удаления и та же граница.
+      //
+      // ⚠️ Потребители проверяются ЖИВЫМ вызовом с заглушкой базы: заглушка запоминает текст
+      // запроса и его параметры, — то есть гейт видит ровно то, что увидит база. Тексты и
+      // границы записаны ниже как БЫЛИ — до этой правки.
+      const limits = await import(
+        pathToFileURL(path.join(ROOT, "lib/retention-limits.ts")).href
+      );
+      const dayOf = (n) => new Date(NOW.getTime() - n * DAY);
+      const dayLabel = (n) => new Date(NOW.getTime() - n * DAY).toISOString().slice(0, 10);
+      const captured = [];
+      const stub = {
+        async query(text, values) {
+          captured.push({ text: text.replace(/\s+/g, " ").trim(), values });
+          return { rows: [{ yes: true }], rowCount: 0 };
+        },
+      };
+      const client = { ...stub, release() {} };
+      const pool = { ...stub, async connect() { return client; } };
+
+      const CASES = [
+        {
+          who: "комментарии",
+          file: "lib/comments.ts",
+          run: async (m) => m.pruneComments(stub, NOW),
+          sqls: [
+            "DELETE FROM market.comment WHERE state IN (0, 3) AND at < $1",
+            "DELETE FROM market.comment WHERE state IN (1, 2) AND COALESCE(hidden_at, at) < $1",
+          ],
+          values: [dayOf(limits.COMMENT_RETENTION_DAYS), dayOf(limits.HIDDEN_RETENTION_DAYS)],
+        },
+        {
+          who: "краудсигналы",
+          file: "lib/crowd-signals.ts",
+          run: async (m) => m.pruneCrowdSignals(stub, NOW),
+          sqls: ["DELETE FROM crowd.signal WHERE day < $1"],
+          values: [dayLabel(limits.SIGNAL_RETENTION_DAYS)],
+        },
+        {
+          who: "правки карточки",
+          file: "lib/entry-edits.ts",
+          run: async (m) => m.pruneEntryEdits(stub, NOW, 90),
+          sqls: ["DELETE FROM market.entry_edit WHERE status <> 0 AND decided_at < $1"],
+          values: [dayOf(90)],
+        },
+        {
+          who: "карма",
+          file: "lib/karma.ts",
+          run: async (m) => m.pruneKarma(stub, NOW),
+          sqls: ["DELETE FROM crowd.karma WHERE at < $1"],
+          values: [dayOf(limits.KARMA_RETENTION_DAYS)],
+        },
+        {
+          who: "вызовы",
+          file: "lib/market.ts",
+          run: async (m) => m.pruneRequests(stub, NOW),
+          sqls: ["DELETE FROM market.request WHERE at < $1"],
+          values: [dayOf(limits.REQUEST_RETENTION_DAYS)],
+        },
+        {
+          who: "звёзды",
+          file: "lib/ratings.ts",
+          run: async (m) => m.pruneRatings(stub, NOW),
+          sqls: ["DELETE FROM market.rating WHERE day < $1"],
+          values: [dayLabel(limits.RATING_WINDOW_DAYS)],
+        },
+        {
+          who: "поездка без точек",
+          file: "lib/track-maintenance.ts",
+          run: async (m) => m.closeAbandoned(pool, NOW),
+          sqls: [
+            "DELETE FROM track.trip WHERE state = 0 AND last_point_at IS NULL AND started_at < $1 RETURNING id",
+          ],
+          values: [new Date(NOW.getTime() - limits.ABANDON_HOURS * HOUR)],
+        },
+      ];
+
+      for (const c of CASES) {
+        captured.length = 0;
+        let m;
+        try {
+          m = await import(pathToFileURL(path.join(ROOT, c.file)).href);
+        } catch (e) {
+          fail(`правило: граница по сроку — ${c.who}: модуль ${c.file} не читается: ${e.message}`);
+          continue;
+        }
+        await c.run(m);
+        // Только удаления по сроку: прочие запросы (проверка схемы, журнал уничтожения) — не про
+        // границу, и в сравнении им не место.
+        const got = captured.filter((q) => q.text.startsWith("DELETE FROM") && /<\s*\$1/.test(q.text));
+        const gotSqls = got.map((q) => q.text);
+        const sameSqls =
+          gotSqls.length === c.sqls.length && gotSqls.every((s, i) => s === c.sqls[i]);
+        const sameValues =
+          got.length === c.values.length &&
+          got.every((q, i) => {
+            const a = q.values[0];
+            const b = c.values[i];
+            if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+            return a === b;
+          });
+        if (sameSqls && sameValues) {
+          ok(`правило: граница по сроку — ${c.who}: текст удаления и граница прежние`);
+        } else {
+          const why = [];
+          if (!sameSqls) why.push(`текст удаления: ${gotSqls.join(" | ") || "ни одного"}`);
+          if (!sameValues) why.push("граница изменилась");
+          fail(`правило: граница по сроку — ${c.who}: ${why.join("; ")}`);
+        }
+      }
+    }
+  }
+}
+
 // ── 6. Ссылки в линзе и реестре ведут в живые файлы ────────────────────────────────────
 for (const file of ["docs/PROJECT_MAP.md", "docs/EXPERTS.md", "docs/EXPERT_RUN_TEMPLATE.md"]) {
   const text = texts.get(file) ?? read(file);

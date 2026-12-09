@@ -30,6 +30,9 @@ import type { Entry } from "../payload-types.ts";
 // человек («через 30 дней вызов удалится», «заявка живёт 30 дней»), и число обязано совпадать
 // с тем, по которому регламент чистит таблицу.
 import { CLAIM_GRACE_DAYS, REQUEST_RETENTION_DAYS } from "./retention-limits.ts";
+// ⚠️ Граница по сроку — у ВЛАДЕЛЬЦА (`lib/retention-cut.ts`): и где проходит срок, и форма
+// удаления строки за ним. Раньше и то и другое было написано руками в каждом модуле отдельно.
+import { daysBefore, deleteOlderThan } from "./retention-cut.ts";
 
 // --- заявки ------------------------------------------------------------------------
 //
@@ -682,9 +685,12 @@ export async function markRequest(payload: Payload, userId: number, requestId: n
 
 /** Регламент: вызовы старше срока удаляются — телефон клиента не должен лежать вечно. */
 export async function pruneRequests(pool: Pool, now = new Date()): Promise<number> {
-  const before = new Date(now.getTime() - REQUEST_RETENTION_DAYS * 86_400_000);
-  const r = await pool.query(`DELETE FROM market.request WHERE at < $1`, [before]);
-  return r.rowCount ?? 0;
+  const { count } = await deleteOlderThan(
+    pool,
+    { table: "market.request", olderThan: "at" },
+    daysBefore(now, REQUEST_RETENTION_DAYS),
+  );
+  return count;
 }
 
 export async function marketReady(pool: Pool = trackPool()): Promise<boolean> {

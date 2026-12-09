@@ -41,6 +41,9 @@ import { readAllRows } from "./sql-read.ts";
 // а ключ остаётся у своего модуля (см. `commentLockKey` ниже).
 import { takeAdvisoryLock } from "./advisory-lock.ts";
 import { utcDayStart } from "./day.ts";
+// ⚠️ Граница по сроку — у ВЛАДЕЛЬЦА (`lib/retention-cut.ts`): и где проходит срок, и форма
+// удаления строки за ним. Раньше и то и другое было написано руками в каждом модуле отдельно.
+import { daysBefore, deleteOlderThan } from "./retention-cut.ts";
 // ⚠️ Сроки жизни комментариев — у ВЛАДЕЛЬЦА (`lib/retention-limits.ts`): их называет человек
 // на экране, и число, которым считает регламент, обязано быть тем же самым. Раньше сроки
 // жили здесь, а страницы правил и «Ваши данные» брали их отсюда, — то есть семейство
@@ -562,17 +565,19 @@ export async function pruneComments(
   pool: Pool = trackPool(),
   now: Date = new Date(),
 ): Promise<{ visible: number; hidden: number; orphans: number }> {
-  const visibleBefore = new Date(now.getTime() - COMMENT_RETENTION_DAYS * 86_400_000);
-  const hiddenBefore = new Date(now.getTime() - HIDDEN_RETENTION_DAYS * 86_400_000);
-  const a = await pool.query(
-    `DELETE FROM market.comment WHERE state IN (0, 3) AND at < $1`,
-    [visibleBefore],
+  // ⚠️ Форма удаления — у владельца (`deleteOlderThan`, `lib/retention-cut.ts`): прежде каждая
+  // из этих двух строк удаления была написана здесь руками.
+  const a = await deleteOlderThan(
+    pool,
+    { table: "market.comment", olderThan: "at", where: "state IN (0, 3)" },
+    daysBefore(now, COMMENT_RETENTION_DAYS),
   );
-  const b = await pool.query(
-    `DELETE FROM market.comment WHERE state IN (1, 2) AND COALESCE(hidden_at, at) < $1`,
-    [hiddenBefore],
+  const b = await deleteOlderThan(
+    pool,
+    { table: "market.comment", olderThan: "COALESCE(hidden_at, at)", where: "state IN (1, 2)" },
+    daysBefore(now, HIDDEN_RETENTION_DAYS),
   );
-  return { visible: a.rowCount ?? 0, hidden: b.rowCount ?? 0, orphans: await pruneOrphanComments(pool) };
+  return { visible: a.count, hidden: b.count, orphans: await pruneOrphanComments(pool) };
 }
 
 /**
