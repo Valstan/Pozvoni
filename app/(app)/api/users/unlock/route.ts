@@ -15,12 +15,17 @@
 //
 // Настоящим снятием блокировки админка не пользуется: замок и так снимается по истечении
 // `lockTime`.
+//
+// ⚠️ Тело ответа — у ВЛАДЕЛЬЦА (`notFoundShadow`, `lib/shadow-404.ts`): преже оно было
+// написано в двух тенях одинаково, и правка одной копии ничего не сказала бы второй.
+//
+// ⚠️ Импорт ОТНОСИТЕЛЬНЫЙ и с расширением `.ts`, а не `@/lib/…`: этот роут читает гейт
+// `check:authz` обычным node (проверка живой тени настоящим вызовом), а node не знает
+// алиаса `@/` — он знает только TypeScript. Расширение `.ts` нужно и ему (см. tsconfig).
+import { notFoundShadow } from "../../../../../lib/shadow-404.ts";
 
 export const dynamic = "force-dynamic";
 
 export async function POST() {
-  return new Response("Not Found", {
-    status: 404,
-    headers: { "content-type": "text/plain; charset=utf-8" },
-  });
+  return notFoundShadow();
 }

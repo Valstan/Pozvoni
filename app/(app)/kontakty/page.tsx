@@ -2,7 +2,11 @@ import type { Metadata } from "next";
 import { headers } from "next/headers";
 import Link from "next/link";
 import PageHead from "@/components/PageHead";
-import { resolveSite, siteCanonical } from "@/lib/sites";
+import { resolveSite } from "@/lib/sites";
+// ⚠️ Метаданные страницы с её каноническим адресом — у ВЛАДЕЛЬЦА (`pageMeta`,
+// `lib/page-meta.ts`): преже канонический адрес размазывался в метаданные руками в
+// четырёх страницах, и правка одной копии ничего не сказала бы остальным.
+import { pageMeta } from "@/lib/page-meta";
 import { telHref } from "@/lib/phone-key";
 
 // Страница «О нас / Контакты» — мандат brain 2026-10-01: владелец согласился 01.10
@@ -20,14 +24,16 @@ import { telHref } from "@/lib/phone-key";
 export async function generateMetadata(): Promise<Metadata> {
   // Canonical — свой адрес, а не корень: общий корневой canonical из layout
   // отправлял страницу в дубликат главной (вскрытие 2026-10-07).
+  //
+  // ⚠️ Сборка метаданных — у владельца (`pageMeta`, `lib/page-meta.ts`): правило
+  // «canonical — свой адрес страницы, и только на живом домене» было написано руками в
+  // четырёх страницах одинаково.
   const site = resolveSite((await headers()).get("host"));
-  const canonical = siteCanonical(site, "/kontakty");
-  return {
+  return pageMeta(site, "/kontakty", {
     title: "О нас / Контакты — ПОЗВОНИ",
     description:
       "Кто делает „ПОЗВОНИ“ и как с ним связаться: телефон, почта, Telegram и GitHub. Публичная страница — сюда приходят требования об удалении данных.",
-    ...(canonical ? { alternates: { canonical } } : null),
-  };
+  });
 }
 
 interface ContactField {

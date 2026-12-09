@@ -1,5 +1,10 @@
 import type { MetadataRoute } from "next";
-import { ROOT_SITE } from "@/lib/sites";
+// ⚠️ Адрес карты сайта — у ВЛАДЕЛЬЦА канонического адреса (`siteCanonical`,
+// `lib/sites.ts`): преже адрес собирался здесь руками (`https://${ROOT_SITE.host}/...`),
+// и правило «канонический адрес собирается руками» жило в трёх копиях.
+import { ROOT_SITE, siteCanonical } from "@/lib/sites";
+
+const sitemap = siteCanonical(ROOT_SITE, "/sitemap.xml");
 
 // Страницы поездок не индексируются никогда (M0.A §6.4): в адресе — ключ доступа.
 // Служебные страницы тоже. Глобальный noindex снят 2026-09-29: главная и справочник
@@ -12,6 +17,9 @@ import { ROOT_SITE } from "@/lib/sites";
 export default function robots(): MetadataRoute.Robots {
   return {
     rules: [{ userAgent: "*", disallow: ["/t/", "/zapis", "/poezdki", "/admin", "/api/"] }],
-    sitemap: `https://${ROOT_SITE.host}/sitemap.xml`,
+    // ⚠️ Корень живой, и строка отдаётся та же, что и прежде. А если корень когда-нибудь
+    // выключат, то и ссылаться на его карту сайта незачем — это то же правило владельца
+    // («ссылка на несуществующий хост хуже, чем её отсутствие»), а не новое поведение.
+    ...(sitemap ? { sitemap } : null),
   };
 }

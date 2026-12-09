@@ -1,5 +1,9 @@
 import type { MetadataRoute } from "next";
-import { SITES } from "@/lib/sites";
+// ⚠️ Канонический адрес — у ВЛАДЕЛЬЦА (`siteCanonical`, `lib/sites.ts`). Прежде адрес
+// страницы собирался здесь руками (`https://${site.host}${path}`), и ещё в двух местах
+// проекта: правило «канонический адрес собирается руками» жило в трёх копиях, а правка
+// одной ничего не сказала бы остальным.
+import { SITES, siteCanonical } from "@/lib/sites";
 
 // Sitemap для публичных страниц — рекомендация Яндекс Вебмастера.
 // Страницы с личными данными (/zapis, /poezdki, /kabinet, /t/*, /admin, /api/*)
@@ -23,11 +27,15 @@ export default function sitemap(): MetadataRoute.Sitemap {
   const urls: MetadataRoute.Sitemap = [];
 
   for (const site of SITES) {
-    if (!site.live) continue;
-
     for (const path of PUBLIC_PATHS) {
+      // ⚠️ Незаведённый домен канонического адреса не имеет — и в карту сайта он не
+      // попадает. Раньше здесь стояла своя проверка `if (!site.live) continue;`, то есть
+      // правило «адрес есть только у живого» было написано в двух местах.
+      const url = siteCanonical(site, path);
+      if (!url) continue;
+
       urls.push({
-        url: `https://${site.host}${path}`,
+        url,
         lastModified,
         changeFrequency: path === "/" ? "daily" : "weekly",
         priority: path === "/" ? 1.0 : 0.8,
