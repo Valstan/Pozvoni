@@ -824,6 +824,72 @@ eq(acceptablePhone(""), false, "номер в очередь правок: пу�
   eq(opts.maxAge > 0, true, "кука прохода: срок есть");
 }
 
+// ── 14.1 У каждого прохода входа своя кука ────────────────────────────────────────────
+//
+// ⚠️ Что именно ловится. Кука прохода была ОДНА на весь браузер (`oidc-flow`), то есть
+// одно место на ВСЕ попытки входа. Второй `/start` затирал `state` первого, а `callback`
+// первого прохода сносил куку ЦЕЛИКОМ — и вторая попытка входа тоже оставалась без куки.
+//
+// Чем это обернулось. Человек открывает сайт в двух вкладках (или дважды жмёт «Войти»)
+// и входит в обе: первый проход теряется и его `callback` отвечает «Сеанс входа не
+// найден или устарел. Начните вход заново.» — а это ЛОЖЬ, сеанс был, его затёрли. И
+// хуже: гашение куки целиком убивало и второй проход — оба входа падали, оба с ложным
+// словом.
+//
+// Теперь имя куки — сам `state` (`oidc-flow-<state>`): второй проход пишет ДРУГУЮ куку, и
+// первый от этого не страдает. Гасится тоже только своя.
+//
+// ⚠️ `state` приходит из адресной строки, и имя куки строится из него — поэтому формат
+// `state` проверяется: иначе в имя куки можно было бы подсунуть что угодно.
+
+{
+  // ⚠️ Правило «у каждого прохода своя кука» проверяется ЧЕРЕЗ владельца (`lib/oidc-flow.ts`),
+  // и владелец поднимается динамическим импортом: гейт должен уметь упасть на старом коде
+  // (где правила ещё нет) ПОНЯТНОЙ строкой, а не падением на импорте — иначе красный гейт
+  // ничего не говорит о том, какое именно правило нарушено.
+  const flowRule = await import("../lib/oidc-flow.ts").catch(() => null);
+  const flowHas = (name) => typeof flowRule?.[name] === "function";
+  if (!flowHas("readFlowCookie") || !flowHas("newFlow") || !flowHas("flowCookieName")) {
+    fail("кука прохода: правило «у каждого прохода своя кука» ещё не заведено");
+  } else {
+    const { flowCookieName, newFlow, readFlowCookie } = flowRule;
+
+    const a = newFlow({ mode: "login", next: "/kabinet" });
+    const b = newFlow({ mode: "login", next: "/" });
+    eq(a.cookieName !== b.cookieName, true, "кука прохода: у двух проходов — разные куки");
+    eq(a.cookieName.endsWith(a.flow.state), true, "кука прохода: имя куки названо по state прохода");
+    eq(a.flow.state !== b.flow.state, true, "кука прохода: у двух проходов — разные state");
+
+    // Заголовок браузера после двух вкладок: обе куки рядом.
+    const jar = [
+      `${a.cookieName}=${encodeURIComponent(JSON.stringify(a.flow))}`,
+      `${b.cookieName}=${encodeURIComponent(JSON.stringify(b.flow))}`,
+    ].join("; ");
+    eq(readFlowCookie(jar, a.flow.state)?.state, a.flow.state,
+      "кука прохода: первая вкладка читается, когда вкладок две");
+    eq(readFlowCookie(jar, b.flow.state)?.state, b.flow.state,
+      "кука прохода: вторая вкладка читается, когда вкладок две");
+    eq(readFlowCookie(jar, a.flow.state)?.nonce, a.flow.nonce,
+      "кука прохода: у первого прохода свой nonce");
+    eq(readFlowCookie(jar, b.flow.state)?.nonce, b.flow.nonce,
+      "кука прохода: у второго прохода свой nonce");
+    eq(readFlowCookie(jar, b.flow.state)?.next, "/",
+      "кука прохода: у каждого прохода свой адрес возврата");
+
+    // Чужой state — не наш формат: имя куки строить не из чего.
+    eq(flowCookieName("s;evil=1"), null, "кука прохода: чужой state не строит имя куки");
+    eq(flowCookieName("../../etc/passwd"), null, "кука прохода: путь в имени куки не годится");
+    eq(readFlowCookie(jar, "s;evil=1"), null, "кука прохода: чужой state — сеанса нет");
+    eq(readFlowCookie(jar, null), null, "кука прохода: без state — сеанса нет");
+    eq(readFlowCookie(jar, "A".repeat(43)), null, "кука прохода: чужого прохода нет — сеанса нет");
+    eq(readFlowCookie("", a.flow.state), null, "кука прохода: кук нет — сеанса нет");
+
+    // Адрес возврата — только свой путь (правило `safeNext`).
+    eq(newFlow({ mode: "login", next: "//evil.example" }).flow.next, undefined,
+      "кука прохода: чужой адрес возврата отброшен");
+  }
+}
+
 // ── 15. Идентификатор из тела запроса — тот, который база примет ─────────────────────────
 //
 // ⚠️ Что именно здесь ловится. `Number.isInteger(1e21)` — истина, а колонка `integer` в
@@ -1208,6 +1274,145 @@ eq(cleanText("обычный текст комментария"), "обычны�
   // `defaultValue` у поля статуса — вторая линия защиты для любого другого пути создания.
   const statusField = (Entries.fields ?? []).find((f) => f.name === "status");
   eq(statusField?.defaultValue, "draft", "предложение: статус по умолчанию — черновик");
+}
+
+// ── 23. Учётка посетителя: две одновременные попытки входа ───────────────────────────
+//
+// ⚠️ Что именно ловится. Учётка ЕСА — одна (у посетителя `oidc_sub` уникален, а логин
+// считается от `sub`, то есть тоже один). А попыток войти может быть несколько
+// ОДНОВРЕМЕННО: тот же человек на телефоне и ноутбуке, или две вкладки на одном
+// устройстве.
+//
+// Чем это обернулось. «Проверить, что учётки нет, и создать» — это check-then-act, и
+// он обходится параллельными попытками: оба ищут, оба не находят, оба создают, — а
+// второй падает на UNIQUE. Ошибка из `payload.create` шла наружу непойманной: человек
+// видел страницу «Internal Server Error» вместо входа, хотя учётка к этому моменту уже
+// была (её создал первый запрос) и повторный вход работал.
+//
+// И это не «редкий случай»: ровно этот сценарий делала правка куки прохода (у каждого
+// прохода своя кука) — две вкладки доходят до `callback` одновременно.
+//
+// Теперь падение на создании — это «создал параллельный запрос»: учётка с тем же `sub`
+// уже есть, и вход продолжается с ней. А если учётки нет — падение настоящее, и оно
+// уходит наверх: ошибку не глотаем.
+
+{
+  // ⚠️ Правило «учётка посетителя по sub» — у владельца (`lib/esa-user.ts`), и владелец
+  // поднимается динамическим импортом: на старом коде модуля ещё нет, и гейт должен
+  // сказать это ПОНЯТНОЙ строкой, а не упасть на импорте.
+  const esaUser = await import("../lib/esa-user.ts").catch((e) => {
+    fail(`учётка посетителя: владелец правила не поднялся: ${e instanceof Error ? e.message : e}`);
+    return null;
+  });
+
+  if (esaUser) {
+    const { findBySub, findOrCreateVisitor, visitorUsername } = esaUser;
+
+    // Заглушка Payload: `find` отдаёт сценарий по очереди, `create` — падает или создаёт.
+    const makePayload = (script) => {
+      const calls = { find: 0, create: 0, update: 0, where: null };
+      return {
+        calls,
+        payload: {
+          find: async (args) => {
+            calls.find += 1;
+            calls.where = args?.where ?? null;
+            return { docs: script.find[calls.find - 1] ?? [] };
+          },
+          create: async (args) => {
+            calls.create += 1;
+            if (script.createThrows) {
+              throw new Error('duplicate key value violates unique constraint "users_oidc_sub_idx"');
+            }
+            return { id: 7, ...args.data };
+          },
+          update: async (args) => {
+            calls.update += 1;
+            return { id: 7, ...args.data };
+          },
+        },
+      };
+    };
+
+    const visitor = { id: 7, username: "esa_0123456789abcdef", role: "user", oidcSub: "sub-1", name: "Иван" };
+
+    // Учётка есть — создавать нечего.
+    {
+      const { payload, calls } = makePayload({ find: [[visitor]] });
+      const u = await findOrCreateVisitor(payload, { sub: "sub-1", name: "Иван" });
+      eq(u.id, 7, "учётка посетителя: нашлась — вернулась");
+      eq(calls.create, 0, "учётка посетителя: нашлась — создавать нечего");
+      eq(calls.where?.oidcSub?.equals, "sub-1", "учётка посетителя: ищем по sub");
+    }
+
+    // Учётки нет — создаём.
+    {
+      const { payload, calls } = makePayload({ find: [[]] });
+      const u = await findOrCreateVisitor(payload, { sub: "sub-1", name: "Иван" });
+      eq(u.role, "user", "учётка посетителя: создана — роль посетителя");
+      eq(u.oidcSub, "sub-1", "учётка посетителя: создана — с тем же sub");
+      eq(calls.create, 1, "учётка посетителя: создана — ровно один раз");
+    }
+
+    // Гонка: параллельный запрос создал учётку, наше создание упало на UNIQUE.
+    {
+      const { payload, calls } = makePayload({ find: [[], [visitor]], createThrows: true });
+      const u = await findOrCreateVisitor(payload, { sub: "sub-1", name: "Иван" });
+      eq(u.id, 7, "учётка посетителя: гонка — вошли с учёткой параллельного запроса");
+      eq(calls.create, 1, "учётка посетителя: гонка — создание было одно");
+      eq(calls.find, 2, "учётка посетителя: гонка — после падения переспросили");
+    }
+
+    // Падение настоящее — ошибка уходит наверх, а не глотается.
+    {
+      const { payload } = makePayload({ find: [[]], createThrows: true });
+      let thrown = null;
+      try {
+        await findOrCreateVisitor(payload, { sub: "sub-1" });
+      } catch (e) {
+        thrown = e;
+      }
+      eq(thrown !== null, true, "учётка посетителя: настоящая ошибка не глотается");
+    }
+
+    // Имя в ЕСА сменилось — шапка должна показывать актуальное.
+    {
+      const { payload, calls } = makePayload({ find: [[{ ...visitor, name: "Старый" }]] });
+      const u = await findOrCreateVisitor(payload, { sub: "sub-1", name: "Новый" });
+      eq(u.name, "Новый", "учётка посетителя: имя из ЕСА обновилось");
+      eq(calls.update, 1, "учётка посетителя: имя обновилось — одна запись");
+    }
+
+    // Логин — хэш `sub`, а не сам `sub`.
+    {
+      const login = await visitorUsername("sub-1");
+      eq(login.includes("sub-1"), false, "учётка посетителя: логин не выдаёт sub");
+      eq(login, await visitorUsername("sub-1"), "учётка посетителя: логин постоянен");
+      eq(login === (await visitorUsername("sub-2")), false,
+        "учётка посетителя: у другого человека — другой логин");
+    }
+
+    // Поиск учётки — тем же правилом, что и вход.
+    {
+      const { payload, calls } = makePayload({ find: [[visitor]] });
+      const u = await findBySub(payload, "sub-1");
+      eq(u?.id, 7, "учётка посетителя: поиск по sub нашёл");
+      eq(calls.create, 0, "учётка посетителя: поиск по sub ничего не создаёт");
+    }
+  }
+
+  // И владелец правила — один: роут возврата не создаёт учётку сам.
+  const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const callbackRoute = readFileSync(
+    path.join(ROOT, "app", "(app)", "api", "auth", "oidc", "callback", "route.ts"),
+    "utf8",
+  );
+  eq(/payload\.create\(/.test(callbackRoute), false,
+    "учётка посетителя: роут возврата не создаёт учётку сам — она у владельца");
+  eq(/findOrCreateVisitor\(/.test(callbackRoute), true,
+    "учётка посетителя: роут возврата зовёт владельца правила");
+  eq(/FLOW_COOKIE\b/.test(callbackRoute), false,
+    "кука прохода: роут возврата не ищет куку по общему имени");
 }
 
 if (failed > 0) {
